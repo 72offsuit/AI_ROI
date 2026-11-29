@@ -241,6 +241,26 @@ def measured(revenue: Any = 1_000.0, marketing: Any = 300.0, profit: Any = 200.0
 OBSERVED = {"economics_input_observation": {"status": "ok", "reason": None}}
 
 
+def digest(label: str, rows: int) -> dict[str, Any]:
+    """``event_content_digest`` 모양의 가짜 다이제스트."""
+    return {"rows": rows, "sha256": hashlib.sha256(label.encode()).hexdigest()}
+
+
+HISTORY_CONTENT = digest("history-t2", 4)
+
+
+def run_time_read(branch: str) -> dict[str, Any]:
+    """실행 루프가 결과 파일(``strategy_details[분기].event_read_evidence``)에 남기는 분기 읽기 근거."""
+    return {"status": "ok", "run_id": f"SR-{branch}", "public_stream_content": digest(f"history+{branch}", 6),
+            "history_content": HISTORY_CONTENT}
+
+
+def report_reads() -> dict[str, Any]:
+    """지금 판 대조 명령이 보고서(``branch_reads``)에 쓰는 분기별 내용 검증 근거 — 실행 당시 근거와 같다."""
+    return {b: {"run_id": f"SR-{b}", "raw_rows": 2, "n_files": 1, "method": "branch_root", "content_verified": True,
+                "public_stream_content": run_time_read(b)["public_stream_content"]} for b in bi.REQUIRED_BRANCHES}
+
+
 @unittest.skipUnless(HAVE_GIT and HAVE_YAML, "git 또는 PyYAML 없음")
 class RecordTests(unittest.TestCase):
     """G3 · G4 — 임시 저장소(실제 strategies.py · run_sprint.py 사본)와 가짜 결과 폴더."""
@@ -268,7 +288,8 @@ class RecordTests(unittest.TestCase):
                   s1_status: str = "ok", budget: Mapping[str, Any] | None = None,
                   invariance: str | None = "same", comparison_run_id: str = "gate2-test",
                   invariance_extra: Mapping[str, Any] | None = None, with_comparison: bool = True,
-                  s1_detail: Mapping[str, Any] | None = None, s0_detail: Mapping[str, Any] | None = None) -> None:
+                  s1_detail: Mapping[str, Any] | None = None, s0_detail: Mapping[str, Any] | None = None,
+                  report_evidence: bool = True, comparison_reads: Mapping[str, Any] | None = None) -> None:
         meta = {
             "run_id": "gate2-test", "num_customers": 50_000, "profile": "reference",
             "versions": {"customer_seed": 42},
@@ -291,6 +312,12 @@ class RecordTests(unittest.TestCase):
                    "planned_cost_krw": 28_823_000.0, "measured_economics": measured(), **OBSERVED,
                    **(s1_detail or {})},
         }}
+        reads = {b: run_time_read(b) for b in bi.REQUIRED_BRANCHES}
+        reads.update(comparison_reads or {})
+        for branch, read in reads.items():
+            detail = comparison["strategy_details"].setdefault(branch, {})
+            if read is not None:
+                detail["event_read_evidence"] = read
         (self.run_dir / "run_meta.json").write_text(json.dumps(meta), encoding="utf-8")
         target_comparison = self.run_dir / "strategy_comparison.json"
         if with_comparison:
@@ -307,6 +334,7 @@ class RecordTests(unittest.TestCase):
                 "groups": {"non_eligible": {"n_customers": 10, "by_branch": {
                     "S0": {"n_differing_vs_reference": 0},
                     "S1": {"n_differing_vs_reference": 0 if invariance == "same" else 1}}}},
+                **({"branch_reads": report_reads(), "history_content": HISTORY_CONTENT} if report_evidence else {}),
                 **(invariance_extra or {})}), encoding="utf-8")
 
     def unmet(self) -> dict[str, bool | None]:
@@ -540,6 +568,53 @@ class RecordTests(unittest.TestCase):
         self._refused("B-9", False)
         self.write_run(invariance_extra={"run_id": "SP-other"})
         self._refused("B-9", False)
+
+    def check_exit(self) -> int:
+        with mock.patch.object(g, "REPO_ROOT", self.root), contextlib.redirect_stdout(io.StringIO()):
+            return g.main(["check", str(self.run_dir), "--expected-commit", self.commit])
+
+    def b9_evidence(self) -> str:
+        return next(c.evidence for c in g.collect(self.run_dir, self.commit, self.root)["checks"] if c.id == "B-9")
+
+    def test_b9_requires_content_evidence_matching_the_run(self) -> None:
+        """PR #327 4차 리뷰 반례 — 내용 대조 전 판(``0199c80``)의 대조 명령이 만든 ``same`` 보고서(내용 근거 없음)를 두면,
+        S2 내용이 바뀐 폴더에서도 B-9 가 보고서의 결론만 읽어 ``check`` 가 0 이었다."""
+        self.assertEqual(0, self.check_exit())                                    # 지금 판 보고서는 통과
+        self.assertIn("내용 검증 S0·S1·S2·S3·S4·S5 = 실행 당시 다이제스트와 같다", self.b9_evidence())
+        self.write_run(report_evidence=False)                                     # 0199c80 이 쓴 모양
+        self._refused("B-9", False)
+        self.assertEqual(1, self.check_exit())
+        self.assertIn(bi.NO_CONTENT_EVIDENCE, self.b9_evidence())
+        # 한 분기만 근거가 빠져도(내용 대조를 하지 않은 분기)
+        reads = report_reads()
+        reads["S2"] = {k: v for k, v in reads["S2"].items() if k != "content_verified"}
+        self.write_run(invariance_extra={"branch_reads": reads})
+        self._refused("B-9", False)
+        self.assertIn(f"S2: {bi.NO_CONTENT_EVIDENCE}", self.b9_evidence())
+
+    def test_b9_report_digests_must_equal_the_run_time_evidence(self) -> None:
+        """보고서의 다이제스트가 같은 실행의 ``strategy_comparison.json`` 실행 당시 근거와 달라도 거부한다."""
+        reads = report_reads()
+        reads["S2"] = {**reads["S2"], "public_stream_content": digest("history+S2-changed", 6)}
+        self.write_run(invariance_extra={"branch_reads": reads})
+        self._refused("B-9", False)
+        self.assertEqual(1, self.check_exit())
+        self.assertIn("S2: 보고서의 본선 + 분기 내용 다이제스트가", self.b9_evidence())
+        self.write_run(invariance_extra={"history_content": digest("history-t2-changed", 4)})
+        self._refused("B-9", False)
+        self.assertIn("보고서의 본선 내용 다이제스트가", self.b9_evidence())
+        reads = report_reads()
+        reads["S4"] = {**reads["S4"], "run_id": "SR-other"}
+        self.write_run(invariance_extra={"branch_reads": reads})
+        self._refused("B-9", False)
+        # 결과 파일 쪽 근거가 없거나 다른 실행이면 대조할 수 없다
+        self.write_run(comparison_reads={"S3": None})
+        self._refused("B-9", False)
+        self.assertIn("S3: strategy_comparison.json 에 이 분기의 event_read_evidence 가 없다", self.b9_evidence())
+        self.write_run(comparison_reads={"S5": {**run_time_read("S5"), "public_stream_content": None}})
+        self._refused("B-9", False)
+        self.write_run(comparison_run_id="SP-other")
+        self.assertEqual(False, self.unmet().get("B-9", True))
 
     def test_b10_worktree_differs_from_the_run_commit(self) -> None:
         path = self.root / "src" / "orchestration" / "run_sprint.py"

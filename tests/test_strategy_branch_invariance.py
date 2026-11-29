@@ -269,6 +269,32 @@ class BranchInvarianceTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(2, bi.main([str(self.run_dir)]))                 # same(0) 이 아니다
 
+    def test_stale_report_without_content_evidence_fails_b9_after_a_content_change(self) -> None:
+        """PR #327 4차 리뷰 반례 — 위와 같은 S2 같은 크기 내용 변경 폴더에, 내용 대조 전 판(``0199c80``)이 만든 ``same``
+        보고서(내용 근거 없음)를 두면 B-9 가 결론만 읽고 통과했다. 지금 판 보고서는 같은 실행의 근거와 맞아야 통과한다."""
+        from src.orchestration import gate2_lock as g
+
+        self.write(self.six(), {})
+        report = bi.branch_invariance(self.run_dir)
+        self.assertEqual(("ok", "same"), (report["status"], report["result"]))
+        meta = json.loads((self.run_dir / "run_meta.json").read_text(encoding="utf-8"))
+        comparison = json.loads((self.run_dir / bi.COMPARISON_FILE).read_text(encoding="utf-8"))
+        self.assertEqual({}, bi.report_evidence_problems(report, bi.recorded_reads(self.run_dir, "SP-test")))
+        self.assertTrue(g._invariance_check(meta, report, comparison).met)
+        stale = {k: v for k, v in report.items() if k not in ("branch_reads", "history_content")}   # 0199c80 이 쓴 모양
+        part = self.raw("S2") / "events" / "date=2026-03-02" / "part-0000.jsonl"
+        before = part.read_text(encoding="utf-8")
+        part.write_text(before.replace("12000", "12500"), encoding="utf-8")                    # 같은 크기 · 값만
+        self.assertNotEqual(before, part.read_text(encoding="utf-8"))
+        self.assertEqual(len(before.encode()), part.stat().st_size)
+        write_run_record(self.raw("S2"), "SR-S2")
+        self.assertEqual("incomplete", bi.branch_invariance(self.run_dir)["status"])     # 지금 판 대조는 막는다
+        check = g._invariance_check(meta, stale, comparison)                             # 남은 옛 보고서도 막는다
+        self.assertFalse(check.met)
+        self.assertIn(bi.NO_CONTENT_EVIDENCE, check.evidence)
+        self.assertEqual(set(bi.REQUIRED_BRANCHES),
+                         set(bi.report_evidence_problems(stale, bi.recorded_reads(self.run_dir, "SP-test"))))
+
     def test_history_content_change_is_incomplete_for_every_branch(self) -> None:
         """본선 t2 원본이 실행 뒤 바뀌면 분기 내용 대조의 기준이 달라진다 — 모든 분기가 대조 불가다."""
         self.write(self.six(), {})

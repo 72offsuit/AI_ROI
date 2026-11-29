@@ -4,7 +4,7 @@
 |---|---|
 | 태스크 | 이슈 #170 (GATE 2 정식 봉인 — Rule Baseline 경로 · 예산 상한) |
 | 작성 | 인성(시스템 팀 리드, 에이전트 구현) · 2026-11-26 |
-| 상태 | 제안 — 광진 리뷰(PR #327, 11/26 · 11/27 2차 · 11/28 3차) 반영(아래 「리뷰 반영」). 재리뷰 뒤 확정. 봉인(서명)은 GATE 1 완전 봉인(#163) 뒤 Baseline 실행에서 광진이 한다 |
+| 상태 | 제안 — 광진 리뷰(PR #327, 11/26 · 11/27 2차 · 11/28 3차 · 4차) 반영(아래 「리뷰 반영」). 재리뷰 뒤 확정. 봉인(서명)은 GATE 1 완전 봉인(#163) 뒤 Baseline 실행에서 광진이 한다 |
 | 관련 | DR-170-c-rule-budget(C_rule) · DR-145-strategy-sprint(S1 규칙) · DR-234-population-experiment-scale(Eligible · P3) · DR-211-experiment-scale-config(FR-05) |
 
 ## 무엇을 정하는가
@@ -115,7 +115,7 @@ GATE 2(PRD §83 · SRS GATE 2, v3.0)는 S0 · S1 을 실행해 결과를 저장�
 | B-6 | `rct.arm_counts` T0 ≥ 10,000 · T1~T4 합 ≥ 10,000 | DR-211 FR-05 |
 | B-7 | `strategy_S0` · `strategy_S1` 단계 `ok`, 같은 실행(`run_id`)의 `strategy_comparison.json` 이 있고 S0 · S1 상세에 배정 수 · 계획 비용이 있으며, S0 · S1 모두 실측 경제 지표 3종이 허용 상태(G2 3)다 | PRD §83 "S0 · S1 을 실행하고 결과를 저장" · G2 3(잠그는 결과에 실측 경제 지표가 있다) — 측정이 빠진 Baseline 을 잠그면 S1 대비 증분이익의 기준선이 비어 있다 |
 | B-8 | `budget.status = ok`, 출처가 C_rule(`--budget-krw` 아님), C_rule = 결과 파일의 S1 계획 비용 = S1 처치별 배정 수 × 처치 단가(`planning_costs_krw`) 합 | DR-170 D2 · D3 — 기록할 C_rule 이 실제 S1 배정에서 나왔는지 원천끼리 대조한다 |
-| B-9 | 같은 실행의 분기 간 대조(G5)가 봉인 대상 분기 S0~S5 를 **모두** 대조했고(`complete`) 결과가 같다 | DR-234 반증 조건(6분기) — 다르면 S0 · S1 경제 지표의 모집단이 바뀐다. 빠진 분기가 있으면 판정할 수 없다 |
+| B-9 | 같은 실행의 분기 간 대조(G5)가 봉인 대상 분기 S0~S5 를 **모두** 대조했고(`complete`) 결과가 같으며, 보고서에 분기마다 내용 검증 근거(`branch_reads[분기].content_verified` · `public_stream_content`, `history_content`)가 있고 그 다이제스트 · 분기 실행 ID 가 같은 실행의 `strategy_comparison.json` 실행 당시 읽기 근거와 같다(4차 리뷰) | DR-234 반증 조건(6분기) — 다르면 S0 · S1 경제 지표의 모집단이 바뀐다. 빠진 분기가 있으면 판정할 수 없다. 보고서의 결론만 읽으면 내용 대조 전 판이 만든 `same` 이 내용이 바뀐 폴더에서도 통과한다 — 결론과 함께 그 결론을 낸 근거를 요구한다 |
 | B-10 | 기록할 지문 = 실행 커밋의 지문(지금 저장소가 실행 커밋과 다르면 거부) | 잠그는 것은 Baseline 을 낸 코드다 |
 
 **G5 = A.** `src/orchestration/branch_invariance.py`(`python -m src.orchestration.branch_invariance RUN_DIR`).
@@ -148,6 +148,13 @@ GATE 2(PRD §83 · SRS GATE 2, v3.0)는 S0 · S1 을 실행해 결과를 저장�
   하나라도 어긋나면 그 분기는 `incomplete` 다. 근거: `src/decision/observation_contract.verify_event_run` 이 실험 입력 검증의 단일
   구현이고(#179), 실행 루프도 같은 함수로 분기 읽기를 받아들였다 — 대조 때 다른 기준을 쓰면 실행 때 받아들인 원본과 대조한 원본이
   다를 수 있다.
+- **`same` 보고서는 내용 검증 근거를 싣고, B-9 는 그 근거를 읽는다(4차 리뷰).** 대조 명령은 5 를 통과한 분기에만
+  `branch_reads[분기]` 에 `content_verified: true` · `public_stream_content` 를, 보고서에 `history_content` 를 쓴다. B-9 는
+  `branch_invariance.report_evidence_problems` 로 분기마다 그 근거가 있는지, 다이제스트 · 분기 실행 ID 가 같은 실행의
+  `strategy_comparison.json` 근거(대조 명령과 같은 `reads_in_comparison`)와 같은지 본다 — 근거가 없거나 어긋나면 미충족이고
+  사유에 분기를 적는다. 대조 명령을 다시 돌리면 고칠 수 있는 상태라 "확인 못 함"이 아니라 미충족으로 둔다. 이 대조는 보고서를
+  만든 **뒤**에 원본이 바뀐 것을 보지 못한다 — 그래서 봉인 때는 대조 명령을 돌린 바로 뒤에 `check` · `record` 를 돌리고, 기록이
+  보고서와 결과 파일의 sha256(`baseline_results.files`)을 남겨 그 뒤의 교체를 드러낸다(아래 「남은 불확실성」).
 - 결과 파일(`branch_invariance.json`)에는 고객 ID 를 넣지 않는다 — 수와 합계만. 근사하지 않는다.
 
 ## 기각한 안과 기각 사유
@@ -211,6 +218,12 @@ GATE 2(PRD §83 · SRS GATE 2, v3.0)는 S0 · S1 을 실행해 결과를 저장�
 | B-9 는 원본의 **내용**을 실행 당시 근거와 대조 | S2 주문액만 12,500원 → 12,000원으로 바꾼 같은 크기의 파티션과 그 내용에 맞춘 실행 기록을 두니, 실행 당시 `strategy_comparison.json` 을 그대로 두었는데도 `differs` 가 `same` 이 되고 `check` 가 0 이었다 | G5 5 — 실행 당시 `public_stream_content` · `history_content` 를 본선 · 분기 원본에서 다시 계산해 대조, 어긋나거나 근거 · 본선 경로가 없으면 `incomplete`(B-9 미충족) |
 | B-1 은 LOCKED 항목마다 정본 목록을 | 한 LOCKED 항목의 목록만 빼고 다른 항목의 정본과 일치하는 해시를 남기면 B-1 이 통과했다(`canonical_files or ()` 가 그 항목을 건너뛰었다) | B-1 — LOCKED 항목마다 `freeze.LockItem` 을 세운다: 목록 없음 · 빈 목록 · 문자열 · 경로가 아닌 원소 · 범위 문장 없음이면 미충족(항목 이름) |
 
+### 4차(2026-11-28, `27adb5e` 에서 찾은 반례)
+
+| 리뷰 | 반례 | 바꾼 것 |
+|---|---|---|
+| B-9 는 내용 검증 근거를 갖춘 보고서만 통과 | S2 주문액을 같은 크기로 바꾸고 실행 기록을 다시 쓴 폴더에 직전 `0199c80` 대조 명령이 만든 `same` 보고서(내용 근거 없음)를 두니, `_invariance_check` 가 `status` · `result` · `complete` · 분기 목록 · `run_id` 만 읽어 `check` 가 0 이었다(새 대조 명령으로 보고서를 갱신하면 1) | G5 · B-9 — 분기마다 `content_verified` · 내용 다이제스트 필수, 보고서 다이제스트 · 분기 실행 ID = 같은 실행 `strategy_comparison.json` 의 실행 당시 근거(`report_evidence_problems`, 결과 파일은 대조 명령과 같은 `reads_in_comparison` 으로 읽는다). 어긋나면 미충족(분기 · 사유) |
+
 결과(실측)를 보고 바꾼 것이 아니다 — 합성 반례로 드러난 검사의 빈틈이다. 각 반례는 시험(`tests/test_strategy_gate2_lock.py` ·
 `tests/test_strategy_branch_invariance.py`)으로 남겼다.
 
@@ -221,6 +234,9 @@ GATE 2(PRD §83 · SRS GATE 2, v3.0)는 S0 · S1 을 실행해 결과를 저장�
 - 분기 간 대조는 분기 원본(`branches/S0~S5/raw`)을 모두 읽는다. 2차 리뷰 뒤로는 읽기 전에 `verify_event_run` 이 파티션을 한 번 더
   전부 읽는다(행 수 · 다이제스트). 3차 리뷰 뒤로는 본선 t2 원본도 한 번 읽어 행 지문을 낸다(분기 행 지문은 서명과 같은 읽기).
   5만 명 · 6분기에서 걸리는 시간은 재지 않았다.
+- B-9 는 보고서의 내용 근거가 같은 실행의 실행 당시 근거와 같은지까지 본다(4차 리뷰). 보고서를 만든 뒤 원본이 바뀐 것은 `check`
+  가 원본을 다시 읽지 않아 보지 못한다 — 봉인 때 대조 명령과 `check` · `record` 를 이어서 돌리는 것으로 막고, 그 순서를 지켰는지는
+  기록의 파일 해시와 서명 시각(`locked_at`)으로만 남는다.
 - **가설 H-B7(결과 전, 2026-11-27):** 5만 명 Baseline 실행에서 S0 · S1 모두 필수 실측 지표 3종이 `ok` 로 나온다. 근거는 코드
   경로뿐이다 — 교환 묶음이 `ok` 이고 분기 창 품질 검사가 통과하면 `branch_economics` 가 `ok` 를 낸다. 처치가 없는 S0 의
   `marketing_cost` 는 코드상 `ok`(0원)다 — 구성 요소 셋(`economics.message_cost` = 발송 수 × 단가, `coupon_cost` = 쿠폰이 쓰인

@@ -453,11 +453,15 @@ def _c_rule_check(meta: Mapping[str, Any], comparison: Mapping[str, Any] | None)
     return Check("B-8", title, not problems, evidence if not problems else f"{evidence} — {' · '.join(problems)}")
 
 
-def _invariance_check(meta: Mapping[str, Any], invariance: Mapping[str, Any] | None) -> Check:
-    """B-9 — 같은 실행의 분기 간 대조가 봉인 대상 분기 전부(``REQUIRED_BRANCHES``)를 대조했고 ``same``."""
-    from src.orchestration.branch_invariance import REQUIRED_BRANCHES
+def _invariance_check(meta: Mapping[str, Any], invariance: Mapping[str, Any] | None,
+                      comparison: Mapping[str, Any] | None = None) -> Check:
+    """B-9 — 같은 실행의 분기 간 대조가 봉인 대상 분기 전부(``REQUIRED_BRANCHES``)를 대조했고 ``same``이며, 분기마다 내용
+    검증 근거가 있고 그 다이제스트가 같은 실행의 ``strategy_comparison.json`` 실행 당시 근거와 같다(PR #327 4차 리뷰 — 결론만
+    읽으면 내용 대조 전 판이 만든 ``same`` 보고서가 내용이 바뀐 폴더에서도 통과했다)."""
+    from src.orchestration.branch_invariance import REQUIRED_BRANCHES, reads_in_comparison, report_evidence_problems
 
-    title = f"분기 간 대조 = same, 분기 {'·'.join(REQUIRED_BRANCHES)} 전부(DR-234 반증 조건)"
+    title = (f"분기 간 대조 = same, 분기 {'·'.join(REQUIRED_BRANCHES)} 전부 · 내용 검증 근거 = 실행 당시 근거"
+             "(DR-234 반증 조건)")
     if invariance is None:
         return Check("B-9", title, None, "branch_invariance.json 없음")
     result, status = invariance.get("result"), invariance.get("status")
@@ -471,6 +475,16 @@ def _invariance_check(meta: Mapping[str, Any], invariance: Mapping[str, Any] | N
     met = (status == "ok" and result == "same" and invariance.get("complete") is True and not missing and same_run)
     if not same_run:
         evidence += f" — run_meta run_id {meta.get('run_id')!r} 와 다르다"
+    if status == "ok":
+        problems = report_evidence_problems(invariance, reads_in_comparison(comparison, meta.get("run_id")))
+        if problems:
+            met = False
+            by_reason: dict[str, list[str]] = {}
+            for branch, why in problems.items():
+                by_reason.setdefault(why, []).append(branch)
+            evidence += " — 내용 검증 근거: " + " · ".join(f"{'·'.join(bs)}: {why}" for why, bs in by_reason.items())
+        else:
+            evidence += f" · 내용 검증 {'·'.join(REQUIRED_BRANCHES)} = 실행 당시 다이제스트와 같다"
     return Check("B-9", title, met, evidence)
 
 
@@ -514,7 +528,7 @@ def _checks(meta: Mapping[str, Any] | None, invariance: Mapping[str, Any] | None
 
     checks.append(_baseline_check(meta, comparison))
     checks.append(_c_rule_check(meta, comparison))
-    checks.append(_invariance_check(meta, invariance))
+    checks.append(_invariance_check(meta, invariance, comparison))
 
     if at_run is None:
         names = Check("B-10", "기록할 지문 = 실행 커밋의 지문 = 지금 저장소", None, "실행 커밋을 모른다")

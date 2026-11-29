@@ -166,9 +166,14 @@ def _inputs(run_dir: Path) -> dict[str, Any]:
 def recorded_reads(run_dir: Path, run_id: Any) -> dict[str, Any]:
     """같은 실행의 결과 파일에 남은 분기별 읽기 근거(실행 당시 ``verify_event_run`` 결과). 없으면 분기마다 사유 문자열."""
     path = Path(run_dir) / COMPARISON_FILE
-    if not path.exists():
+    return reads_in_comparison(_read_json(path) if path.exists() else None, run_id)
+
+
+def reads_in_comparison(comparison: Any, run_id: Any) -> dict[str, Any]:
+    """결과 파일(``strategy_comparison.json``) 내용에서 분기별 읽기 근거를 꺼낸다 — 분기 간 대조와 봉인 조건
+    (``gate2_lock`` B-9, PR #327 4차 리뷰)이 같은 규칙으로 읽는다. 없으면 분기마다 사유 문자열."""
+    if not isinstance(comparison, Mapping):
         return {s: f"{COMPARISON_FILE} 가 없다 — 실행 당시 분기 읽기 근거를 알 수 없다" for s in REQUIRED_BRANCHES}
-    comparison = _read_json(path)
     if run_id is None or comparison.get("run_id") != run_id:
         return {s: f"{COMPARISON_FILE} run_id {comparison.get('run_id')!r} ≠ run_meta {run_id!r}" for s in REQUIRED_BRANCHES}
     details = comparison.get("strategy_details") or {}
@@ -293,12 +298,52 @@ def content_mismatch(recorded: Mapping[str, Any], history: list[bytes], branch: 
         return f"{d.get('rows')}행 · sha256 {str(d.get('sha256'))[:12]}"
 
     then_history, now_history = recorded["history_content"], event_content_digest(history)
-    if (then_history["rows"], then_history["sha256"]) != (now_history["rows"], now_history["sha256"]):
+    if not _same_digest(then_history, now_history):
         return f"본선 history 내용이 실행 당시와 다르다(실행 당시 {show(then_history)} · 지금 {show(now_history)})"
     then, now = recorded["public_stream_content"], event_content_digest(history + branch)
-    if (then["rows"], then["sha256"]) != (now["rows"], now["sha256"]):
+    if not _same_digest(then, now):
         return f"분기 원본 내용이 실행 당시와 다르다(본선 + 분기 실행 당시 {show(then)} · 지금 {show(now)})"
     return None
+
+
+def _same_digest(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    return (a["rows"], a["sha256"]) == (b["rows"], b["sha256"])
+
+
+#: 보고서에 내용 검증 근거가 없을 때의 사유 — 내용 대조 전 판(``0199c80`` 이하)의 대조 명령이 만든 보고서가 이 모양이다.
+NO_CONTENT_EVIDENCE = ("보고서에 내용 검증 근거(content_verified · 내용 다이제스트)가 없다 — 내용 대조 전 판이 만든 보고서일 수 "
+                       "있다. 지금 판으로 분기 간 대조를 다시 돌린다")
+
+
+def report_evidence_problems(report: Mapping[str, Any], recorded: Mapping[str, Any]) -> dict[str, str]:
+    """대조 보고서(``branch_invariance.json``)가 봉인 대상 분기마다 내용 검증 근거를 갖췄고, 그 근거가 같은 실행의 결과 파일에
+    남은 실행 당시 읽기 근거(``recorded`` — ``reads_in_comparison``)와 같은지 — 어긋난 분기와 사유(PR #327 4차 리뷰).
+
+    대조 명령은 분기 · 본선 원본의 내용을 실행 당시 다이제스트와 맞춘 뒤에만 ``content_verified`` 와 다이제스트를 쓴다. 그 근거가
+    없는 보고서(내용 대조 전 판이 만든 ``same``)는 내용이 바뀐 폴더에서도 ``same`` 이라 결론만 믿으면 안 된다. 보고서를 만든 **뒤**
+    원본이 바뀌는 것은 이 함수가 보지 못한다 — 봉인 절차가 대조 바로 뒤에 ``check`` 를 돌리고, 기록이 보고서 파일 해시를 남긴다.
+    """
+    reads = report.get("branch_reads")
+    reads = reads if isinstance(reads, Mapping) else {}
+    history = report.get("history_content")
+    problems: dict[str, str] = {}
+    for branch in REQUIRED_BRANCHES:
+        then, entry = recorded.get(branch), reads.get(branch)
+        if isinstance(then, str):
+            problems[branch] = then
+        elif not (isinstance(then, Mapping) and _is_digest(then.get("public_stream_content"))
+                  and _is_digest(then.get("history_content"))):
+            problems[branch] = f"{COMPARISON_FILE} 에 이 분기의 실행 당시 내용 다이제스트가 없다"
+        elif not (isinstance(entry, Mapping) and entry.get("content_verified") is True
+                  and _is_digest(entry.get("public_stream_content")) and _is_digest(history)):
+            problems[branch] = NO_CONTENT_EVIDENCE
+        elif entry.get("run_id") != then.get("run_id"):
+            problems[branch] = f"보고서의 분기 실행 ID {entry.get('run_id')!r} ≠ {COMPARISON_FILE} {then.get('run_id')!r}"
+        elif not _same_digest(entry["public_stream_content"], then["public_stream_content"]):
+            problems[branch] = f"보고서의 본선 + 분기 내용 다이제스트가 {COMPARISON_FILE} 의 실행 당시 값과 다르다"
+        elif not _same_digest(history, then["history_content"]):
+            problems[branch] = f"보고서의 본선 내용 다이제스트가 {COMPARISON_FILE} 의 실행 당시 값과 다르다"
+    return problems
 
 
 def branch_stage_statuses(meta: Mapping[str, Any]) -> dict[str, Any]:
