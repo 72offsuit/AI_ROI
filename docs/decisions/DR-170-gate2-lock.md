@@ -227,21 +227,46 @@ GATE 2(PRD §83 · SRS GATE 2, v3.0)는 S0 · S1 을 실행해 결과를 저장�
 결과(실측)를 보고 바꾼 것이 아니다 — 합성 반례로 드러난 검사의 빈틈이다. 각 반례는 시험(`tests/test_strategy_gate2_lock.py` ·
 `tests/test_strategy_branch_invariance.py`)으로 남겼다.
 
+### 5차(2026-11-30, `6a8f6c0` 에서 찾은 반례 — 아래 「추가 결정」)
+
+| 리뷰 | 반례 | 바꾼 것 |
+|---|---|---|
+| 실행 전 `verify` 를 돌린 커밋 SHA 도 기록 | 합성 봉인 기록으로 실제 CLI 에서 `match` · 종료 코드 0 을 받았는데 출력의 `run_commit` 은 Baseline SHA 였다. 지문 대상 밖의 문서가 달라도 JSON 전체가 같았다 — 다른 커밋에서 받은 `match` 를 붙였는지 알 수 없고, `run_commit` 과 비교하면 Baseline 뒤의 정상 실행을 잘못 뺀다 | 「추가 결정」 절차 1 — `verify` 직전 `git rev-parse HEAD` 전체 SHA(`verify_head`)를 출력과 함께 남기고 `run_commit` 은 대조에 쓰지 않는다. 절차 3 — `verify_head` = `provenance.repo_commit` · `match` · B-3~B-5 조건(`require_clean` · `repo_worktree_dirty` · `repo_changed_during_run` · `null_reason`)을 판정 기록의 수동 확인 조건으로 |
+
+문서(절차)만 바뀌었고 코드 · 시험은 그대로다.
+
 ## 추가 결정(2026-11-30) — 실행 기록에 `verify` 를 싣지 않는다
 
 「남은 불확실성」 첫 항목(GATE 3 동결 전에 정하기로 한 것)의 결정이다.
 
-**결정:** 실행 루프는 `gate2_lock verify` 결과를 `run_meta` 에 쓰지 않는다. 대신 GATE 3 · 4 정식 실행은 Baseline 과 같은 조건 —
-태그한 커밋의 깨끗한 worktree, `--require-clean`(DR-262) — 으로 돌린다. 실행 **전에** 그 커밋에서
-`python -m src.orchestration.gate2_lock verify` 를 돌려 3시간 실행이 헛되지 않게 한다. 실행 뒤에는 그 출력 전체와 실행
-`provenance.repo_commit` 을 GATE 3 · 4 기록(PR 본문 · 「봉인 실행 뒤 기록」과 같은 자리)에 함께 붙인다. `status` 가 `match` 가 아니거나
-두 커밋이 다르면 그 실행은 GATE 3 · 4 판정에 쓰지 않는다.
+**결정:** 실행 루프는 `gate2_lock verify` 결과를 `run_meta` 에 쓰지 않는다. 대신 GATE 3 · 4 정식 실행마다 아래 절차를 지키고,
+그 기록(PR 본문 · 「봉인 실행 뒤 기록」과 같은 자리)을 판정의 입력으로 삼는다.
+
+1. **실행 전 — 검증한 커밋을 따로 캡처한다.** 태그한 커밋을 체크아웃한 깨끗한 worktree 에서 `git rev-parse HEAD` 의 **전체 SHA**
+   (`verify_head`)를 캡처하고, 바로 이어서 `python -m src.orchestration.gate2_lock verify` 를 돌린다. `verify_head` 와 `verify` 출력
+   전체 · 종료 코드를 함께 남긴다. 실행 전에 돌리는 것은 `mismatch` 인 3시간 실행을 시작 전에 거르기 위해서다.
+   `verify` 출력의 `run_commit` 은 **봉인 당시 Baseline 커밋**이지 검증한 커밋이 아니다 — 대조에 쓰지 않는다(5차 리뷰).
+   `verify` 출력에는 검증 시점 HEAD 가 없고, 지문 대상 밖의 파일이 달라도 출력 전체가 같다. 그래서 SHA 를 따로 잡지 않으면
+   다른 커밋에서 받은 `match` 를 붙였는지 기록에서 알 수 없다.
+2. **실행 — 같은 worktree 에서 `--require-clean` 으로 돌린다**(DR-262).
+3. **실행 뒤 — 판정 기록에 적는 수동 확인 조건.** GATE 3 · 4 에서는 Baseline `check` 의 B-2~B-5 가 자동으로 돌지 않는다. 그래서
+   그 실행의 `run_meta.provenance` 를 보고 아래를 **모두** 확인해 적는다.
+   - `verify_head` = `provenance.repo_commit`(둘 다 전체 SHA — 시작 때 HEAD, DR-262)
+   - `verify` 의 `status` = `match`(종료 코드 0)
+   - `require_clean = true` · `repo_worktree_dirty = false`(B-3 과 같은 조건)
+   - `repo_changed_during_run = false`(B-4). 실행 중 HEAD 가 바뀌면 시작 SHA 와 `match` 가 맞아도 `true` 다. 끝 상태를 읽지 못하면
+     `null` 이고, 그것도 충족이 아니다
+   - `provenance` 에 `null_reason` 이 없다(B-5)
+
+   `verify_head` · `verify` 출력이 빠졌거나 위 조건 중 하나라도 어긋나면 그 실행은 GATE 3 · 4 판정에 쓰지 않는다. Baseline 뒤
+   커밋에서 돈 정상 실행은 `run_commit`(Baseline 커밋)과 달라도 위 조건을 모두 채우면 쓴다.
 
 **근거:**
 
 1. **새 정보가 없다.** `verify` 는 그 커밋의 소스와 `config/gate2_lock.yaml` 만으로 정해진다(`fingerprints(worktree_reader(root))` 를
    기록과 대조하고 실행 결과는 읽지 않는다). 정식 실행 기록에는 이미 `provenance.repo_commit` · `repo_worktree_dirty = false` ·
    `repo_changed_during_run = false` · `require_clean = true` 가 남는다(DR-262). 그래서 같은 값을 언제든 다시 낼 수 있다.
+   다만 그 대조의 열쇠는 **검증한 커밋**이다 — `verify` 출력에는 없으므로 절차 1 에서 따로 캡처한다.
 2. **값이 달라질 수 있는 경우는 이미 정식 실행이 아니다.** 커밋 전 변경이 있으면 worktree 지문이 커밋과 다를 수 있다. 그런 실행은
    B-3 · DR-262 로 봉인 · 판정 실행에서 빠진다.
 3. **지금 실행 루프를 또 고치는 비용.** `run_sprint.py` 는 리뷰 대기 PR 셋(#327 · #329 · #331)이 함께 고치고 있다. GATE 3 동결 직전에
@@ -254,9 +279,9 @@ GATE 2(PRD §83 · SRS GATE 2, v3.0)는 S0 · S1 을 실행해 결과를 저장�
 | B. `run_meta` 에 `verify` 결과를 싣는다(막지 않음) | 결과 폴더만 보고 GATE 2 일치 여부를 안다 | 근거 1 대로 중복이고 근거 3 의 비용이 든다. 대시보드나 S8 이 결과 폴더만으로 GATE 2 상태를 보여야 할 때 다시 본다 |
 | C. `mismatch` 면 정식 실행을 시작 전에 막는다 | 잠근 이름을 잘못 바꾼 실행을 시작 전에 막는다 | Baseline 은 기록 전이라 `not_started` 다. Baseline 을 예외로 두는 분기와 정식 · 개발 구분 옵션이 하나 더 는다. 실행 전 `verify` 로 같은 실수를 같은 시점에 잡는다 |
 
-**가설 H-G6(결과 전, 2026-11-30):** GATE 3 · 4 정식 실행마다 `verify` 출력(`match`)과 실행 커밋이 기록에 붙고, `mismatch` 실행을 판정에
-쓰는 일이 없다. **평가:** GATE 3 동결 기록과 GATE 4 기록을 볼 때 확인한다. 하나라도 빠졌거나 `match` 가 아닌 실행을 썼으면 기각한다.
-그때는 C(시작 전 차단)로 바꾸고 이 절에 적는다.
+**가설 H-G6(결과 전, 2026-11-30):** GATE 3 · 4 정식 실행마다 `verify_head` · `verify` 출력(`match`)과 절차 3 의 수동 확인 조건이
+기록에 붙고, 조건이 하나라도 어긋난 실행을 판정에 쓰는 일이 없다. **평가:** GATE 3 동결 기록과 GATE 4 기록을 볼 때 확인한다.
+하나라도 빠졌거나 어긋난 실행을 썼으면 기각한다. 그때는 C(시작 전 차단)로 바꾸고 이 절에 적는다.
 
 ## 남은 불확실성
 
