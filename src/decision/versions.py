@@ -25,7 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 #: Feature 값을 정하는 소스 — 스프린트 Feature 테이블과 재방문 입력 의미(#256).
 FEATURE_SOURCES = ("src/decision/features/sprint_table.py", "src/decision/return_visit.py")
-#: 대상 · 처치 · 예산을 고르는 소스 — S0~S5 규칙과 S5 최적화.
+#: 대상 · 처치 · 예산을 고르는 소스 — S0~S6 규칙과 S5 최적화.
 STRATEGY_SOURCES = ("src/decision/strategies.py", "src/decision/optimize.py")
 #: 실험 설계(규모 · seed · 기간) — config 한 곳.
 EXPERIMENT_SOURCES = ("config/experiment_config.yaml",)

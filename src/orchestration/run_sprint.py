@@ -11,10 +11,11 @@
    Eligible 은 시뮬 팀이 #164 에 공유한 정본 정의다(#194 · DR-234). 가입일은 교환 묶음의 고객 명부에서 읽는다.
    - X = Feature(t1, 이벤트 < t1), 결과 = outcomes(t1, 42일), 처치 = 배정표.
    - churn 은 T0 군으로, uplift 는 전 군으로, CLV 는 전 군 42일 매출로 학습한다.
-3. **전략 비교** — ``t2`` 에서 ``snapshot()`` 한 토큰 **하나**로 S0~S5 를 각각 새 빈 루트에 ``restore`` 해
+3. **전략 비교** — ``t2`` 에서 ``snapshot()`` 한 토큰 **하나**로 S0~S6 을 각각 새 빈 루트에 ``restore`` 해
    같은 시점·같은 난수에서 출발시킨다. Feature(t2) 로 점수를 내고(``t1`` 에서 학습한 모델)
    ``plan`` → ``apply_treatment`` → ``advance(42)`` → ``sim.metrics(t2, t2+42)`` + 이벤트 기반 결과.
-   기준은 S1 이다(PRD §63). S1 은 상한 없이 실행하고 그 계획 비용 합(C_rule)을 S2~S5 의 예산으로 쓴다(DR-145).
+   기준은 S1 이다(PRD §63). S1 은 상한 없이 실행하고 그 계획 비용 합(C_rule)을 S2~S6 의 예산으로 쓴다(DR-145).
+   S6(규칙 + AI, #305 · DR-170 E3)은 S1 규칙 대상 전원에 처치만 AI 가 고른다 — S1 다음(맨 뒤)에 같은 스냅샷에서 분기한다.
    분기마다 그 세계가 활성일 때 ``sim.exchange_bundle`` 로 교환 묶음을 받고, 측정 계층
    ``publish.build_kpi_report`` 로 분기 창의 매출·마케팅비·**실측 기여이익**(묶음의 주문 시점 원가로
    COGS 차감)을 계산해 ``measured_*`` 로 넘긴다(DR-169). 분기 창 금액 대조(DQ-09)나 주문당 purchase
@@ -23,7 +24,7 @@
    S4·S5 의 가치는 CLV × margin_rate 다 — 측정 계층 실현 기여이익률, 없으면 economic_config 매출 가중 마진.
    결과 JSON 은 대시보드 sprint 로더 타입(dashboard/src/lib/artifacts/sprint-types.ts)의 키로 낸다.
    S1 입력(마지막 구매 경과일·누적 주문 수·eligible)은 이벤트에서 계산한다 — purchase 를 만들지 않는
-   시뮬레이터 판이면 계산하지 않고 S1 은 not_run 이다. S1~S5 는 모두 Eligible(t2) 안에서만 고르고
+   시뮬레이터 판이면 계산하지 않고 S1 은 not_run 이다. S1~S6 은 모두 Eligible(t2) 안에서만 고르고
    (``strategies.plan``), 분기의 이벤트 결과도 Eligible(t2) 고객으로 집계한다(DR-234).
 4. ``<results_root>/sprint-v0/<run_id>/`` 에 JSON 7종과 ``latest`` 를 쓴다. 공개판 ``docs/research/realism_public.json``
    이 있으면 같은 폴더에 ``realism_report.json`` 이름으로 사본을 두고, 없으면 not_run 이다(대시보드는 docs/ 를 읽지
@@ -106,7 +107,9 @@ def resolve_warmup(profile: str, warmup_days: int | None) -> tuple[int | None, s
 # label window 는 프로파일 간에도 고정이다(data_spec §2.2) — 인자로 받지 않는다.
 LABEL_WINDOW_DAYS = 42
 
-STRATEGIES: tuple[str, ...] = ("S0", "S1", "S2", "S3", "S4", "S5")
+# #305 · DR-305-s6-branch — S6(규칙 + AI)도 같은 t2 스냅샷의 분기로 실측한다. 맨 뒤에 둔다: 예산 C_rule 이 S1 에서
+# 나오므로 S1 뒤여야 하고, 분기는 모두 같은 스냅샷에서 restore 하므로 순서가 결과를 바꾸지 않는다(S0~S5 는 그대로).
+STRATEGIES: tuple[str, ...] = ("S0", "S1", "S2", "S3", "S4", "S5", "S6")
 BASELINE_STRATEGY = "S1"
 # 전략별 필수 점수는 의사결정(`strategies.REQUIRED_SCORES`)이 정한다 — 없으면 plan 이 NotComputable(→ not_run).
 
@@ -116,7 +119,7 @@ RCT_CONTROL_SHARE = EXPERIMENT.rct.control_share  # T0 비율 · 나머지를 T1
 # 정본 모집단(#194)과 달라 없앴다 — DR-234.
 
 # 예산 — C_rule = S1(상한 없음) 배정의 계획 비용 합(쿠폰 전량 사용 상한 · 캠페인 고정비 제외)이다
-# (#170 · DR-170). `--budget-krw` 없이 S1 이 없으면 S2~S5 · What-if 는 not_run 이다 — 설계 추정치로
+# (#170 · DR-170). `--budget-krw` 없이 S1 이 없으면 S2~S6 · What-if 는 not_run 이다 — 설계 추정치로
 # 메우지 않는다(같은 예산이 아니다). `--budget-krw` 를 주면 S1 단계가 실패해도 처치 비용 근거가 있으면
 # 그 예산으로 돈다 — 탐색 실행이고 S1 대비 정식 비교가 아니다(C_rule 이 없어 가드레일 · roi_summary 는
 # not_run, DR-170 D2 · D3).
@@ -128,7 +131,7 @@ ECONOMIC_CONFIG = REPO_ROOT / "config" / "economic_config.yaml"
 REALISM_REPORT = REPO_ROOT / "docs" / "research" / "realism_public.json"
 
 # Eligible — data_spec §4.1 · #164 정본 정의(#194): 가입 ≥ 60일 · T0 이전 구매 ≥ 1 · 마지막 구매 ≥ 14일.
-# RCT 배정 · S1~S5 배정 · 분기 결과 집계가 같은 정의를 쓴다(DR-234). 세 조건 모두 T0 **이전** 관측만 본다.
+# RCT 배정 · S1~S6 배정 · 분기 결과 집계가 같은 정의를 쓴다(DR-234). 세 조건 모두 T0 **이전** 관측만 본다.
 # 일수는 KST 날짜 차다(정의가 "가입일" · "마지막 구매일" 이다). 가입일은 이벤트 계약에 없어(measurement_contract
 # §6.4) 교환 묶음의 고객 명부(`customers.signup_date`, 교환 계약 v1)에서 읽는다 — 예전의 첫 관측 근사는 없앴다.
 ELIGIBLE_MIN_TENURE_DAYS = 60
@@ -445,6 +448,50 @@ BUDGET_GUARDRAIL_SCOPE = (
 )
 #: 계획 비용 합은 원 단위 정수의 합이지만 float 로 더한다 — 비교 허용 오차.
 _BUDGET_TOLERANCE_KRW = 1e-6
+
+#: #305 · SRS AT-STR-01 — S6(규칙 + AI)의 수용 조건. plan 시험(test_strategy_plans)과 따로, 분기에 **실제로 적용한**
+#: 배정으로 잰다.
+S6_RULE_CHECK = ("AT-STR-01 — S6 대상 = S1 대상(분기에 적용한 배정, T0 제외) · S6 계획 비용 ≤ C_rule. "
+                 "plan 예산이 C_rule 일 때만 판정한다(--budget-krw 탐색 실행은 판정하지 않는다)")
+
+
+def s6_rule_check(s1_assigned: Mapping[str, str] | None, s6_assigned: Mapping[str, str] | None,
+                  s6_planned_cost_krw: float | None, budget: Mapping[str, Any] | None) -> dict[str, Any]:
+    """#305 — S6 분기가 AT-STR-01 을 지켰는지. ``passed`` 는 True · False · None(판정 못 함 — ``reason``).
+
+    C_rule 에서는 T3 가 가장 비싼 처치라 S6 은 아무도 자르지 않는다(DR-170 E3). 대상이 다르면 그 전제나 배정이
+    깨진 것이다 — 보정하지 않고 어느 쪽에만 있는 고객 수를 그대로 싣는다.
+    """
+    record: dict[str, Any] = {"rule": S6_RULE_CHECK, "passed": None, "reason": None}
+    budget = budget or {}
+    c_rule, planning = budget.get("c_rule_planned_krw"), budget.get("planning_budget_krw")
+    lacking = [s for s, a in (("S1", s1_assigned), ("S6", s6_assigned)) if a is None]
+    if lacking:
+        record["reason"] = f"분기 배정이 없다: {lacking}"
+        return record
+    if c_rule is None:
+        record["reason"] = "C_rule 이 없다"
+        return record
+    if planning is None or abs(float(planning) - float(c_rule)) > _BUDGET_TOLERANCE_KRW:
+        record["reason"] = (f"plan 예산({planning})이 C_rule({float(c_rule)})이 아니다 — "
+                            "탐색 실행(--budget-krw)은 판정하지 않는다")
+        return record
+    s1 = {cid for cid, t in s1_assigned.items() if t != "T0"}
+    s6 = {cid for cid, t in s6_assigned.items() if t != "T0"}
+    within = (None if s6_planned_cost_krw is None
+              else float(s6_planned_cost_krw) <= float(c_rule) + _BUDGET_TOLERANCE_KRW)
+    record.update({
+        "same_targets": s1 == s6, "n_s1_targets": len(s1), "n_s6_targets": len(s6),
+        "n_only_in_s1": len(s1 - s6), "n_only_in_s6": len(s6 - s1),
+        "s6_planned_cost_krw": s6_planned_cost_krw, "c_rule_krw": float(c_rule), "within_c_rule": within,
+    })
+    if s1 != s6 or within is False:
+        record["passed"] = False
+    elif within is None:
+        record["reason"] = "S6 계획 비용이 없다(처치 비용 근거 없음)"
+    else:
+        record["passed"] = True
+    return record
 
 
 def budget_guardrail(entry: Mapping[str, Any], c_rule_krw: float | None) -> dict[str, Any]:
@@ -2599,7 +2646,7 @@ def run(config: SprintConfig) -> Path:
                                   + str((clv_eval.get("clv_12m") or {}).get("reason")
                                         or f"clv_12m 단계 {log.status('clv_12m')}"))
             # S1 입력 · Eligible(t2) — 이벤트에서 계산한다. purchase 를 만들지 않는 판이면 계산하지 않는다
-            # (0 으로 채우지 않는다). 그러면 S1~S5 가 not_run 이다 — 모두 Eligible 안에서만 고른다(DR-234).
+            # (0 으로 채우지 않는다). 그러면 S1~S6 이 not_run 이다 — 모두 Eligible 안에서만 고른다(DR-234).
             # 가입일 명부는 본선 세계가 t2 에 있는 지금(분기 restore 전) 받는다.
             detail = None
             if not ctx.get("purchase_generated"):
@@ -2664,6 +2711,7 @@ def run(config: SprintConfig) -> Path:
         # 분기 결과 집계의 모집단 = Eligible(t2) — 전략이 배정할 수 있는 고객과 같다(DR-234).
         population = ctx.get("eligible_t2")
         strategy_results: dict[str, dict[str, Any]] = comparison["strategy_details"]
+        branch_assignments: dict[str, dict[str, str]] = {}  # #305 AT-STR-01 — 분기에 적용한 배정(메모리에만)
         for strategy in STRATEGIES:
             name = f"strategy_{strategy}"
             entry: dict[str, Any] = {"strategy_id": strategy}
@@ -2678,7 +2726,7 @@ def run(config: SprintConfig) -> Path:
                         assignments = {}
                         entry["plan_source"] = "정의상 무처치(PRD §60) — 전략 모듈 없음"
                 elif strategy == BASELINE_STRATEGY:
-                    # S1 은 상한 없이(None) 조건 충족 전원 — 그 비용이 S2~S5 의 예산이 된다(DR-145).
+                    # S1 은 상한 없이(None) 조건 충족 전원 — 그 비용이 S2~S6 의 예산이 된다(DR-145).
                     entry["budget_krw"] = None
                     assignments = dict(call_plan(strategy, scores, None, costs))
                     try:
@@ -2692,13 +2740,14 @@ def run(config: SprintConfig) -> Path:
                     budget = budget_record.get("planning_budget_krw")
                     if budget is None:
                         # 같은 예산이 아니면 S1 대비 비교가 성립하지 않는다 — 추정치로 메우지 않는다(#170 D2).
-                        raise NotRun(budget_record.get("reason") or "S2~S5 예산(C_rule)을 정하지 않았다")
+                        raise NotRun(budget_record.get("reason") or "S2~S6 예산(C_rule)을 정하지 않았다")
                     entry["budget_krw"] = budget
                     assignments = dict(call_plan(strategy, scores, budget, costs))
                 branch_root = branch_raw_root(out, strategy)
                 reader.restore(ctx["snapshot"], output_root=branch_root)
                 if assignments:
                     sim.apply_treatment(assignments)
+                branch_assignments[strategy] = assignments
                 strategy_file = write_assignment_file(
                     assignments_dir / "strategies" / f"{strategy}.json", ctx["t2"], assignments,
                     kind="strategy_branch", strategy_id=strategy, includes_control=False,
@@ -2786,21 +2835,27 @@ def run(config: SprintConfig) -> Path:
                     entry["event_outcomes"] = {"status": "not_run", "reason": str(reason)}
                 entry["metrics"] = metrics
             if strategy == BASELINE_STRATEGY:
-                # S1 이 끝난 직후 — 성공했든 아니든 S2~S5 의 예산을 정하고 근거를 남긴다.
+                # S1 이 끝난 직후 — 성공했든 아니든 S2~S6 의 예산을 정하고 근거를 남긴다.
                 ctx["budget"] = resolve_budget(config.budget_krw, entry if log.ok(name) else None, basis)
                 ctx["budget"]["rationale"] = budget_rationale_record(
                     ctx["budget"], entry if log.ok(name) else None, strategy_results.get("S0"))
                 comparison["budget"] = ctx["budget"]
                 if ctx["budget"]["planning_budget_krw"] is None:
-                    _log(f"  S2~S5 예산 없음 — {ctx['budget']['reason']}")
+                    _log(f"  S2~S6 예산 없음 — {ctx['budget']['reason']}")
                 else:
-                    _log(f"  S2~S5 예산 {ctx['budget']['planning_budget_krw']:,.0f}원 — {ctx['budget']['source']}")
+                    _log(f"  S2~S6 예산 {ctx['budget']['planning_budget_krw']:,.0f}원 — {ctx['budget']['source']}")
 
         # data_spec §14.1 가드레일 `Marketing Cost ≤ C_rule` — 분기마다 계획 · 실현 변동비를 대조한다(#170 D4).
         c_rule_krw = (ctx.get("budget") or {}).get("c_rule_planned_krw")
         for strategy, entry in strategy_results.items():
             if strategy != "S0":
                 entry["budget_guardrail"] = budget_guardrail(entry, c_rule_krw)
+        # #305 · AT-STR-01 — S6 분기가 S1 분기와 같은 고객에게 처치만 달리 보냈나(plan 예산 = C_rule 일 때).
+        if "S6" in strategy_results:
+            check = s6_rule_check(branch_assignments.get("S1"), branch_assignments.get("S6"),
+                                  strategy_results["S6"].get("planned_cost_krw"), ctx.get("budget"))
+            strategy_results["S6"]["rule_target_check"] = check
+            _log(f"  S6 AT-STR-01 — {check['passed']}" + (f" ({check['reason']})" if check["reason"] else ""))
 
         if "snapshot" in ctx:
             sim.discard_snapshot(ctx["snapshot"])
@@ -2830,7 +2885,8 @@ def run(config: SprintConfig) -> Path:
             }
             # #274 · DR-170 E1 · E2 — 예산이 걸리는 구간(S4 계획 비용 × 0.25 · 0.5 · 0.75)에서 S4(자르기) 대 S5(최적화)
             comparison["what_if"]["binding"] = what_if_section("binding_what_if", scores, costs, base_budget)
-            # #274 · DR-170 E3 · E4 — 같은 예산 C_rule 에서 규칙만(S1) · 규칙 + AI(S6, D-1) · AI 만(S4 · S5). 분기 실측은 #305
+            # #274 · DR-170 E3 · E4 — 같은 예산 C_rule 에서 규칙만(S1) · 규칙 + AI(S6, D-1) · AI 만(S4 · S5). 분기 실측은
+            # strategy_S6(#305) — 이 기대값과 실측 S6 − S1 의 방향 비교가 DR-305 H-S6-1 이다
             c_rule = (ctx.get("budget") or {}).get("c_rule_planned_krw")
             comparison["what_if"]["hybrid"] = (
                 what_if_section("hybrid_what_if", scores, costs, c_rule) if c_rule is not None else
@@ -2935,7 +2991,7 @@ def run(config: SprintConfig) -> Path:
 
             return {**one(main), "stages": {n: one(n) for n in (main, *others)}}
 
-        # 대시보드 StrategyComparison.strategies — S0~S5 순서의 요약 행. 실행하지 못한 전략도 행을 두고 사유를 단다.
+        # 대시보드 StrategyComparison.strategies — S0~S6 순서의 요약 행. 실행하지 못한 전략도 행을 두고 사유를 단다.
         rows = []
         for strategy in STRATEGIES:
             detail = comparison["strategy_details"].get(strategy, {})
@@ -2967,7 +3023,7 @@ def run(config: SprintConfig) -> Path:
         realism, extra_files = realism_copy(Path(config.realism_report))
         extra_files = {**extra_files, **extra_outputs}
         budget_record = ctx.get("budget") or {
-            "status": "not_run", "reason": "S1 단계에 도달하지 않아 S2~S5 예산을 정하지 않았다",
+            "status": "not_run", "reason": "S1 단계에 도달하지 않아 S2~S6 예산을 정하지 않았다",
             "explicit_budget_krw": config.budget_krw,
         }
         simulator_version = observed_values(events_frame, "simulator_version") or ctx.get("simulator_version")
@@ -3104,7 +3160,7 @@ def run(config: SprintConfig) -> Path:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m src.orchestration.run_sprint",
-        description="스프린트 v0 — 탐색 RCT → Churn/Uplift/CLV → S0~S5 전략 비교를 한 번에 실행한다.",
+        description="스프린트 v0 — 탐색 RCT → Churn/Uplift/CLV → S0~S6 전략 비교를 한 번에 실행한다.",
     )
     parser.add_argument("--seed", type=int, default=EXPERIMENT.holdout.development_seed)
     parser.add_argument("--customers", type=int, default=EXPERIMENT.run.num_customers)
@@ -3115,8 +3171,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="기본: --profile 이 config run.profile 이면 config run.warmup_days, "
                              "아니면 프로파일 권장값(data_spec §2.2)")
     parser.add_argument("--budget-krw", type=int, default=None,
-                        help="S2~S5 의 plan 예산(원) — 변동비(캠페인 고정비 제외), 탐색용. "
-                             "기본: C_rule = S1(상한 없음) 배정의 계획 비용 합. S1 이 없으면 S2~S5 는 not_run")
+                        help="S2~S6 의 plan 예산(원) — 변동비(캠페인 고정비 제외), 탐색용. "
+                             "기본: C_rule = S1(상한 없음) 배정의 계획 비용 합. S1 이 없으면 S2~S6 은 not_run")
     parser.add_argument("--run-id", default=None)
     parser.add_argument("--cv-folds", type=int, default=None,
                         help="churn 교차검증 fold 수 (기본: config/model_config.yaml churn.cv_folds)")

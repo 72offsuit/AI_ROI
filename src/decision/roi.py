@@ -293,8 +293,9 @@ def interpretation_flags(metrics: Mapping[str, Any], base: Mapping[str, Any]) ->
 
 def summarize_all(metrics_by_id: Mapping[str, Mapping[str, Any]], baseline_id: str = "S1",
                   ai_investment_cost: float | None = None) -> list[dict[str, Any]]:
-    """S0~S5 집계 → 요약 행 목록. S1 행의 증분값은 자기 자신과의 차이라 정의상 0 이고,
-    그 ROI 는 분모(추가 마케팅비)가 0 이라 계산 불가다. AI 투자비는 AI 전략(S2~S5)에만 붙인다."""
+    """S0~S6 집계 → 요약 행 목록. S1 행의 증분값은 자기 자신과의 차이라 정의상 0 이고,
+    그 ROI 는 분모(추가 마케팅비)가 0 이라 계산 불가다. AI 투자비는 AI 점수를 쓰는 전략(S2~S6 — S6 은 처치를
+    CATE 로 고른다, #305)에만 붙인다."""
     base = metrics_by_id.get(baseline_id)
     rows = []
     for sid in sorted(metrics_by_id):

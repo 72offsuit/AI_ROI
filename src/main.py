@@ -90,11 +90,11 @@ MODES: dict[str, Mode] = {
     "evaluate": Mode(
         "evaluate",
         "train + 탐색 RCT A/B 분석(SRM · 검정력) + t2 이후 무처치(S0) 분기로 churn 모델 시간 홀드아웃 1회 평가 → "
-        "ab_test · churn_eval.temporal_holdout. S1~S5 전략 비교는 full 에서",
+        "ab_test · churn_eval.temporal_holdout. S1~S6 전략 비교는 full 에서",
         TRAIN_STAGES | EVALUATION_STAGES, (), "rejected"),
     "full": Mode(
         "full",
-        "전 구간 — 위 전부 + S0~S5 전략 분기 시뮬레이션 · S1 대비 ROI (run_sprint 와 같은 단계)",
+        "전 구간 — 위 전부 + S0~S6 전략 분기 시뮬레이션 · S1 대비 ROI (run_sprint 와 같은 단계)",
         None, (UPLIFT_SCORES, BUDGET_ALLOCATION), "optional"),
 }
 
@@ -160,7 +160,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", required=True, choices=list(MODES), help="실행할 범위 (아래 표)")
     parser.add_argument("--budget", type=int, default=None, metavar="KRW",
                         help="S5 · What-if 예산(원, 변동비 — 캠페인 고정비 제외) — optimize 필수, full 선택"
-                             "(S2~S5 예산. 없으면 C_rule = S1 계획 비용, S1 이 없으면 S2~S5 not_run)")
+                             "(S2~S6 예산. 없으면 C_rule = S1 계획 비용, S1 이 없으면 S2~S6 not_run)")
     parser.add_argument("--seed", type=int, default=None,
                         help="기본: config/experiment_config.yaml holdout.development_seed")
     parser.add_argument("--customers", type=int, default=None, help="기본: config/experiment_config.yaml run.num_customers")
