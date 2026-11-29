@@ -2188,7 +2188,10 @@ def churn_segment_performance(ctx: Mapping[str, Any], method: Any) -> dict[str, 
             if n_missing:
                 clv_input["reason"] = (f"배정 고객 전원({n_missing}명)의 CLV 가 결손이다 — 가치 세그먼트를 배정하지 않았다"
                                        if n_missing >= len(ids) else
-                                       f"CLV 결손 고객 {n_missing}명은 가치 모름 라벨로 간다")
+                                       # #329 리뷰(비차단) — 결손 고객이 모두 가치 모름이 되는 것은 아니다:
+                                       # 가치 축이 필요한 세그먼트에서만 그렇고, Sleeping Dogs · NEW 는 CLV 와 무관하게 먼저 정해진다
+                                       f"CLV 결손 고객 {n_missing}명 — 가치 축이 필요한 세그먼트(효과 양수 · 0 근처)에서만 "
+                                       "가치 모름 라벨로 표시된다. 효과 음수(Sleeping Dogs) · NEW 는 CLV 와 무관하게 배정된다")
 
         flags, new_input = None, {"status": "not_run", "reason": "명부 t1 행이 없다 — NEW 를 판정하지 않았다",
                                   "n_not_judged": int(len(ids))}
