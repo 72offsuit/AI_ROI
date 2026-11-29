@@ -109,9 +109,40 @@ class TestSegmentPerformance(unittest.TestCase):
         self.assertIn("검정한 1/5개 세그먼트(SLEEPING_DOG)", hyp["reading"])
         self.assertIn("입력 결손: CLV 미실행 · NEW 일부 미판정(300명)", hyp["reading"])
         self.assertEqual("post_hoc_validation", out["label_use"]["diagnostic"])
+        self.assertNotIn("라벨을 쓰지 않은", out["groups_source"])           # #329 재리뷰 — 같은 결과 안에서 상충하지 않는다
+        self.assertIn("사후 Validation 진단", out["groups_source"])
         lines = cli.churn_segment_lines({"by_segment": out}, fmt)
         self.assertIn("H-ML010-4 지지(1/5개 판정 · CLV 미실행 · NEW 일부 미판정(300명))", lines[3])
         self.assertIn("사후 Validation 진단", lines[4])
+
+    def test_all_missing_clv_and_no_roster_overlap_are_input_gaps(self) -> None:
+        """#329 재리뷰 — CLV 모델은 있어도 전원 결손이면 입력 결손이고, 명부와 겹치는 고객이 0명이면 '일부'가 아니다.
+
+        상태가 ok · partial 로 남은 이전 기록도 수(n_segmented)로 판단한다.
+        """
+        from src.decision import churn
+
+        validation, seg = _blocks()
+        seg = seg.where(seg.isin(["SLEEPING_DOG"]), "CLV_UNKNOWN_NEAR_ZERO")
+        n = int(len(seg))
+        clv_missing = {"HV_PERSUADABLE", "LV_PERSUADABLE", "LV_LOST_CAUSE"}
+        for clv, new in (({"status": "ok", "n_missing": n}, {"status": "partial", "n_not_judged": n}),
+                         ({"status": "no_values", "n_missing": n}, {"status": "no_match", "n_not_judged": n})):
+            with self.subTest(clv=clv["status"], new=new["status"]):
+                hyp = churn.segment_performance(validation, seg, inputs={"n_segmented": n, "clv": clv, "new": new})
+                ev = hyp["hypotheses"][0]["evidence"]
+                self.assertEqual([f"CLV 전원 결손({n}명)", f"NEW 미판정({n}명)"], ev["input_gaps"])
+                self.assertEqual(clv_missing | {"NEW"}, set(ev["input_missing"]))
+                self.assertIn(f"입력 결손 — CLV 전원 결손({n}명)", ev["not_judged"]["LV_PERSUADABLE"])
+                self.assertEqual("입력 결손 — NEW 를 판정하지 않았다", ev["not_judged"]["NEW"])
+                self.assertNotIn("일부", hyp["hypotheses"][0]["reading"])
+
+    def test_partly_missing_clv_is_reported_without_removing_value_segments(self) -> None:
+        from src.decision import churn
+
+        hyp = churn.segment_performance(*_blocks(), inputs={"n_segmented": 1000, "clv": {"status": "partial", "n_missing": 5},
+                                                             "new": {"status": "ok"}})["hypotheses"][0]
+        self.assertEqual((["CLV 일부 결손(5명)"], []), (hyp["evidence"]["input_gaps"], hyp["evidence"]["input_missing"]))
 
     def test_full_inputs_report_scope_without_gaps(self) -> None:
         from src.decision import churn
@@ -175,7 +206,7 @@ class TestSegmentDefinitions(unittest.TestCase):
 class TestRunSprintWiring(unittest.TestCase):
     """run_sprint 는 import 하지 않는다 — 함수만 AST 로 떼어 실행하고, 호출 순서는 AST 로 본다."""
 
-    def parts(self, calls: list):
+    def parts(self, calls: list, clv_value=float):
         from tests.test_feature_split_roster import _run_sprint_parts
 
         ns = _run_sprint_parts("DECISION_API", "NotRun", "decision_fn", "_pd", "churn_segment_performance")
@@ -187,7 +218,7 @@ class TestRunSprintWiring(unittest.TestCase):
                     import pandas as pd
 
                     calls.append(("predict_lifetime", index_time))
-                    return pd.Series({f"c{i}": float(i) for i in range(400)})
+                    return pd.Series({f"c{i}": clv_value(i) for i in range(400)}, dtype=float)
                 return predict
             if key == "segment_performance":
                 def perf(validation, segments, *, inputs=None):
@@ -278,6 +309,26 @@ class TestRunSprintWiring(unittest.TestCase):
         self.assertIn("3명은 NEW 를 판정하지 않았다", new["reason"])
         self.assertEqual(18, new["n_new"])                                  # c100 · c110 이 빠졌다
         self.assertNotEqual("NEW", out["segments"]["c110"])
+
+    def test_all_missing_clv_and_roster_without_overlap_are_not_ok(self) -> None:
+        """#329 재리뷰 — 실행 루프: 모델이 낸 CLV 가 전원 결손이면 no_values, 명부와 겹치는 고객이 0명이면 no_match."""
+        import pandas as pd
+
+        ctx = self.ctx()
+        roster = ctx["split_roster"].assign(customer_id=[f"z{i}" for i in range(300)])   # 세그먼트 고객과 겹치지 않는다
+        out = self.parts([], clv_value=lambda i: float("nan"))({**ctx, "split_roster": roster}, "t_learner")
+        clv, new = out["inputs"]["clv"], out["inputs"]["new"]
+        self.assertEqual(("no_values", 100), (clv["status"], clv["n_missing"]))
+        self.assertIn("전원(100명)의 CLV 가 결손", clv["reason"])
+        self.assertEqual(("no_match", 100, 0), (new["status"], new["n_not_judged"], new["n_in_roster"]))
+        self.assertIn("100명(전원)은 NEW 를 판정하지 않았다", new["reason"])
+        self.assertFalse({"NEW", "HV_PERSUADABLE", "LV_PERSUADABLE", "LV_LOST_CAUSE"} & set(out["segments"]))
+
+    def test_partly_missing_clv_is_partial_with_count(self) -> None:
+        out = self.parts([], clv_value=lambda i: float("nan") if i % 50 == 0 else float(i))(self.ctx(), "t_learner")
+        clv = out["inputs"]["clv"]
+        self.assertEqual(("partial", 4), (clv["status"], clv["n_missing"]))           # 세그먼트 고객 c100 · c150 · c200 · c250
+        self.assertIn("4명은 가치 모름 라벨", clv["reason"])
 
     def test_not_run_reasons(self) -> None:
         fn = self.parts([])

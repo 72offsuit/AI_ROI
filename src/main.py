@@ -553,7 +553,8 @@ def churn_tier_lines(churn: Mapping[str, Any], fmt: Any) -> list[str]:
 def churn_segment_lines(churn: Mapping[str, Any], fmt: Any) -> list[str]:
     """#303 ML-010 — AI 세그먼트별 고른 모델의 ROC-AUC(t1 Validation 중 Uplift test 분할 T0 고객).
 
-    세그먼트는 t1 라벨을 쓰지 않은 t1 입력으로 매겼다(DR-303 「AI 세그먼트 축」). 전체 지표는 ``churn_eval.by_segment``.
+    세그먼트는 Feature 기준 t1 입력으로 매겼고, 이탈 점수의 선택 · 튜닝은 같은 t1 Validation 라벨이라 사후 Validation
+    진단이다(DR-303 「AI 세그먼트 축」 · 「라벨 사용 범위」). 전체 지표는 ``churn_eval.by_segment``.
     """
     seg = churn.get("by_segment")
     if not isinstance(seg, Mapping):

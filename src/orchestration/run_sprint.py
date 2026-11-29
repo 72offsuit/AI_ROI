@@ -2181,8 +2181,14 @@ def churn_segment_performance(ctx: Mapping[str, Any], method: Any) -> dict[str, 
             values = decision_fn("predict_lifetime")(ctx["clv_12m_model"], ctx["events_t2"], ctx["t1"])
             values.index = values.index.map(str)
             clv = values.reindex(ids).astype(float)
-            clv_input = {"status": "ok", "source": "12개월 CLV 모델(t1 미만 구매 이력으로 학습) — t1 기준 이력",
-                         "n_missing": int(clv.isna().sum())}
+            n_missing = int(clv.isna().sum())
+            # #329 재리뷰 — 전원 결손은 ok 가 아니다(가치 세그먼트를 배정하지 못한다), 일부 결손은 그 수를 남긴다
+            clv_input = {"status": "no_values" if n_missing >= len(ids) else ("partial" if n_missing else "ok"),
+                         "source": "12개월 CLV 모델(t1 미만 구매 이력으로 학습) — t1 기준 이력", "n_missing": n_missing}
+            if n_missing:
+                clv_input["reason"] = (f"배정 고객 전원({n_missing}명)의 CLV 가 결손이다 — 가치 세그먼트를 배정하지 않았다"
+                                       if n_missing >= len(ids) else
+                                       f"CLV 결손 고객 {n_missing}명은 가치 모름 라벨로 간다")
 
         flags, new_input = None, {"status": "not_run", "reason": "명부 t1 행이 없다 — NEW 를 판정하지 않았다",
                                   "n_not_judged": int(len(ids))}
@@ -2195,13 +2201,15 @@ def churn_segment_performance(ctx: Mapping[str, Any], method: Any) -> dict[str, 
                 # #326 리뷰와 같은 이유 — 명부 행이 없는 고객은 NEW 가 아닌 쪽으로 배정되므로 판정하지 않은 수를 숨기지 않는다
                 in_roster = ids.isin(signup.index)
                 n_not_judged = int((~in_roster).sum())
-                new_input = {"status": "partial" if n_not_judged else "ok",
+                # #329 재리뷰 — 명부와 겹치는 세그먼트 고객이 0명이면 전원 미판정(no_match)이다
+                new_input = {"status": "no_match" if n_not_judged >= len(ids) else ("partial" if n_not_judged else "ok"),
                              "source": "#218 명부 t1 validation 행의 signup_tier(DR-221 — 가입 180일 미만 = NEW)",
                              "n_new": int(flags.eq(True).sum()), "n_in_roster": int(in_roster.sum()),
                              "n_unknown_in_roster": int(signup.reindex(ids[in_roster]).astype(object).eq("UNKNOWN").sum()),
                              "n_not_judged": n_not_judged}
                 if n_not_judged:
-                    new_input["reason"] = (f"명부 t1 validation 행에 없는 세그먼트 고객 {n_not_judged}명은 NEW 를 판정하지 않았다 — "
+                    new_input["reason"] = (f"명부 t1 validation 행에 없는 세그먼트 고객 {n_not_judged}명"
+                                           f"{'(전원)' if n_not_judged >= len(ids) else ''}은 NEW 를 판정하지 않았다 — "
                                            "가입일을 모르는 고객처럼 가치 세그먼트로 배정된다")
         segments = decision_fn("assign_segments")(churn_p, cate, clv, **({"is_new": flags} if flags is not None else {}))
         inputs = {
@@ -3054,7 +3062,7 @@ def run(config: SprintConfig) -> Path:
         roster_record = ctx.get("split_roster_record") or prepare_split_roster(ctx)
         # #303 ML-010 — 관측 등급별 ML-009 지표(t1 Validation). 명부의 t1 등급 · 역할을 읽는다.
         churn_eval["by_tier"] = churn_tier_performance(ctx, roster_record)
-        # #303 ML-010 AI 세그먼트 축 — t1 라벨을 쓰지 않은 t1 입력으로 매긴 세그먼트(Uplift test 분할 T0 고객)
+        # #303 ML-010 AI 세그먼트 축 — t1 입력으로 매긴 세그먼트(Uplift test 분할 T0 고객), 사후 Validation 진단
         churn_eval["by_segment"] = churn_segment_performance(ctx, uplift_eval.get("fitted_method"))
         if isinstance(roster_record.get("official_test"), Mapping) and "temporal_holdout_scope" in ctx:
             roster_record = {**roster_record, "official_test": {**roster_record["official_test"],

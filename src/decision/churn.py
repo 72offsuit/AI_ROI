@@ -1147,15 +1147,26 @@ SEGMENT_LABEL_USE: dict[str, Any] = {
 def _segment_input_gaps(inputs: Mapping[str, Any]) -> tuple[list[str], set[str]]:
     """세그먼트 입력의 결손(사람이 읽는 말)과 그 때문에 배정할 수 없는 판정 대상 세그먼트."""
     gaps, missing = [], set()
-    clv = (inputs.get("clv") or {}).get("status")
-    if clv is not None and clv != "ok":
+    n = inputs.get("n_segmented")
+    clv = inputs.get("clv") or {}
+    clv_status, clv_missing = clv.get("status"), clv.get("n_missing") or 0
+    # #329 재리뷰 — 모델은 있어도 배정 고객 전원의 CLV 가 결손이면 가치 세그먼트를 배정하지 못한다(입력 결손이다).
+    # 상태가 ok 인 이전 기록도 수로 판단한다.
+    if clv_status == "no_values" or (clv_status in ("ok", "partial") and n and clv_missing >= n):
+        gaps.append(f"CLV 전원 결손({clv_missing}명)")
+        missing |= set(CLV_DEPENDENT_SEGMENTS)
+    elif clv_status in ("ok", "partial") and clv_missing:
+        gaps.append(f"CLV 일부 결손({clv_missing}명)")
+    elif clv_status is not None and clv_status not in ("ok", "partial"):
         gaps.append("CLV 미실행")
         missing |= set(CLV_DEPENDENT_SEGMENTS)
     new = inputs.get("new") or {}
-    if new.get("status") == "partial":
-        gaps.append(f"NEW 일부 미판정({new.get('n_not_judged')}명)")
-    elif new.get("status") not in (None, "ok"):
-        gaps.append("NEW 미판정")
+    new_status, not_judged = new.get("status"), new.get("n_not_judged") or 0
+    # #329 재리뷰 — 명부와 겹치는 세그먼트 고객이 0명이면 '일부'가 아니라 전원 미판정이다.
+    if new_status == "partial" and not (n and not_judged >= n):
+        gaps.append(f"NEW 일부 미판정({not_judged}명)")
+    elif new_status not in (None, "ok"):
+        gaps.append(f"NEW 미판정({not_judged}명)" if not_judged else "NEW 미판정")
         missing.add("NEW")
     return gaps, missing
 
@@ -1173,10 +1184,11 @@ def evaluate_segment_hypotheses(rows: list[Mapping[str, Any]],
     result = "undetermined" if not judged else ("not_supported" if below else "supported")
     gaps, missing = _segment_input_gaps(inputs or {})
     input_missing = [r["group"] for r in eligible if r not in judged and r["group"] in missing and not r.get("n")]
+    clv_gap = next((g for g in gaps if g.startswith("CLV") and "일부" not in g), "CLV 입력 결손")
 
     def why(row: Mapping[str, Any]) -> str:
         if row["group"] in input_missing:
-            return "입력 결손 — " + ("CLV 미실행으로 가치 세그먼트를 배정하지 않았다" if row["group"] != "NEW"
+            return "입력 결손 — " + (f"{clv_gap}으로 가치 세그먼트를 배정하지 않았다" if row["group"] != "NEW"
                                   else "NEW 를 판정하지 않았다")
         return row.get("small_group_reason") or "검정 불가(한 클래스뿐인 쪽이 있다)"
 
@@ -1207,7 +1219,9 @@ def segment_performance(validation: Mapping[str, Any], segments: pd.Series, *,
     result = group_performance(
         validation, groups, {SEGMENT_AXIS: SEGMENT_LABELS},
         population="t1 시간 순서 검증 모집단(탐색 RCT T0 군 — 앞 기준일 학습 모델로 평가)",
-        groups_source="t1 입력(t1 라벨을 쓰지 않은 값)으로 매긴 AI 세그먼트 — 탐색 RCT test 분할 T0 고객(DR-303)")
+        groups_source=("Feature 기준 t1 입력으로 매긴 AI 세그먼트 — 사후 Validation 진단(label_use): 이탈 점수의 모델 종류 · "
+                       "하이퍼파라미터는 같은 t1 Validation 고객의 [t1, t2) 라벨로 골랐고, CATE 는 Uplift train 분할 고객의 "
+                       "[t1, t2) 결과로 학습했다. 탐색 RCT test 분할 T0 고객(DR-303)"))
     rows = result["axes"][SEGMENT_AXIS]
     for row in rows:
         row["score_restricted"] = row["group"] in SCORE_RESTRICTED_SEGMENTS
