@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import ast
+import functools
 import unittest
 from importlib.util import find_spec
 from pathlib import Path
@@ -48,7 +49,8 @@ class TestS6RuleCheck(unittest.TestCase):
 
     def setUp(self) -> None:
         parts = _run_sprint_parts("s6_rule_check", "S6_RULE_CHECK", "_BUDGET_TOLERANCE_KRW")
-        self.check, self.rule = parts["s6_rule_check"], parts["S6_RULE_CHECK"]
+        self.raw_check, self.rule = parts["s6_rule_check"], parts["S6_RULE_CHECK"]
+        self.check = functools.partial(self.raw_check, explicit_budget_krw=None)  # --budget-krw 없는 정식 실행
         self.s1 = {"c1": "T3", "c2": "T3", "c3": "T3"}
         self.budget = {"c_rule_planned_krw": 21090.0, "planning_budget_krw": 21090.0}
 
@@ -100,6 +102,37 @@ class TestS6RuleCheck(unittest.TestCase):
         result = self.check(self.s1, {"c1": "T3"}, None, self.budget)
         self.assertIs(False, result["passed"])
 
+    def test_explicit_budget_equal_to_c_rule_is_not_judged(self) -> None:
+        """PR #331 리뷰 반례 — ``--budget-krw`` 를 C_rule 과 같은 액수로 주면 금액 대조만으로는 정식 판정과 같은
+        ``True`` 였다. 탐색 실행은 금액과 무관하게 판정하지 않는다(결과 · 배정은 그대로 남는다)."""
+        same = dict(self.budget)  # planning = c_rule = 21090 — 금액만 보면 정식 실행과 구분되지 않는다
+        result = self.raw_check(self.s1, {"c1": "T4", "c2": "T1", "c3": "T3"}, 10120.0, same,
+                                explicit_budget_krw=21090)
+        self.assertIsNone(result["passed"])
+        self.assertIn("--budget-krw", result["reason"])
+        self.assertEqual(21090, result["explicit_budget_krw"])
+        formal = self.check(self.s1, {"c1": "T4", "c2": "T1", "c3": "T3"}, 10120.0, same)
+        self.assertIs(True, formal["passed"])  # 같은 입력, --budget-krw 없음 → 판정한다
+        self.assertIsNone(formal["explicit_budget_krw"])
+
+    def test_explicit_budget_must_be_passed(self) -> None:
+        """기본값이 없다 — 호출부가 예산 입력 여부를 빠뜨리면 조용히 정식 판정으로 떨어지지 않고 TypeError 다."""
+        with self.assertRaises(TypeError):
+            self.raw_check(self.s1, dict(self.s1), 21090.0, self.budget)
+
+
+class TestS6RuleCheckWiring(unittest.TestCase):
+    def test_run_loop_passes_the_budget_argument(self) -> None:
+        """실행 루프가 판정 함수에 ``--budget-krw`` 입력(``config.budget_krw``)을 그대로 넘긴다 — ``resolve_budget`` 과 같은 값."""
+        calls = [node for node in ast.walk(ast.parse(RUN_SPRINT.read_text(encoding="utf-8")))
+                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "s6_rule_check"]
+        self.assertEqual(1, len(calls))
+        passed = {k.arg: ast.unparse(k.value) for k in calls[0].keywords}
+        self.assertEqual({"explicit_budget_krw": "config.budget_krw"}, passed)
+        budget_calls = [ast.unparse(node.args[0]) for node in ast.walk(ast.parse(RUN_SPRINT.read_text(encoding="utf-8")))
+                        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "resolve_budget"]
+        self.assertEqual(["config.budget_krw"], budget_calls)
+
 
 @unittest.skipUnless(DEPS, REASON)
 class TestRealPlansPassAtStr01(unittest.TestCase):
@@ -116,9 +149,13 @@ class TestRealPlansPassAtStr01(unittest.TestCase):
         c_rule = sum(COSTS[t] for t in s1.values())
         s6 = dict(plan("S6", s, c_rule, COSTS))
         self.assertNotEqual(set(s1.values()), set(s6.values()), "S6 이 처치를 바꾸지 않으면 S1 과 구분되지 않는다")
-        result = check(s1, s6, sum(COSTS[t] for t in s6.values()),
-                       {"c_rule_planned_krw": c_rule, "planning_budget_krw": c_rule})
+        budget = {"c_rule_planned_krw": c_rule, "planning_budget_krw": c_rule}
+        s6_cost = sum(COSTS[t] for t in s6.values())
+        result = check(s1, s6, s6_cost, budget, explicit_budget_krw=None)
         self.assertIs(True, result["passed"], result)
+        # PR #331 리뷰 반례(실제 plan 함수) — 같은 배정 · 같은 금액이라도 --budget-krw 로 준 탐색 실행이면 판정하지 않는다
+        explored = check(s1, s6, s6_cost, budget, explicit_budget_krw=c_rule)
+        self.assertIsNone(explored["passed"], explored)
 
 
 if __name__ == "__main__":

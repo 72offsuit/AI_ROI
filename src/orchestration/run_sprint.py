@@ -452,22 +452,33 @@ _BUDGET_TOLERANCE_KRW = 1e-6
 #: #305 · SRS AT-STR-01 — S6(규칙 + AI)의 수용 조건. plan 시험(test_strategy_plans)과 따로, 분기에 **실제로 적용한**
 #: 배정으로 잰다.
 S6_RULE_CHECK = ("AT-STR-01 — S6 대상 = S1 대상(분기에 적용한 배정, T0 제외) · S6 계획 비용 ≤ C_rule. "
-                 "plan 예산이 C_rule 일 때만 판정한다(--budget-krw 탐색 실행은 판정하지 않는다)")
+                 "plan 예산이 C_rule 일 때만 판정한다(--budget-krw 를 준 탐색 실행은 금액이 C_rule 과 같아도 판정하지 않는다)")
 
 
 def s6_rule_check(s1_assigned: Mapping[str, str] | None, s6_assigned: Mapping[str, str] | None,
-                  s6_planned_cost_krw: float | None, budget: Mapping[str, Any] | None) -> dict[str, Any]:
+                  s6_planned_cost_krw: float | None, budget: Mapping[str, Any] | None, *,
+                  explicit_budget_krw: float | None) -> dict[str, Any]:
     """#305 — S6 분기가 AT-STR-01 을 지켰는지. ``passed`` 는 True · False · None(판정 못 함 — ``reason``).
 
     C_rule 에서는 T3 가 가장 비싼 처치라 S6 은 아무도 자르지 않는다(DR-170 E3). 대상이 다르면 그 전제나 배정이
     깨진 것이다 — 보정하지 않고 어느 쪽에만 있는 고객 수를 그대로 싣는다.
+
+    ``explicit_budget_krw`` 는 실행에 준 ``--budget-krw`` 값이다(없으면 ``None``) — 기본값 없이 호출부가 반드시 넘긴다.
+    값이 있으면 탐색 실행이라 금액이 C_rule 과 같아도 판정하지 않는다(PR #331 리뷰: 금액만 대조하면 같은 액수를 준
+    탐색 실행이 정식 판정과 같은 ``True`` 가 됐다). ``resolve_budget``(GATE 2 지문 대상)은 바꾸지 않고 호출부의
+    입력 여부를 쓴다.
     """
-    record: dict[str, Any] = {"rule": S6_RULE_CHECK, "passed": None, "reason": None}
+    record: dict[str, Any] = {"rule": S6_RULE_CHECK, "passed": None, "reason": None,
+                              "explicit_budget_krw": explicit_budget_krw}
     budget = budget or {}
     c_rule, planning = budget.get("c_rule_planned_krw"), budget.get("planning_budget_krw")
     lacking = [s for s, a in (("S1", s1_assigned), ("S6", s6_assigned)) if a is None]
     if lacking:
         record["reason"] = f"분기 배정이 없다: {lacking}"
+        return record
+    if explicit_budget_krw is not None:
+        record["reason"] = (f"--budget-krw({explicit_budget_krw}) 를 준 탐색 실행은 판정하지 않는다 — "
+                            "금액이 C_rule 과 같아도 정식 비교(기본 예산 C_rule)가 아니다")
         return record
     if c_rule is None:
         record["reason"] = "C_rule 이 없다"
@@ -2853,7 +2864,8 @@ def run(config: SprintConfig) -> Path:
         # #305 · AT-STR-01 — S6 분기가 S1 분기와 같은 고객에게 처치만 달리 보냈나(plan 예산 = C_rule 일 때).
         if "S6" in strategy_results:
             check = s6_rule_check(branch_assignments.get("S1"), branch_assignments.get("S6"),
-                                  strategy_results["S6"].get("planned_cost_krw"), ctx.get("budget"))
+                                  strategy_results["S6"].get("planned_cost_krw"), ctx.get("budget"),
+                                  explicit_budget_krw=config.budget_krw)
             strategy_results["S6"]["rule_target_check"] = check
             _log(f"  S6 AT-STR-01 — {check['passed']}" + (f" ({check['reason']})" if check["reason"] else ""))
 

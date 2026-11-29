@@ -54,7 +54,10 @@
 - **D3 AT-STR-01 실행 판정** — `strategy_comparison.strategy_details.S6.rule_target_check`(`run_sprint.s6_rule_check`).
   - 분기에 **실제로 적용한** S1 · S6 배정(T0 제외)의 대상 집합이 같고 S6 계획 비용 ≤ C_rule 이면 `passed: true`.
   - 대상이 다르거나 비용이 넘으면 `false` 와 한쪽에만 있는 고객 수(`n_only_in_s1` · `n_only_in_s6`).
-  - plan 예산 ≠ C_rule(탐색 실행) · 분기 배정 없음 · C_rule 없음 · 계획 비용 없음이면 `null` 과 사유 — 통과로 적지 않는다.
+  - `--budget-krw` 를 준 탐색 실행(금액이 C_rule 과 같아도) · plan 예산 ≠ C_rule · 분기 배정 없음 · C_rule 없음 · 계획 비용 없음이면
+    `null` 과 사유 — 통과로 적지 않는다. 탐색 실행 여부는 금액이 아니라 **입력 여부**로 가른다: 실행 루프가 `--budget-krw` 값
+    (`config.budget_krw`, 없으면 `None`)을 판정 함수의 필수 인자 `explicit_budget_krw` 로 넘기고 기록에도 싣는다(PR #331 리뷰).
+    `resolve_budget`(GATE 2 지문 대상)은 바꾸지 않는다.
   - `false` 여도 분기 실측 결과를 지우지 않는다. GATE 3 점검에서 원인을 보고, 값으로 보정하지 않는다.
   - plan 단계 시험(`tests/test_strategy_plans.py` `TestHybridS6`)과 따로 둔다 — 그 시험은 함수를, 이 판정은 그 실행의 배정을 본다.
 - **D4 비교표(STR-003)** — 실행 루프의 `strategies` 행과 대시보드 전략 표가 `STRATEGIES` 를 따라 S6 행을 낸다. 증분이익은 S1 대비이고,
@@ -74,7 +77,7 @@ C_rule 에서 `n_dropped_by_budget` ≠ 0 이면 단가 전제가 깨짐)은 그
 
 | 가설 | 근거 | 평가 규칙 | 평가 시점 |
 |---|---|---|---|
-| **H-S6-1** 실측 S6 − S1 증분이익의 부호가 What-if 기대값의 부호와 같다 | DR-170 반증 조건 — 모델 기대값을 처치 선택 근거로 쓸 수 있나 | 같은 실행의 `strategy_details.S6.summary.incremental_profit_vs_S1`(`incremental_profit_status = ok` 일 때만)과 `what_if.hybrid.rows[S6].expected_net_vs_S1_krw`. 둘 다 0 이 아닌 숫자이고 부호가 같으면 지지, 반대면 반증, 하나라도 없거나 0 이면 판정 불가. 한 번의 실행이라 유의성 판정이 아니다 | 정식 실행(Baseline · Final Holdout)마다 |
+| **H-S6-1** 실측 S6 − S1 증분이익의 부호가 What-if 기대값의 부호와 같다 | DR-170 반증 조건 — 모델 기대값을 처치 선택 근거로 쓸 수 있나 | 같은 실행의 `strategy_details.S6.summary.incremental_profit_vs_S1`(`incremental_profit_status = ok` 일 때만)과 `what_if.hybrid.rows[S6].expected_net_vs_S1_krw`. 둘 다 0 이 아닌 숫자이고 부호가 같으면 지지, 반대면 반증, 하나라도 없거나 0 이면 판정 불가. 한 번의 실행이라 유의성 판정이 아니다. 같은 행의 `vs_S1_n_compared` · `vs_S1_n_excluded_unscored` 를 함께 적는다 — 결손이 0 이 아니면 기대값은 점수 있는 고객만의 차이라 실측(분기 전원)과 범위가 다르다(PR #331 리뷰) | 정식 실행(Baseline · Final Holdout)마다 |
 | **H-S6-2** S6 의 증분이익이 S1 보다 크다 | PRD §61.1 · 멘토 질문. 근거가 있는 기대가 아니라 가설이다 | #220 이 GATE 3 에 고정하는 AI vs Rule seed 단위 검정을 S6 대 S1 에도 그대로 쓴다 — S6 만을 위한 검정을 새로 만들지 않는다. 그 규칙이 지지 · 반증 · 미확정을 정한다 | GATE 4(#220) |
 | **H-S6-3** S6 분기를 더해 늘어나는 시간은 기존 분기 하나 정도다 | 2026-10-22 실행 단계 시간 · 시뮬 팀 설명(T0 마다 42일 진행 1회) | 같은 실행 `run_meta.stages` 의 `strategy_S6` 초가 S0~S5 의 최댓값 이하이면 지지, 넘으면 지지되지 않음(비율을 적고 Final Holdout · seed 반복 일정을 그 값으로 다시 잰다) | 첫 정식 실행 뒤 |
 | **H-S6-4** 정식 실행(plan 예산 = C_rule)에서 AT-STR-01 을 지킨다 | DR-170 E3(T3 가 가장 비쌈) · plan 시험 | `rule_target_check.passed` true 지지, false 반증(GATE 3 전에 처치 단가 · 배정 원인 확인), null 판정 불가(사유) | 정식 실행마다 |
@@ -102,17 +105,28 @@ C_rule 에서 `n_dropped_by_budget` ≠ 0 이면 단가 전제가 깨짐)은 그
 
 - 예산: C_rule 에서는 S6 이 S1 대상 전원을 덮는다. 처치 단가가 바뀌어 T3 가 가장 비싼 처치가 아니게 되면 일부가 잘리고 AT-STR-01 이
   false 로 드러난다.
-- 탐색 예산(`--budget-krw`)에서는 AT-STR-01 을 판정하지 않는다 — 정식 비교는 C_rule 이다.
+- 탐색 예산(`--budget-krw`)에서는 AT-STR-01 을 판정하지 않는다 — 정식 비교는 C_rule 이다. 준 금액이 C_rule 과 같아도 마찬가지다(입력 여부로 가른다).
 - 분기 순서: 모두 같은 스냅샷에서 restore 하므로 순서와 무관해야 한다. 분기 간 대조가 그것을 본다.
 
 ## 남은 불확실성
 
 - **기간 차이** — What-if 기대값은 `CATE × 12개월 CLV × 기여이익률 − 비용`(긴 기간 가치)이고 실측 증분이익은 42일 창의 기여이익이다.
   H-S6-1 이 반증돼도 모델 문제인지 기간 차이인지 이 실행만으로는 가를 수 없다. 그때는 "어긋남"으로 보고하고 원인 후보로 둘 다 적는다.
+- **비교 범위 차이** — What-if 의 S1 대비 차이는 두 배정 모두 점수가 있는 고객만 짝지어 낸다(`vs_S1_n_excluded_unscored` 명 제외).
+  실측은 분기에 배정된 고객 전원이다. 결손이 있는 실행에서 H-S6-1 이 어긋나면 범위 차이도 원인 후보로 적는다(PR #331 리뷰).
 - **분기 목록 · 연결 키(#226)** — 시뮬 팀 함수(11/30 PR) 전에는 S8 연결을 시험할 수 없다.
 - **#327 과의 병합 순서** — 나중에 병합되는 쪽이 `REQUIRED_BRANCHES` 에 S6 을 넣는다(AST 시험이 강제). Baseline 이 이 변경의 병합
   전에 돌면 그 실행에는 S6 분기가 없어, S6 실측에 정식 실행이 한 번 더 필요하다.
 - **5만 명 실행 시간** — Final Holdout · seed 반복 기준으로는 아직 재지 않았다(H-S6-3).
+
+## 리뷰 반영(2026-11-30, PR #331 광진 리뷰 — `7c76b19` 에서 찾은 반례)
+
+| 지적 | 반례 | 고친 것 |
+|---|---|---|
+| [P2] 명시한 탐색 예산이 C_rule 과 같으면 AT-STR-01 이 통과한다 | 실제 S1 · S6 배정 함수의 합성 입력에서 예산을 생략한 실행과 `--budget-krw` 로 C_rule 과 같은 액수를 준 실행이 모두 `passed: true` 였다(1원 다르면 `null`). 판정이 plan 예산과 C_rule 의 금액이 다른지만 봤다 | D3 — 실행 루프가 `--budget-krw` 입력(`config.budget_krw`)을 `s6_rule_check` 의 필수 키워드 인자 `explicit_budget_krw` 로 넘기고, 값이 있으면 금액과 무관하게 `null` 과 사유. 결과 · 배정은 그대로 남는다. 시험: 같은 액수 명시 반례(합성 · 실제 plan 함수), 인자를 빠뜨리면 `TypeError`, 실행 루프 호출부가 `resolve_budget` 과 같은 `config.budget_krw` 를 넘기는지(AST) |
+| H-S6-1 해석에 비교 범위 | What-if 차이는 점수 결손 고객을 빼고 낸다 | H-S6-1 평가 규칙에 `vs_S1_n_compared` · `vs_S1_n_excluded_unscored` 를 함께 적고, 「남은 불확실성」에 비교 범위 차이 |
+
+결과(실측)를 보고 바꾼 것이 아니다 — 합성 반례로 드러난 판정의 빈틈이다.
 
 ## 실험 후 평가
 
