@@ -328,7 +328,11 @@ class TestRunSprintWiring(unittest.TestCase):
         out = self.parts([], clv_value=lambda i: float("nan") if i % 50 == 0 else float(i))(self.ctx(), "t_learner")
         clv = out["inputs"]["clv"]
         self.assertEqual(("partial", 4), (clv["status"], clv["n_missing"]))           # 세그먼트 고객 c100 · c150 · c200 · c250
-        self.assertIn("4명은 가치 모름 라벨", clv["reason"])
+        self.assertIn("결손 고객 4명", clv["reason"])
+        # #329 리뷰(비차단) — 결손 고객 전원이 가치 모름으로 간다고 쓰지 않는다(Sleeping Dogs · NEW 는 CLV 와 무관)
+        self.assertIn("가치 축이 필요한 세그먼트", clv["reason"])
+        self.assertIn("에서만 가치 모름 라벨로 표시된다", clv["reason"])
+        self.assertNotIn("가치 모름 라벨로 간다", clv["reason"])
 
     def test_not_run_reasons(self) -> None:
         fn = self.parts([])
