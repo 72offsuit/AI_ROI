@@ -267,6 +267,46 @@
       "why": "S2 (#76). Persona↔Hidden Trait 명세 — tests/test_simulator_persona.py 가 config/simulator_config.yaml 과 대조한다"
     },
     {
+      "pattern": "docs/simulator_generation.md",
+      "owner": "phillip",
+      "why": "#163 (#310). 시뮬 팀 내부 생성 규칙 문서 — 시스템 팀 must_not_read"
+    },
+    {
+      "pattern": "docs/churn_definition_rationale.md",
+      "owner": "phillip",
+      "why": "#302 (#312). 이탈 기준 근거 공개 문서 — 시뮬 팀 작성"
+    },
+    {
+      "pattern": "scripts/realism_public.py",
+      "owner": "phillip",
+      "why": "#163 (#311). realism 내부 리포트에서 관측 통계만 뽑은 공개판을 만든다"
+    },
+    {
+      "pattern": "scripts/gate1_churn_check.py",
+      "owner": "team",
+      "why": "#163 (#279 · #297). GATE 1 실측 도구"
+    },
+    {
+      "pattern": "scripts/gate1_discount_check.py",
+      "owner": "team",
+      "why": "#163 (#279 · #297). GATE 1 실측 도구"
+    },
+    {
+      "pattern": "scripts/gate1_judge.py",
+      "owner": "team",
+      "why": "#163 (#279 · #297). GATE 1 실측 도구"
+    },
+    {
+      "pattern": "scripts/gate1_measure.py",
+      "owner": "team",
+      "why": "#163 (#297). GATE 1 실측 도구"
+    },
+    {
+      "pattern": "tests/test_decision_persistence.py",
+      "owner": "team",
+      "why": "C2 시스템 팀 테스트 (docs/team_boundaries.json owned.sys)"
+    },
+    {
       "pattern": "tests/test_treatment_accrual.py",
       "owner": "phillip",
       "why": "발생 시점 선언 ↔ 실제 계상 근거 대조 (#97). 이름이 실재하는지와 그 이름이 맞는 이름인지는 다른 질문이라 둘 다 본다"
