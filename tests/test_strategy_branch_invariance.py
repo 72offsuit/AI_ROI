@@ -106,7 +106,7 @@ class BranchInvarianceTests(unittest.TestCase):
 
     @staticmethod
     def six(**changed: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
-        """봉인 대상 분기 전부(S0~S5) — 바꾼 분기만 다른 이벤트."""
+        """봉인 대상 분기 전부(S0~S6) — 바꾼 분기만 다른 이벤트."""
         return {branch: changed.get(branch, BASE_EVENTS) for branch in bi.REQUIRED_BRANCHES}
 
     def raw(self, branch: str) -> Path:
@@ -228,7 +228,7 @@ class BranchInvarianceTests(unittest.TestCase):
 
     def test_removing_one_partition_is_incomplete_not_same(self) -> None:
         """PR #327 2차 리뷰 반례 — 분기 단계 · 원본 경로가 모두 살아 있는 채 S2 에서 비Eligible 고객의 차이가 든 파티션 하나만
-        빼면, 여섯 분기 모두 이벤트가 남아 있어 예전에는 ``same`` · ``complete`` 였다(check 0)."""
+        빼면, 모든 분기에 이벤트가 남아 있어 예전에는 ``same`` · ``complete`` 였다(check 0)."""
         extra = _event("N9", "2026-03-10T08:00:00+09:00")  # S2 에만 있는 비Eligible 고객의 이벤트 — 따로 한 파티션
         self.write(self.six(S2=[*BASE_EVENTS, extra]), {})
         self.assertEqual("differs", bi.branch_invariance(self.run_dir)["result"])
@@ -386,7 +386,7 @@ class RunSprintNameTests(unittest.TestCase):
         self.assertIn(bi.COMPARISON_FILE.removesuffix(".json"), values[0])
 
     def test_required_branches_are_run_sprint_strategies(self) -> None:
-        """봉인 대상 분기 = 실행 루프가 만드는 분기(``run_sprint.STRATEGIES``). S6 은 분기가 없다(#305)."""
+        """봉인 대상 분기 = 실행 루프가 만드는 분기(``run_sprint.STRATEGIES``). S6 도 분기다(#305 · DR-305 D6)."""
         tree = ast.parse(RUN_SPRINT.read_text(encoding="utf-8"))
         values = [ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.AnnAssign)
                   and isinstance(node.target, ast.Name) and node.target.id == "STRATEGIES"]

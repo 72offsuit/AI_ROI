@@ -128,7 +128,7 @@ src/diagnostics/    시뮬 팀 — 정답 대비 사후 채점 (두 GATE 이후)
   - 이탈 예측 — 규칙 기준선 · 로지스틱 · 랜덤 포레스트 · HistGB · XGBoost · LightGBM, 시간 순서 검증으로 튜닝 · 선택(#215). 딥러닝 GRU 는 별도 구현(torch 필요, 기본 `train` · `full` 의 모델 선택에는 연결돼 있지 않다), LSTM 은 준비 구현(#218)
   - 쿠폰 효과(Uplift) — 메타러너 · 규제를 Validation Qini 로 선택, 공개 실험 데이터(Hillstrom · Lenta) 외부 검증(#217)
   - 고객 가치 — 42일 단기 · 12개월 생애가치(BG/NBD + Gamma-Gamma)(#217)
-  - 세그먼트 · 전략 S0~S5 · 예산 최적화 · What-if · ROI
+  - 세그먼트 · 전략 S0~S6 · 예산 최적화 · What-if · ROI
 - `src/orchestration/` — 실행 루프(`run_sprint`) · `src/main.py` 5개 모드 · 모델과 Feature 저장 · 불러오기(#214)
 - `dashboard/` — Next.js. 측정 게시물 화면과 실행 결과 화면(이탈 · Uplift · 세그먼트 · 전략·ROI · A/B). `results/` 를 읽기만 한다
 - GATE 1 **부분 봉인** (`PARTIAL_FREEZE`) — 측정 계층 항목만. 완전 봉인은 #163 실측 뒤
@@ -144,7 +144,7 @@ src/diagnostics/    시뮬 팀 — 정답 대비 사후 채점 (두 GATE 이후)
 - `docker-compose` — #231 을 범위 밖으로 닫았다
 - 커머스 서비스(`Ecommerce_Service`)와 시뮬레이터의 실시간 연결 — 지금은 같은 이벤트 · 교환 파일 계약을 공유한다
 
-즉 **`--mode full` 로 가상 고객 생성부터 S0~S5 의 개발용 전략 비교 · ROI 까지 낼 수 있다. 정식 판정에는 위 봉인 절차(GATE 1~4)와
+즉 **`--mode full` 로 가상 고객 생성부터 S0~S6 의 개발용 전략 비교 · ROI 까지 낼 수 있다. 정식 판정에는 위 봉인 절차(GATE 1~4)와
 '아직 없다'의 남은 검증이 필요하다.** 개발용 실행의 숫자는 판정 근거가 아니고, 봉인 전이라 여기에 적지 않는다.
 
 ---
