@@ -458,7 +458,7 @@ class TestSprintWithFakeDecision(unittest.TestCase):
             self.assertIn("summary", entry)
             self.assertEqual("ok", entry["sim_metrics"]["events_total"]["status"])
         self.assertEqual(0, comparison["strategy_details"]["S1"]["summary"]["incremental_revenue_krw"])
-        # 대시보드 StrategyComparison — S0~S5 순서의 행 목록, 숫자 예산, 창 끝
+        # 대시보드 StrategyComparison — S0~S6 순서의 행 목록, 숫자 예산, 창 끝
         self.assertEqual(list(rs.STRATEGIES), [row["id"] for row in comparison["strategies"]])
         self.assertTrue(all(row["status"] == "ok" for row in comparison["strategies"]))
         self.assertIsInstance(comparison["budget_krw"], float)
@@ -476,7 +476,7 @@ class TestSprintWithFakeDecision(unittest.TestCase):
         budget = comparison["budget"]
         self.assertIn("C_rule", budget["source"])
         self.assertEqual(s1["planned_cost_krw"], budget["planning_budget_krw"])
-        for strategy in ("S2", "S3", "S4", "S5"):
+        for strategy in ("S2", "S3", "S4", "S5", "S6"):
             self.assertEqual(budget["planning_budget_krw"], plans[strategy]["budget"], strategy)
         self.assertEqual({"lifetime_order_count": "applied", "eligible": "applied"},
                          s1["s1_eligibility"]["conditions"])
@@ -484,13 +484,17 @@ class TestSprintWithFakeDecision(unittest.TestCase):
         self.assertEqual("ok", budget["status"])
         self.assertEqual(s1["planned_cost_krw"], budget["c_rule_planned_krw"])
         self.assertNotIn("budget_guardrail", comparison["strategy_details"]["S0"])
-        for strategy in ("S1", "S2", "S3", "S4", "S5"):
+        for strategy in ("S1", "S2", "S3", "S4", "S5", "S6"):
             guard = comparison["strategy_details"][strategy]["budget_guardrail"]
             self.assertEqual(budget["c_rule_planned_krw"], guard["c_rule_krw"], strategy)
             self.assertIs(False, guard["planned"]["exceeded"], strategy)
             self.assertIn(guard["triggered"], (False, None), strategy)  # 실현 대조는 측정 근거가 있을 때만
             if guard["realized_variable"]["exceeded"] is None:
                 self.assertTrue(guard["realized_variable"]["reason"], strategy)
+        # #305 AT-STR-01 — plan 예산 = C_rule 이면 S6 분기 배정으로 판정한다(가짜 plan 이라 결과값은 보지 않는다)
+        check = comparison["strategy_details"]["S6"]["rule_target_check"]
+        self.assertEqual(rs.S6_RULE_CHECK, check["rule"])
+        self.assertIn(check["passed"], (True, False))
 
     def test_roi_metrics_use_candidate_keys_without_filling(self) -> None:
         s0 = _read(self.run_dir, "strategy_comparison")["strategy_details"]["S0"]["metrics"]
@@ -878,16 +882,18 @@ class TestSprintWithoutDecision(unittest.TestCase):
             self.assertIsNone(budget["c_rule_planned_krw"])
             self.assertIn("C_rule", budget["reason"])
             self.assertIsNone(comparison["budget_krw"])
-            for strategy in ("S2", "S3", "S4", "S5"):
+            for strategy in ("S2", "S3", "S4", "S5", "S6"):
                 self.assertEqual("not_run", status[f"strategy_{strategy}"]["status"], strategy)
                 self.assertIn("C_rule", status[f"strategy_{strategy}"]["reason"], strategy)
             # 가드레일은 C_rule 이 없어 판정하지 않는다 — 통과(False)로 적지 않는다(#170 D4)
             details = comparison["strategy_details"]
             self.assertNotIn("budget_guardrail", details["S0"])
-            for strategy in ("S1", "S2", "S3", "S4", "S5"):
+            for strategy in ("S1", "S2", "S3", "S4", "S5", "S6"):
                 guard = details[strategy]["budget_guardrail"]
                 self.assertEqual("not_run", guard["status"], strategy)
                 self.assertIsNone(guard["triggered"], strategy)
+            # #305 — C_rule 이 없으면 AT-STR-01 도 판정하지 않는다(통과로 적지 않는다)
+            self.assertIsNone(details["S6"]["rule_target_check"]["passed"])
 
 
 @unittest.skipUnless(_DEPS, _SKIP_REASON)
