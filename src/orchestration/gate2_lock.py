@@ -40,6 +40,15 @@ LOCK_RECORD = Path("config/gate2_lock.yaml")
 LOCK_RECORD_VERSION = "gate2-lock/v1"
 GATE1_RECORD = Path("config/gate1_lock.yaml")
 GATE1_FULL = "FULL_FREEZE"
+#: 부분 봉인. 아래 두 조건을 채울 때만 B-1 이 받는다(DR-170-gate2-lock 「추가 결정(2026-12-01)」) — 시뮬레이터 4종
+#: (GATE 1 ``freeze.SIMULATOR_LOCK_ITEMS``)이 모두 LOCKED 이고, ``GATE1_PARTIAL_HASHED`` 가 모두 기록에 해시가 있다.
+#: 실행 커밋의 해시와 같아야 하는 것은 FULL 과 같은 B-1 대조(기록의 정본 전부)가 본다.
+GATE1_PARTIAL = "PARTIAL_FREEZE"
+#: 부분 봉인일 때 기록에 해시가 있어야 하는 측정 계층 정본. LOCKED 가 아닌 측정 항목(이벤트 스키마 · 경제 규칙 · 이탈 정의 ·
+#: KPI 정의)의 **내용**을 해시로 고정한다 — 상태가 PENDING · PARTIAL 이어도 Baseline 이 쓴 계약이 실행 커밋과 같다는 뜻이다.
+GATE1_PARTIAL_HASHED: tuple[str, ...] = (
+    "src/measurement/schema.py", "config/economic_config.yaml", "docs/event_schema.md", "docs/measurement_contract.md",
+)
 #: S1 규칙 코드를 AI 결과 전에 고정한 증거(``ce05a66``, #170 10/22 · DR-145).
 S1_RULE_TAG = "gate2-s1-rule"
 #: DR-211 FR-05 — T0 ≥ 10,000 · T1~T4 합 ≥ 10,000.
@@ -322,12 +331,40 @@ def _number(value: Any) -> float | None:
         and math.isfinite(float(value)) else None
 
 
+def gate1_not_locked(gate1: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """GATE 1 기록에서 LOCKED 가 아닌 항목(이름 · 상태 · 범위 문장). 부분 봉인을 받은 GATE 2 기록에 그대로 옮긴다 — 무엇을
+    잠그지 않은 채 Baseline 을 봉인했는지가 GATE 2 기록만 보고도 보이게(DR-170-gate2-lock 「추가 결정(2026-12-01)」)."""
+    entries = (gate1 or {}).get("items")
+    if not isinstance(entries, list):
+        return []
+    return [{"item": entry.get("item"), "status": entry.get("status"), "scope_note": entry.get("scope_note")}
+            for entry in entries if isinstance(entry, Mapping) and entry.get("status") != GATE1_LOCKED]
+
+
+def _partial_problems(gate1: Mapping[str, Any], rows: list[dict[str, Any]]) -> list[str]:
+    """부분 봉인을 받는 조건 — 시뮬레이터 4종 LOCKED · 측정 정본 해시가 기록에 있음. 해시가 실행 커밋과 같은지는 B-1 본문이 본다."""
+    from src.measurement.freeze import SIMULATOR_LOCK_ITEMS
+
+    entries = gate1.get("items") if isinstance(gate1.get("items"), list) else []
+    status = {str(e["item"]): e.get("status") for e in entries if isinstance(e, Mapping) and "item" in e}
+    problems = []
+    simulator = [name for name in SIMULATOR_LOCK_ITEMS if status.get(name) != GATE1_LOCKED]
+    if simulator:
+        problems.append(f"PARTIAL_FREEZE 인데 LOCKED 가 아닌 시뮬레이터 항목 {simulator}")
+    hashed = {r["path"] for r in rows if r["recorded"] is not None}
+    unhashed = [path for path in GATE1_PARTIAL_HASHED if path not in hashed]
+    if unhashed:
+        problems.append(f"PARTIAL_FREEZE 인데 기록에 해시가 없는 측정 정본 {unhashed}")
+    return problems
+
+
 def _gate1_check(gate1: Mapping[str, Any] | None, canonical: list[dict[str, Any]] | None,
                  run_commit: str | None, run_simulator: Any) -> Check:
-    """B-1 — 실행 환경이 GATE 1 봉인과 같다: FULL_FREEZE 선언 · 기록의 simulator_commit = 실행의 simulator_commit ·
-    LOCKED 항목이 가리키는 정본이 모두 기록에 해시가 있고 · 기록의 정본 파일 해시 = 실행 커밋의 파일 해시
-    (#213 · PR #327 리뷰 · 2차 리뷰 — ``freeze.verify`` 의 누락 판정과 같다)."""
-    title = "실행 환경 = GATE 1 봉인(FULL_FREEZE · simulator_commit · LOCKED 정본 해시 전부, 실행 커밋 기준)"
+    """B-1 — 실행 환경이 GATE 1 봉인과 같다: FULL_FREEZE 선언 또는 조건부 PARTIAL_FREEZE(``_partial_problems``) · 기록의
+    simulator_commit = 실행의 simulator_commit · LOCKED 항목이 가리키는 정본이 모두 기록에 해시가 있고 · 기록의 정본 파일
+    해시 = 실행 커밋의 파일 해시(#213 · PR #327 리뷰 · 2차 리뷰 — ``freeze.verify`` 의 누락 판정과 같다 · 12/01 부분 봉인)."""
+    title = ("실행 환경 = GATE 1 봉인(FULL_FREEZE 또는 조건부 PARTIAL_FREEZE · simulator_commit · 정본 해시 전부, "
+             "실행 커밋 기준)")
     if gate1 is None:
         return Check("B-1", title, None, f"실행 커밋 {str(run_commit)[:12]} 의 {GATE1_RECORD.as_posix()} 를 읽지 못했다")
     declaration = gate1.get("declaration")
@@ -345,7 +382,9 @@ def _gate1_check(gate1: Mapping[str, Any] | None, canonical: list[dict[str, Any]
     covered = {r["path"] for r in rows}
     unrecorded = sorted({r["path"] for r in rows if r["recorded"] is None} | (set(locked) - covered))
     broken = [r["path"] for r in rows if r["recorded"] is not None and r["at_run_commit"] != r["recorded"]]
-    if declaration != GATE1_FULL:
+    if declaration == GATE1_PARTIAL:
+        problems.extend(_partial_problems(gate1, rows))
+    elif declaration != GATE1_FULL:
         problems.append(f"declaration={declaration!r}")
     if not sealed_sim or not run_simulator:
         problems.append(f"simulator_commit 없음(기록 {sealed_sim!r} · 실행 {run_simulator!r})")
@@ -362,6 +401,8 @@ def _gate1_check(gate1: Mapping[str, Any] | None, canonical: list[dict[str, Any]
     evidence = (f"실행 커밋 {str(run_commit)[:12]} · declaration={declaration!r} · simulator_commit "
                 f"{str(sealed_sim)[:12]}={str(run_simulator)[:12]} · "
                 f"정본 {total - len(unrecorded) - len(broken)}/{total} 일치(LOCKED 정본 {len(locked)}개)")
+    if declaration == GATE1_PARTIAL:
+        evidence += " · LOCKED 아님 " + (", ".join(f"{e['item']}={e['status']}" for e in gate1_not_locked(gate1)) or "없음")
     return Check("B-1", title, not problems, evidence if not problems else f"{evidence} — {' · '.join(problems)}")
 
 
@@ -621,6 +662,7 @@ def build_record(collected: Mapping[str, Any], *, locked_by: str | None, now: da
             "locked_by": gate1.get("locked_by"), "simulator_commit": gate1.get("simulator_commit"),
             "sha256": None if not collected["gate1_text"] else _sha256(collected["gate1_text"]),
             "canonical_files_at_run_commit": collected.get("gate1_canonical"),
+            "not_locked": gate1_not_locked(gate1),
         },
         "baseline_rule": {
             "names": [r for r in rows if r["group"] == "baseline_rule"],

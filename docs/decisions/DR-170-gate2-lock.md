@@ -4,7 +4,7 @@
 |---|---|
 | 태스크 | 이슈 #170 (GATE 2 정식 봉인 — Rule Baseline 경로 · 예산 상한) |
 | 작성 | 인성(시스템 팀 리드, 에이전트 구현) · 2026-11-26 |
-| 상태 | 제안 — 광진 리뷰(PR #327, 11/26 · 11/27 2차 · 11/28 3차 · 4차) 반영(아래 「리뷰 반영」). 재리뷰 뒤 확정. 봉인(서명)은 GATE 1 완전 봉인(#163) 뒤 Baseline 실행에서 광진이 한다 |
+| 상태 | 제안 — 광진 리뷰(PR #327, 11/26 · 11/27 2차 · 11/28 3차 · 4차) 반영(아래 「리뷰 반영」). 재리뷰 뒤 확정. 12/01 B-1 부분 봉인 조건 추가(아래 「추가 결정(2026-12-01)」). 봉인(서명)은 GATE 1 봉인(#163 · #334) 뒤 Baseline 실행에서 광진이 한다 |
 | 관련 | DR-170-c-rule-budget(C_rule) · DR-145-strategy-sprint(S1 규칙) · DR-234-population-experiment-scale(Eligible · P3) · DR-211-experiment-scale-config(FR-05) |
 
 ## 무엇을 정하는가
@@ -107,7 +107,7 @@ GATE 2(PRD §83 · SRS GATE 2, v3.0)는 S0 · S1 을 실행해 결과를 저장�
 
 | ID | 조건 | 근거 |
 |---|---|---|
-| B-1 | 실행 환경 = GATE 1 봉인: 실행 커밋의 `config/gate1_lock.yaml` 이 `FULL_FREEZE`, 기록의 `simulator_commit` = 실행 `provenance.simulator_commit`(어느 쪽이든 없으면 미충족), `LOCKED` 항목마다 GATE 1 공용 계약 `freeze.LockItem` 이 서고(비어 있지 않은 정본 목록 — 경로 문자열 — 과 범위 문장, 아니면 미충족 · 근거에 항목 이름), 그 정본이 **모두** 기록에 해시가 있고(`freeze.verify` 의 "LOCKED 항목의 정본인데 기록에 해시가 없다"와 같은 판정, 항목 목록이 없거나 LOCKED 정본이 없어도 미충족), 기록의 정본 파일(`canonical_files`) 해시 = **실행 커밋**의 그 파일 해시(`freeze.file_sha256`) | PRD 순서 "GATE 1 봉인 → GATE 2", #170 11/13 "GATE 1 봉인 커밋에서", #213 "S0 · S1 Baseline 결과가 GATE 1 봉인 환경(`simulator_commit`)에서 나왔는지" |
+| B-1 | 실행 환경 = GATE 1 봉인: 실행 커밋의 `config/gate1_lock.yaml` 이 `FULL_FREEZE`, 또는 아래 「추가 결정(2026-12-01)」 조건을 모두 채운 `PARTIAL_FREEZE`, 기록의 `simulator_commit` = 실행 `provenance.simulator_commit`(어느 쪽이든 없으면 미충족), `LOCKED` 항목마다 GATE 1 공용 계약 `freeze.LockItem` 이 서고(비어 있지 않은 정본 목록 — 경로 문자열 — 과 범위 문장, 아니면 미충족 · 근거에 항목 이름), 그 정본이 **모두** 기록에 해시가 있고(`freeze.verify` 의 "LOCKED 항목의 정본인데 기록에 해시가 없다"와 같은 판정, 항목 목록이 없거나 LOCKED 정본이 없어도 미충족), 기록의 정본 파일(`canonical_files`) 해시 = **실행 커밋**의 그 파일 해시(`freeze.file_sha256`) | PRD 순서 "GATE 1 봉인 → GATE 2", #170 11/13 "GATE 1 봉인 커밋에서", #213 "S0 · S1 Baseline 결과가 GATE 1 봉인 환경(`simulator_commit`)에서 나왔는지" |
 | B-2 | `provenance.repo_commit` = 지정한 커밋(태그) | #170 11/05 표 |
 | B-3 | `require_clean = true` · `repo_worktree_dirty = false` | #170 11/05 표 · DR-262 |
 | B-4 | `repo_changed_during_run = false` | #170 11/05 표 |
@@ -314,6 +314,62 @@ GATE 2(PRD §83 · SRS GATE 2, v3.0)는 S0 · S1 을 실행해 결과를 저장�
 출력, 절차 3 의 수동 확인 조건이 기록에 붙고, 조건이 하나라도 어긋난 실행을 판정에 쓰는 일이 없다. **평가:** GATE 3 동결 기록과 GATE 4 기록을 볼 때 확인한다.
 하나라도 빠졌거나 어긋난 실행을 썼으면 기각한다. 그때는 C(시작 전 차단)로 바꾸고 이 절에 적는다.
 
+## 추가 결정(2026-12-01) — B-1 은 조건부 부분 봉인을 받는다
+
+**무엇이 문제였나.** GATE 1 은 11/30 에 부분 봉인(`PARTIAL_FREEZE`)으로 서명됐고 12/01 에 병합됐다(#334 merge commit `5a09dd8`).
+시뮬레이터 4종은 `LOCKED`, 이벤트 스키마 · 경제 규칙은 `PENDING`, 이탈 정의 · KPI 정의는 `PARTIAL` 이다. 그런데 B-1 은 `FULL_FREEZE`
+만 받았다. 그래서 이 봉인에서 나온 Baseline 은 어떤 경우에도 GATE 2 를 통과할 수 없었다. 리드는 11/29 #163 에서 부분 봉인을
+승인했고 #334 도 승인했는데, 두 번 모두 B-1 과 대조하지 않았다(리드 리뷰 누락).
+
+**FULL 로 올릴 수 없는 이유.**
+- KPI 정의의 역할 배정(Primary · Guardrail · Secondary)은 결정 D-4 로 GATE 2 의 일이다. 그래서 GATE 2 를 통과해야 FULL 이 되고,
+  FULL 이어야 GATE 2 를 통과하는 순환이 된다.
+- 이탈 임계값 28/42/60 은 확인 seed 실측에서 기준을 충족하지 못했다(`met=false`). 후속은 #341 이고, 적용은 최종 평가 뒤로 11/16 에
+  합의했다.
+- 경제 규칙은 AI 투자 비용 추정치(A-AI-INVESTMENT 미결)와 환불 미차감(A-REFUND) 가정이 남아 `PENDING` 이다.
+
+**결정.** B-1 은 `FULL_FREEZE` 와 함께, 아래를 **모두** 채운 `PARTIAL_FREEZE` 를 받는다. B-1 의 나머지 대조(LOCKED 항목마다 정본 목록 ·
+그 정본의 해시 · 기록 정본 해시 = 실행 커밋 해시)는 그대로다.
+
+1. 시뮬레이터 4종(GATE 1 `freeze.SIMULATOR_LOCK_ITEMS` — `CUSTOMER_PERSONA_v1` · `HIDDEN_TRAIT_RULE_v1` · `BEHAVIOR_RULE_v1` ·
+   `TREATMENT_RESPONSE_v1`)이 모두 `LOCKED` 다. Baseline 의 고객 · 행동 · 처치 반응 세계가 고정됐다는 뜻이다.
+2. 측정 정본 4개(`GATE1_PARTIAL_HASHED` — `src/measurement/schema.py` · `config/economic_config.yaml` · `docs/event_schema.md` ·
+   `docs/measurement_contract.md`)가 기록에 해시가 있다. 실행 커밋의 해시와 같은지는 기존 B-1 대조가 본다. 그래서 상태가
+   `PENDING` · `PARTIAL` 인 측정 항목도 **내용**은 해시로 고정된다.
+3. 기록의 `simulator_commit` = 실행의 `simulator_commit`(기존 B-1).
+4. `LOCKED` 가 아닌 항목(이름 · 상태 · 범위 문장)을 GATE 2 기록 `gate1_lock.not_locked` 에 옮기고, `check` 의 B-1 근거 줄에도
+   적는다.
+
+`FULL_FREEZE` · `PARTIAL_FREEZE` 가 아닌 선언은 지금처럼 미충족이다.
+
+**결과 전 변경이다.** 이 결정은 Baseline 실행(`SP-20261201-202413-2de9fbc0`, 태그 `gate1-sealed` = `ac9dbe3`, 12/01 20:24 시작)을
+시작한 뒤에 썼다. 하지만 결과를 보기 전이고, 실행은 `gate2_lock` 을 부르지 않는다. 바꾼 것은 GATE 1 상태를 받는 조건이지 Baseline
+결과 값의 기준이 아니다. B-10 이 대조하는 잠그는 이름(`strategies.py` · `run_sprint.py`)은 건드리지 않았다. 그래서 이 변경이 병합된
+뒤의 체크아웃에서 그 실행 폴더에 `check` 를 다시 돌릴 수 있다.
+
+**근거:**
+
+1. PRD 순서 "GATE 1 봉인 → GATE 2"가 요구하는 것은 Baseline 을 만든 **세계와 계약이 고정됐다**는 것이다. 세계는 시뮬레이터 4종과
+   `simulator_commit` 이고, 계약은 측정 정본 해시다. 조건 1~3 이 둘 다 대조한다.
+2. `PENDING` · `PARTIAL` 인 이유는 내용이 흔들려서가 아니라, 확정 절차나 근거가 남아서다(경제 규칙 가정 · 이탈 임계값 실측 ·
+   GATE 2 에서 할 KPI 역할 배정). 내용은 해시로 고정돼 있다. 그래서 Baseline 뒤에 바뀌면 B-1 과 GATE 1 `freeze.verify` 가
+   `mismatch` 로 잡는다(FREEZE-003).
+3. 남은 가정을 GATE 2 기록에 옮겨 두면, GATE 4 결과를 해석할 때 무엇이 가정인지 기록만 보고 알 수 있다. 최종 보고서의 한계 절에도
+   이것을 쓴다.
+
+**기각한 안:**
+
+| 안 | 장점 | 기각 사유 |
+|---|---|---|
+| GATE 1 을 FULL 로 다시 서명 | B-1 을 고치지 않는다 | KPI 역할 배정이 순환하고(D-4), 이탈 임계값은 `met=false` 다 — 근거 없이 `LOCKED` 로 적는 것이 된다 |
+| B-1 에서 선언을 보지 않는다 | 코드가 가장 짧다 | 무엇이 잠기지 않았는지가 기록에서 사라지고, 시뮬레이터 4종이 `PENDING` 인 기록도 통과한다 |
+| GATE 2 를 GATE 1 FULL 뒤로 미룬다 | 원래 순서 그대로다 | 12/03 리허설판 · 12/10 발표 전에 GATE 3 · 4 를 할 수 없다. 이탈 임계값 적용은 이미 최종 평가 뒤로 합의했다(11/16) |
+
+**가설 H-B1P(결과 전, 2026-12-01):** 부분 봉인으로 받은 Baseline 을 뒤에서 흔들 수 있는 경로는 측정 정본 · 시뮬레이터 정본의
+내용 변경뿐이고, 그 변경은 해시 대조로 모두 드러난다. **평가:** GATE 3 동결 전과 GATE 4 실행 전에 GATE 1 `freeze.verify` 와
+GATE 2 `verify` 를 돌린다. 그 사이 정본 5개 중 하나라도 바뀐 PR 이 병합됐는데 둘 다 `match` 였으면 기각한다. 그때는
+`GATE1_PARTIAL_HASHED` 를 고치고 이 절에 적는다.
+
 ## 남은 불확실성
 
 - 실행 기록(`run_meta`)에 `verify` 결과를 자동으로 싣는 것 — 11/30 에 싣지 않기로 정했다(위 「추가 결정(2026-11-30)」, 가설 H-G6).
@@ -335,7 +391,9 @@ GATE 2(PRD §83 · SRS GATE 2, v3.0)는 S0 · S1 을 실행해 결과를 저장�
 - B-1 은 GATE 1 기록의 LOCKED 정본 해시가 빠짐없이 있는지까지 본다. 기록 전체의 불변식(9종 · 선언 유도 · 서명 증거)은 다시 보지
   않는다 — 그것은 GATE 1 `freeze.verify`(`gate1_lock_items`)의 몫이고, 봉인 전 GATE 1 `verify` 가 `match` 인지 함께 확인한다.
 - t2 가 KST 자정이 아닌 실행에서는 G1 의 상한 쪽도 바뀐다.
-- 봉인 날짜는 GATE 1 완전 봉인(#163) 뒤다. 일정표는 봉인일이 정해진 뒤 고친다.
+- 봉인 날짜는 GATE 1 봉인(#334 병합, 12/01) 뒤 Baseline 실행의 `check` 다. 일정표는 봉인일이 정해진 뒤 고친다.
+- 부분 봉인의 측정 정본 목록(`GATE1_PARTIAL_HASHED`)은 #334 기록의 정본과 같게 손으로 적었다. GATE 1 이 정본을 늘리거나 옮기면
+  이 목록도 함께 고친다 — 고치지 않으면 새 정본은 부분 봉인 조건에서 빠진다(기록에 해시가 있으면 기존 B-1 대조는 여전히 본다).
 
 ## 봉인 실행 뒤 기록
 
