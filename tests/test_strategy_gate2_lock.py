@@ -564,7 +564,7 @@ class RecordTests(unittest.TestCase):
                                          "missing_branches": {"S2": "분기 원본 내용이 실행 당시와 다르다"}})
         with mock.patch.object(g, "REPO_ROOT", self.root), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(1, g.main(["check", str(self.run_dir), "--expected-commit", self.commit]))
-        self.write_run(invariance_extra={"branches": ["S0", "S1", "S3", "S4", "S5"]})
+        self.write_run(invariance_extra={"branches": [b for b in bi.REQUIRED_BRANCHES if b != "S2"]})  # S2 만 빠짐
         self._refused("B-9", False)
         self.write_run(invariance_extra={"run_id": "SP-other"})
         self._refused("B-9", False)
@@ -580,7 +580,7 @@ class RecordTests(unittest.TestCase):
         """PR #327 4차 리뷰 반례 — 내용 대조 전 판(``0199c80``)의 대조 명령이 만든 ``same`` 보고서(내용 근거 없음)를 두면,
         S2 내용이 바뀐 폴더에서도 B-9 가 보고서의 결론만 읽어 ``check`` 가 0 이었다."""
         self.assertEqual(0, self.check_exit())                                    # 지금 판 보고서는 통과
-        self.assertIn("내용 검증 S0·S1·S2·S3·S4·S5 = 실행 당시 다이제스트와 같다", self.b9_evidence())
+        self.assertIn(f"내용 검증 {'·'.join(bi.REQUIRED_BRANCHES)} = 실행 당시 다이제스트와 같다", self.b9_evidence())
         self.write_run(report_evidence=False)                                     # 0199c80 이 쓴 모양
         self._refused("B-9", False)
         self.assertEqual(1, self.check_exit())
@@ -615,6 +615,25 @@ class RecordTests(unittest.TestCase):
         self._refused("B-9", False)
         self.write_run(comparison_run_id="SP-other")
         self.assertEqual(False, self.unmet().get("B-9", True))
+
+    def test_b9_branch_run_ids_must_both_exist(self) -> None:
+        """PR #327 리뷰(비차단) 반례 — 보고서와 결과 파일 양쪽에서 같은 분기의 실행 ID 만 함께 빠지면 ``None == None`` 으로
+        B-9 가 통과했다. 정상 보고서는 두 ID 를 모두 갖는다 — 없는 값끼리는 같은 실행의 증거가 아니다."""
+        self.assertEqual(0, self.check_exit())                                    # 두 ID 가 있는 정상 보고서는 통과
+        reads = report_reads()
+        reads["S4"] = {k: v for k, v in reads["S4"].items() if k != "run_id"}
+        then = {k: v for k, v in run_time_read("S4").items() if k != "run_id"}
+        self.write_run(invariance_extra={"branch_reads": reads}, comparison_reads={"S4": then})   # 양쪽 동시 누락
+        self._refused("B-9", False)
+        self.assertEqual(1, self.check_exit())
+        self.assertIn("S4: 분기 실행 ID 가 없다", self.b9_evidence())
+        self.write_run(invariance_extra={"branch_reads": reads})                  # 보고서 쪽만 누락
+        self._refused("B-9", False)
+        self.assertIn("S4: 분기 실행 ID 가 없다", self.b9_evidence())
+        empty = report_reads()
+        empty["S4"] = {**empty["S4"], "run_id": " "}
+        self.write_run(invariance_extra={"branch_reads": empty}, comparison_reads={"S4": {**run_time_read("S4"), "run_id": " "}})
+        self._refused("B-9", False)                                               # 빈 문자열끼리도 증거가 아니다
 
     def test_b10_worktree_differs_from_the_run_commit(self) -> None:
         path = self.root / "src" / "orchestration" / "run_sprint.py"

@@ -1,6 +1,6 @@
 """분기 간 대조 — 처치받지 않은 고객의 분기 창 결과가 분기와 무관한가 (DR-234 P3 반증 조건 · DR-170-gate2-lock G5).
 
-한 실행의 결과 폴더(``run_meta.json`` · 명부 ``split_roster.csv`` · 분기별 배정 파일 · 분기 원본 ``branches/S0~S5/raw``)를 읽어
+한 실행의 결과 폴더(``run_meta.json`` · 명부 ``split_roster.csv`` · 분기별 배정 파일 · 분기 원본 ``branches/S0~S6/raw``)를 읽어
 두 고객군의 **고객별** [t2, end) 이벤트 수 · 유형별 수 · purchase 수 · purchase ``order_amount`` 합을 기준 분기 S0 과 다른
 분기마다 대조한다.
 
@@ -8,7 +8,7 @@
 - (나) ``untreated_eligible`` — Eligible(t2) 중 어느 분기에서도 처치 대상이 아닌 고객.
 
 모든 분기 · 모든 고객이 같으면 ``same``, 하나라도 다르면 ``differs``(그때 DR-234 P3 기각을 다시 본다). 명부가 없으면
-``not_run``. **봉인 대상 분기(``REQUIRED_BRANCHES`` = 실행 루프의 S0~S5) 중 하나라도** 배정 파일 · 원본이 없거나 그 분기 단계가
+``not_run``. **봉인 대상 분기(``REQUIRED_BRANCHES`` = 실행 루프의 S0~S6) 중 하나라도** 배정 파일 · 원본이 없거나 그 분기 단계가
 ``ok`` 가 아니면 ``incomplete`` 와 빠진 분기 · 사유다 — 있는 분기만으로 ``same`` 을 내지 않는다(PR #327 리뷰, DR-170-gate2-lock G5).
 경로가 있어도 **원본이 실행 당시와 같은지** 다시 대조한다(PR #327 2차 리뷰): 결과 파일(``strategy_comparison.json``)에 남은 분기별
 읽기 근거(실행 ID · 파일 · 크기 · 행 수)를 같은 실행의 기록에 맞춰 ``verify_event_run`` 으로 다시 확인하고, 읽은 뒤 파일이 바뀌지
@@ -32,8 +32,9 @@ from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 KST = timezone(timedelta(hours=9), "KST")
 REFERENCE_BRANCH = "S0"
-#: 대조해야 하는 분기 — ``run_sprint.STRATEGIES`` 와 같다(시험이 AST 로 대조한다). S6 은 분기를 만들지 않는다(실측은 #305).
-REQUIRED_BRANCHES: tuple[str, ...] = ("S0", "S1", "S2", "S3", "S4", "S5")
+#: 대조해야 하는 분기 — ``run_sprint.STRATEGIES`` 와 같다(시험이 AST 로 대조한다). S6 도 같은 t2 스냅샷의 분기다(#305 ·
+#: DR-305 D6 — S6 − S1 을 처치 선택 몫으로 읽으려면 같은 이력에서 출발해야 한다).
+REQUIRED_BRANCHES: tuple[str, ...] = ("S0", "S1", "S2", "S3", "S4", "S5", "S6")
 RESULT_FILE = "branch_invariance.json"
 #: ``run_sprint.ROSTER_FILE`` 과 같은 이름(시험이 대조한다) — 무거운 실행 루프를 import 하지 않는다.
 ROSTER_FILE = "split_roster.csv"
@@ -273,7 +274,7 @@ def history_hashes(history: Any) -> tuple[list[bytes] | None, str | None]:
 
     실행 루프는 분기 읽기 때 ``event_content_digest(본선 행 지문 + 분기 행 지문)`` 을 ``public_stream_content`` 로 남긴다
     (``run_sprint`` 의 통제된 분기 읽기). 그 값을 다시 내려면 본선 행 지문이 필요하다. 본선 원본은 t2 뒤로 쓰이지
-    않는다(분기는 각자의 ``branches/S0~S5/raw`` 로 복원 · 진행한다).
+    않는다(분기는 각자의 ``branches/S0~S6/raw`` 로 복원 · 진행한다).
     """
     from src.measurement import sink
 
@@ -310,6 +311,11 @@ def _same_digest(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
     return (a["rows"], a["sha256"]) == (b["rows"], b["sha256"])
 
 
+def _is_run_id(value: Any) -> bool:
+    """분기 실행 ID 의 모양 — 비어 있지 않은 문자열. 없는 값끼리(``None == None``)는 같은 실행의 증거가 아니다."""
+    return isinstance(value, str) and bool(value.strip())
+
+
 #: 보고서에 내용 검증 근거가 없을 때의 사유 — 내용 대조 전 판(``0199c80`` 이하)의 대조 명령이 만든 보고서가 이 모양이다.
 NO_CONTENT_EVIDENCE = ("보고서에 내용 검증 근거(content_verified · 내용 다이제스트)가 없다 — 내용 대조 전 판이 만든 보고서일 수 "
                        "있다. 지금 판으로 분기 간 대조를 다시 돌린다")
@@ -337,6 +343,10 @@ def report_evidence_problems(report: Mapping[str, Any], recorded: Mapping[str, A
         elif not (isinstance(entry, Mapping) and entry.get("content_verified") is True
                   and _is_digest(entry.get("public_stream_content")) and _is_digest(history)):
             problems[branch] = NO_CONTENT_EVIDENCE
+        elif not (_is_run_id(entry.get("run_id")) and _is_run_id(then.get("run_id"))):
+            # PR #327 리뷰(비차단) — 양쪽에서 같은 분기 실행 ID 가 함께 빠지면 None == None 으로 통과했다
+            problems[branch] = (f"분기 실행 ID 가 없다 — 보고서 {entry.get('run_id')!r} · {COMPARISON_FILE} "
+                                f"{then.get('run_id')!r}(둘 다 있어야 같은 실행인지 대조할 수 있다)")
         elif entry.get("run_id") != then.get("run_id"):
             problems[branch] = f"보고서의 분기 실행 ID {entry.get('run_id')!r} ≠ {COMPARISON_FILE} {then.get('run_id')!r}"
         elif not _same_digest(entry["public_stream_content"], then["public_stream_content"]):
