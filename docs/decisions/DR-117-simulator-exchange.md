@@ -83,4 +83,6 @@
 - `config/economic_config.yaml` — `A-DISCOUNT` 주석("커머스 교환 파일에 실제 할인액이 있는 주문은")
 - `src/measurement/freeze.py`(봉인 기록에 옮겨지는 가정) — `A-DISCOUNT`·`A-SHIPPING` 의 "커머스 교환 파일" 서술
 
+→ **처리 (2026-11-24, #163 GATE 1 봉인 PR · 서명 전):** 위 세 파일의 해당 서술을 커머스 · 시뮬레이터 두 출처에 맞게 고쳤다. 정본(`measurement_contract.md` · `economic_config.yaml`)과 봉인 기록에 옮겨지는 가정이 바뀌므로 같은 PR 에서 재서명해야 봉인 기록과 맞는다. 정정 하나: 「민감도」 의 "그 주문의 배송보조 3,000원 차이"는 부정확하다 — 시뮬레이터 주문의 배송보조(D-3 · 관측값 모두)는 T1 면제분만 세고 T1 은 쿠폰이 없어, ㉮ · ㉯ 의 차이는 배송보조가 아니라 쿠폰 주문의 정책 배송비(`shipping_fee`) 부과 여부에서만 생긴다(`measurement_contract.md` §6.3).
+
 묶음 생성 시점·주기(창마다 전량인가)는 `S1`·`S4` 가 정한다.

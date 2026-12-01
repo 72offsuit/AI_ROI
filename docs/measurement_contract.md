@@ -68,7 +68,7 @@
 
 **커머스 구현자가 가장 밟기 쉬운 자리다** — 주문 품목을 `purchase` 에 담으려다 레코드 전체가 거부된다. 품목은 `add_to_cart` 에 있다.
 
-**대가:** 한 주문의 `Σ(unit_price × quantity)` 를 `events` 만으로 재구성할 수 없다. 품목·주문 시점 원가·할인·배송비는 **커머스 교환 파일**(`data/commerce/`, 계약 `docs/contracts/commerce-exchange/v1/`, 이슈 `#100`)이 싣는다. 결과:
+**대가:** 한 주문의 `Σ(unit_price × quantity)` 를 `events` 만으로 재구성할 수 없다. 품목·주문 시점 원가·할인·배송비는 **교환 파일**이 싣는다 — 커머스는 `data/commerce/`(이슈 `#100`), 시뮬레이터는 `data/simulator_exchange/`(이슈 `#117`)에 같은 계약(`docs/contracts/commerce-exchange/v1/`, 시뮬레이터 규칙 §11)으로 내고, 묶음은 자기 출처의 이벤트에만 붙는다. 결과:
 
 | 지표 | 교환 파일이 있는 주문 | 교환 파일이 없는 주문 |
 |---|---|---|
@@ -168,7 +168,7 @@ def event_source(record) -> EventSource:
 
 ## 4. 상품 참조 계약
 
-측정 계층이 원가를 계산하려면 **저장된 `unit_cost`** 가 필요하다 (§6.2 `EC-1`). ★ **COGS 의 원천은 주문 시점 원가 스냅샷(`order_items.unit_cost`)이고, 카탈로그는 참고용이다** — 원가는 시간에 따라 변하므로 과거 주문을 현재 카탈로그 원가로 계산하면 상품마다 방향이 다른 오차가 생긴다. 둘 다 커머스 교환 파일로 온다 (`docs/contracts/commerce-exchange/v1/` §3).
+측정 계층이 원가를 계산하려면 **저장된 `unit_cost`** 가 필요하다 (§6.2 `EC-1`). ★ **COGS 의 원천은 주문 시점 원가 스냅샷(`order_items.unit_cost`)이고, 카탈로그는 참고용이다** — 원가는 시간에 따라 변하므로 과거 주문을 현재 카탈로그 원가로 계산하면 상품마다 방향이 다른 오차가 생긴다. 둘 다 교환 파일(커머스 `#100` · 시뮬레이터 `#117`)로 온다 (`docs/contracts/commerce-exchange/v1/` §3 · §11).
 
 | 필드 | 형식 | 의미 |
 |---|---|---|
@@ -183,7 +183,7 @@ def event_source(record) -> EventSource:
 
 ### 카탈로그 스냅샷 포맷
 
-`Ecommerce_Service` 가 시점 스냅샷을 낸다. **가격이 바뀌면 과거 주문의 원가가 달라지므로 스냅샷에 시점이 있어야 한다.**
+교환 파일을 내는 쪽(커머스 `Ecommerce_Service` · 시뮬레이터)이 시점 스냅샷을 낸다. **가격이 바뀌면 과거 주문의 원가가 달라지므로 스냅샷에 시점이 있어야 한다.**
 
 ```jsonl
 {"snapshot_at":"2025-10-01T00:00:00.000+09:00","product_id":"P0042","category":"fresh_food","selling_price":8900,"unit_cost":6942}
@@ -230,7 +230,7 @@ def event_source(record) -> EventSource:
 | ③ | `discount` 필드 부재 | 교환 파일 관측값 우선, 없으면 **규칙 유도 + `derived: true`** (D-16 · `#108`) | **아니다** |
 | ④ | `customers` 테이블 부재 | **`PRECONDITION_MISSING` 재분류** | **아니다** — 단 §6.4 조건부 |
 
-**넷 다 "필드를 추가한다"가 아니라 "규칙을 정한다"로 풀렸다.** ②③은 이후 커머스 교환 파일(`#100`)이 실제 값을 싣게 되어, 값이 있는 주문은 규칙 대신 관측값을 쓴다 — 이벤트 스키마는 여전히 바뀌지 않았다. 진짜 차단은 규칙을 안 정한 채 Lock 하는 것이다 — 다음 사이클이 임의로 정하면 Lock 이후 변경이다.
+**넷 다 "필드를 추가한다"가 아니라 "규칙을 정한다"로 풀렸다.** ②③은 이후 교환 파일(커머스 `#100` · 시뮬레이터 `#117`)이 실제 값을 싣게 되어, 값이 있는 주문은 규칙 대신 관측값을 쓴다 — 이벤트 스키마는 여전히 바뀌지 않았다. 진짜 차단은 규칙을 안 정한 채 Lock 하는 것이다 — 다음 사이클이 임의로 정하면 Lock 이후 변경이다.
 
 ---
 
@@ -287,7 +287,7 @@ has_cost_basis(order) := 주문의 모든 품목에 unit_cost 값이 존재한�
 
 ```
 주문마다 (기준은 출처가 아니라 값이 있는가 — EC-2):
-  교환 파일에 값이 있다   → 관측값     discount · shipping_fee − shipping_charged   (#100 · #108)
+  교환 파일에 값이 있다   → 관측값     discount · shipping_fee − shipping_charged   (#100 · #108 · #117)
   없다                    → 아래 유도 규칙                                           derived: true
   쿠폰을 썼는데 할인도 쿠폰 처치도 없다 → coupon_cost 계산 불가 (0 원이 아니다)       (#108)
 관측과 유도가 섞인 합계는 derived: true 로 싣는다
@@ -309,11 +309,12 @@ shipping_subsidy(order) := shipping_fee_krw
 
 | 대상 | 처리 |
 |---|---|
-| 시뮬레이터 생성분 | 규칙 유도가 정확하다 — 처치를 시뮬레이터가 배정하므로 |
+| 시뮬레이터 생성분 (교환 파일 있음) | **관측값.** 시뮬레이터는 주문마다 할인(쿠폰 처치 단가 그대로)·정책 배송비·실제 배송비를 교환 묶음으로 낸다(`#117`, 계약 §11). 할인액이 처치 단가와 같다는 것은 GATE 1 실측에서 확인했다 — 실측 범위는 `run_world` 의 1회 배정 세계(reference 프로필)이고 오케스트레이션의 다중 배정 세계는 덮지 않는다(가정 `A-DISCOUNT`, 판정 기준은 시뮬레이터 팀이 실측 전에 고정한 기준 · `#163`) |
+| 시뮬레이터 생성분 (교환 파일 없음) | 규칙 유도. 처치를 시뮬레이터가 배정하므로 할인 유도는 처치 단가와 같다. 배송보조 유도(D-3)는 T1 주문만 센다. T1 은 쿠폰이 없는 무료배송 처치이고(`coupon_treatments` 는 T2 · T3) 주문의 처치 ID 는 `purchase` 이벤트 하나에서 오므로, T1 주문의 `order_amount` 는 할인 전 합계와 같다. 그래서 무료배송 기준을 할인 후 금액으로 보는 D-3 과 할인 전 합계를 쓰는 커머스 정책(계약 §11)의 차이는 배송보조 값에 닿지 않고, 시뮬레이터 주문에서는 D-3 유도값이 묶음 관측값과 같다(계약 §11 의 정책 배송비 · 무료배송 기준이 경제 규칙과 같은 값이다). 두 기준의 차이는 쿠폰 주문에 정책 배송비(`shipping_fee`)를 매기는지에서만 생긴다(`docs/decisions/DR-117-simulator-exchange.md`) |
 | 커머스 실측분 (교환 파일 있음) | **관측값.** 커머스는 주문마다 할인·정책 배송비·실제 배송비를 저장하고(`Ecommerce_Service` #36 · #42) 교환 파일로 낸다(#51) |
 | 커머스 실측분 (교환 파일 없음) | 커머스 주문에는 처치 ID 가 없어 유도가 성립하지 않는다 — 배송보조는 계상되지 않고(과소), 쿠폰을 쓴 주문이 있으면 `coupon_cost` 는 **계산 불가**다 |
 
-결정: `docs/decisions/DR-108-coupon-cost-basis.md` · 계약: `docs/contracts/commerce-exchange/v1/` §5
+결정: `docs/decisions/DR-108-coupon-cost-basis.md` · `docs/decisions/DR-117-simulator-exchange.md` · 계약: `docs/contracts/commerce-exchange/v1/` §5 · §11
 
 ---
 

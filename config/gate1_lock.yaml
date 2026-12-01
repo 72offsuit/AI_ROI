@@ -4,34 +4,50 @@ lock_record_version: gate1-lock/v1
 gate: GATE_1
 declaration: PARTIAL_FREEZE
 experiment_environment_v1_declared: false
-declaration_note: C1 은 GATE 1 을 통과시키지 않는다. 측정 계층이 소유한 항목만 부분 봉인하고 나머지는 봉인 대기로 남긴다.
-  EXPERIMENT_ENVIRONMENT_v1 을 선언하지 않는다.
-locked_at: '2026-11-05T16:58:25.127+09:00'
-locked_by: Danto7632
-repo_commit: e1372ecc1eb0b40a6972f47a63f9a0234b4b89a0
-simulator_commit: null
+declaration_note: LOCKED 4종(CUSTOMER_PERSONA_v1, HIDDEN_TRAIT_RULE_v1, BEHAVIOR_RULE_v1,
+  TREATMENT_RESPONSE_v1)이다. SERVICE_v1 을 뺀 8종이 전부 LOCKED 가 아니므로 부분 봉인이다. EXPERIMENT_ENVIRONMENT_v1
+  을 선언하지 않는다.
+locked_at: '2026-11-30T20:56:03.654+09:00'
+locked_by: limtjdghks
+repo_commit: 82436f9430cc5039fd9097f9f702ae47d2e28786
+simulator_commit: ab420d1df4cf8e600d9cac2cb11adfdc8fc35ae4
 items:
 - item: SERVICE_v1
   status: OUT_OF_SCOPE
   owner_part: commerce
   scope_note: 서비스 정의는 Ecommerce_Service 소관이고 이 저장소가 봉인할 수 없다. C1 범위 밖이다
 - item: CUSTOMER_PERSONA_v1
-  status: OUT_OF_SCOPE
+  status: LOCKED
   owner_part: simulator
-  scope_note: 고객 페르소나는 시뮬레이터 소관이고 시뮬레이터가 미가동이다
+  scope_note: 페르소나 정의(종류 · 구성비 · 가입일 범위)를 Lock 한다. 정본은 config/simulator_config.yaml
+    해시와 기록의 simulator_commit(src/simulator 코드)이다. verify() 는 config 해시만 대조하고 simulator_commit
+    은 대조하지 않는다(#163 후속)
+  canonical_files:
+  - config/simulator_config.yaml
 - item: HIDDEN_TRAIT_RULE_v1
-  status: OUT_OF_SCOPE
+  status: LOCKED
   owner_part: simulator
-  scope_note: Hidden Trait 규칙은 시뮬레이터 소관이다. 측정 계층은 이 값을 통과시키지 않으므로(ISO-003) 봉인 대상으로
-    알 수도 없다
+  scope_note: Hidden Trait 생성 규칙을 Lock 한다. 측정 계층은 이 값을 통과시키지 않으므로(ISO-003) 내용이 아니라
+    해시만 안다. 정본은 config/simulator_config.yaml 해시와 기록의 simulator_commit(src/simulator
+    코드)이다. verify() 는 config 해시만 대조하고 simulator_commit 은 대조하지 않는다(#163 후속)
+  canonical_files:
+  - config/simulator_config.yaml
 - item: BEHAVIOR_RULE_v1
-  status: OUT_OF_SCOPE
+  status: LOCKED
   owner_part: simulator
-  scope_note: 행동 규칙은 시뮬레이터 소관이고 시뮬레이터가 미가동이다
+  scope_note: 행동 규칙과 상품 카탈로그 생성 규칙을 Lock 한다. 정본은 config/simulator_config.yaml 해시와
+    기록의 simulator_commit(src/simulator 코드)이다. verify() 는 config 해시만 대조하고 simulator_commit
+    은 대조하지 않는다(#163 후속)
+  canonical_files:
+  - config/simulator_config.yaml
 - item: TREATMENT_RESPONSE_v1
-  status: OUT_OF_SCOPE
+  status: LOCKED
   owner_part: simulator
-  scope_note: 처치 반응 규칙은 시뮬레이터 소관이고 시뮬레이터가 미가동이다
+  scope_note: 처치 반응 규칙과 처치 강도 가드레일을 Lock 한다. Treatment 비용은 ECONOMIC_RULE_v1 이고 여기
+    들지 않는다. 정본은 config/simulator_config.yaml 해시와 기록의 simulator_commit(src/simulator
+    코드)이다. verify() 는 config 해시만 대조하고 simulator_commit 은 대조하지 않는다(#163 후속)
+  canonical_files:
+  - config/simulator_config.yaml
 - item: EVENT_SCHEMA_v1
   status: PENDING
   owner_part: measurement
@@ -55,9 +71,10 @@ items:
     GATE 2 다 (결정 D-4). 그래서 metrics[].role 이 전부 none 이다 — 배정하지 않은 것이지 빠뜨린 것이 아니다
 canonical_files:
   src/measurement/schema.py: 4b9dafcb4517e3e5590decae78ede8a834debb1fd65b8bc9fa38bcf24394b4b3
-  config/economic_config.yaml: a9a46dcde1dc09ad3079073e6071ac3b3e58ac518077403f3b5558dfc6fb2a78
+  config/economic_config.yaml: 881907d6560e933b9a02cec0f7646260aac251785d02e1bef3cdaf10ed857832
   docs/event_schema.md: d83c1feb1f8d1282afa57942b1a3df1a3d2011de6538043180bec435c8e0454d
-  docs/measurement_contract.md: 3b6a080ebcc652a191578280e636861ab985f838f2ef14d47777da956c21b226
+  docs/measurement_contract.md: f7f0131ceb11d7262210c9ca9a30fa52feca5697aae62e70e17a12ac59262697
+  config/simulator_config.yaml: 9b322b6e92d5a6d6b05e392fcd9abdb234450c331572d2fee41678f973ccfb71
 assumptions:
 - id: A-REFUND
   decision: D-2 (사용자, 2026-09-11)
@@ -74,23 +91,30 @@ assumptions:
   - results/measurement/kpi_report.json notices REFUND_NOT_ADJUSTED
 - id: A-DISCOUNT
   decision: D-16 (리드 판정)
-  assumed: discount 필드가 이벤트 스키마에 없다. 커머스 교환 파일에 실제 할인액이 있는 주문은 그 값을 쓰고, 없는 주문만 treatment_cost
-    에서 유도한다. 쿠폰을 썼는데 둘 다 없으면 coupon_cost 는 계산 불가다 (#108)
+  assumed: 'discount 필드가 이벤트 스키마에 없다. 교환 파일(커머스 · 시뮬레이터)에 실제 할인액이 있는 주문은 그 값을 쓰고,
+    없는 주문만 treatment_cost 에서 유도한다. 쿠폰을 썼는데 둘 다 없으면 coupon_cost 는 계산 불가다 (#108 · #117)'
   error_direction: 유도분만 오차가 있다 — 처치 단가(T2 3,000 · T3 7,000)와 실제 할인의 차이라 주문마다 방향이 다르다.
     관측분은 오차가 없다
   why_no_verdict_impact: 실험 판정은 시뮬레이터 생성분만 쓰고(MEA-002) 시뮬레이터가 처치를 배정하므로 유도가 정의상 정확하다.
-    유도값에는 derived:true + derivation 이 붙어 저장된 사실과 구분된다
+    유도값에는 derived:true + derivation 이 붙어 저장된 사실과 구분된다. GATE 1 공식 실측(확인 seed 47~51
+    × 13,000명, 실측 커밋 3869a86)의 A-DISCOUNT 판정에서 시뮬레이터 교환 파일의 할인 주문이 전부 쿠폰 처치(T2 · T3)
+    배정 고객 · 배정 뒤 주문 · 처치 단가와 일치했다 — 위반 0건, 판정 기준은 시뮬레이터 팀이 실측 전에 고정한 기준(#163). 이 실측의
+    범위는 run_world 의 1회 배정 세계(reference 프로필)다 — 오케스트레이션의 다중 배정 세계는 덮지 않는다
   carried_in:
   - config assumptions.discount_derived_from_treatment
   - docs/decisions/DR-108-coupon-cost-basis.md
+  - docs/contracts/commerce-exchange/v1/README.md §11
+  - docs/decisions/DR-117-simulator-exchange.md
 - id: A-SHIPPING
   decision: D-3 (사용자 추천 ⑴)
-  assumed: 배송비 필드가 이벤트 스키마에 없다. 커머스 교환 파일이 있는 주문은 shipping_fee − shipping_charged
-    관측값을 쓰고, 없는 주문만 무료배송 기준과 T1 처치에서 유도한다 (#100)
+  assumed: '배송비 필드가 이벤트 스키마에 없다. 교환 파일(커머스 · 시뮬레이터)이 있는 주문은 shipping_fee − shipping_charged
+    관측값을 쓰고, 없는 주문만 무료배송 기준과 T1 처치에서 유도한다 (#100 · #117)'
   error_direction: 교환 파일이 없는 커머스 주문은 처치 ID 가 없어 배송보조가 계상되지 않는다 (과소). 교환 파일이 있으면 해소된다
   carried_in:
   - config assumptions.shipping_subsidy_derived_from_rule
   - docs/contracts/commerce-exchange/v1/README.md §5
+  - docs/contracts/commerce-exchange/v1/README.md §11
+  - docs/decisions/DR-117-simulator-exchange.md
 - id: A-AI-INVESTMENT
   decision: 미결 — 값에 외부 출처가 없다
   assumed: 인건비 400만원/월 · 상각 12개월 · 컴퓨트 단가가 가정 기반 추정치다
@@ -100,4 +124,9 @@ assumptions:
   - 게시물 notices AI_INVESTMENT_IS_ESTIMATE
 release_procedure: FREEZE-003 — 봉인 대상을 변경하면 버전을 상향하고 전 데이터를 재생성한 뒤 Baseline 부터 전 전략을
   재실행한다. 해제는 사용자 승인 사항이며 이 파일을 손으로 고치는 것으로 대체되지 않는다.
-simulator_commit_null_reason: PRECONDITION_MISSING
+churn_threshold_evidence:
+  met: false
+  evidence: data_spec §5.1 ①~③ 미충족(met=false). 확인 seed 47~51 × 13,000명, 기준 config/simulator_gate1_acceptance.yaml(gate1-acceptance-v1),
+    실측 HEAD 3869a862744c0838bdbf43eb4cb0783424fa5011, simulator_commit ab420d1df4cf8e600d9cac2cb11adfdc8fc35ae4,
+    재현 scripts/gate1_measure.py --official. P75 · P90 모두 허용 폭 아래. 수치는 실측 산출물에만 둔다(#163
+    리드 확인 4번 나안).

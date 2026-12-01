@@ -197,9 +197,10 @@ assumptions:
 
   # A-DISCOUNT (D-16) — discount 필드가 이벤트 스키마에 없다.
   #
-  #   ★ 커머스 교환 파일(data/commerce/, #100)에 실제 할인액이 있는 주문은 그 값을
-  #     쓴다. 아래 유도 규칙은 **그 값이 없는 주문**에만 쓴다. 쿠폰을 썼는데 실제
-  #     할인도 쿠폰 처치도 없으면 coupon_cost 는 계산 불가다 — 0 원이 아니다 (#108 ·
+  #   ★ 교환 파일(커머스 data/commerce/ #100 · 시뮬레이터 data/simulator_exchange/
+  #     #117)에 실제 할인액이 있는 주문은 그 값을 쓴다. 아래 유도 규칙은 **그 값이
+  #     없는 주문**에만 쓴다. 쿠폰을 썼는데 실제 할인도 쿠폰 처치도 없으면
+  #     coupon_cost 는 계산 불가다 — 0 원이 아니다 (#108 ·
   #     docs/decisions/DR-108-coupon-cost-basis.md).
   #
   #   discount(order) := Σ treatment_cost[t].unit_cost_krw
