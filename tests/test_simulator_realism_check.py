@@ -1,9 +1,12 @@
 """`scripts/research/realism_check.py` — 실현 로그 ↔ 외부 stylized fact F1~F17 계산기.
 
 작은 합성 이벤트(측정 계약 형식)로 각 계산기가 정의대로 세는지 본다.
-기준 띠(`data_grounding.md` §4)의 사본이 문서와 같은지도 대조한다 — 결과를 보고 띠를 옮기면 여기서 걸린다.
+기준 띠(내부 `simulator_generation.md` §7.4)의 사본이 문서와 같은지도 대조한다 — 결과를 보고 띠를 옮기면 여기서 걸린다.
+공개 `data_grounding.md` · `README.md` · `sources.json` `used_for` · 공개판 자유 문구에 가드레일 · 처치 효과 띠가
+다시 들어오지 않는지도 본다(#338). 표기 변형(대시류 · `3.0` · `5%~20%` · 비율)은 정규화해 비교한다.
+관측 통계 F1~F11 · F13 띠는 공개 유지라 막지 않는다(사용자 결정 2026-12-01).
 
-numpy·pandas 가 없으면 skip 한다(사유: BLOCKED). skip 은 통과가 아니다.
+numpy·pandas 가 없으면 계산기 검사는 skip 한다(사유: BLOCKED). skip 은 통과가 아니다. 문서 대조는 의존성 없이 돈다.
 """
 
 from __future__ import annotations
@@ -11,6 +14,7 @@ from __future__ import annotations
 import gzip
 import importlib.util
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -89,29 +93,156 @@ class TestJudge(unittest.TestCase):
         self.assertEqual(rc.worst([]), "no_data")
 
 
+# 기준 띠 문구(§7.4 표에 그대로 있어야 한다).
+BAND_NEEDLES = {
+    "F1": ["**5~10일**", "**9~15일**", "**12~20일**"], "F2": ["**0.45~0.70**"],
+    "F3": ["**12~18일**", "**0.5~0.9**"], "F4": ["**2.0~3.2회**", "**38,000~55,000원**"],
+    "F5": ["**0.5~1.5**"], "F6": ["**0.53~0.73**", "**0.33~0.50**"],
+    "F7": ["**0.4~0.8**", "**0.5~0.8**"], "F8": ["**> 1**"], "F9": ["**50~75%**"],
+    "F10": ["**0.50~0.65**"], "F11": ["**0.55~0.75**"], "F12": ["**15~25%**"],
+    "F14": ["**3~6%p**"], "F16": ["**8~15%**", "±0.5%p"], "F17": ["**> 0**"],
+}
+
+# 공개 문서에 다시 들어오면 안 되는 가드레일 · 처치 효과 띠와 판정 문구(#338, 사용자 결정 2026-12-01).
+# 관측 통계 F1~F11 · F13 띠와 경계 규칙(±20%)은 공개 유지라 넣지 않는다(#311 공개판에 실린다).
+# 값은 `_normalize` 를 거친 표기로 적는다. 본문도 같은 정규화를 거쳐 비교하므로 표기만 바꾼 재유입도 걸린다.
+PRIVATE_NEEDLES = {
+    "생성 이탈률 가드레일(F12)": "15~25%",
+    "ATE 가드레일(F14)": "3~6%",                 # %p 표기도 이 접두로 걸린다
+    "쿠폰 사용률 가드레일(F15)": "5~20%",
+    "쿠폰 사용률 PRD 원안": "25~40%",
+    "Sleeping Dog 가드레일(F16)": "8~15%",
+    "Persuadable 목표(F16)": "11~21%",
+    "Persuadable PRD 원안": "20~30%",
+    "항등식 허용폭(F16)": "±0.5%",
+    "항등식 판정": "P~D",
+    "통과 띠": "통과띠",
+}
+INTERNAL_ONLY_ROWS = {"F12", "F14", "F15", "F16"}
+_DASHES = re.compile("[-‐‑‒–—−~〜～]")
+
+
+def _normalize(text: str) -> str:
+    """표기 변형을 한 형태로 모은다: 굵게 · 공백 제거, 대시류 → `~`, `3.0` → `3`, `5%~20%` → `5~20%`,
+    0~1 비율 범위 `0.15~0.25` → `15~25%`. 예: "ATE **3.0 – 6.0 %p**" → "ATE3~6%p"."""
+    text = re.sub(r"[\s*]", "", text)
+    text = _DASHES.sub("~", text)
+    text = re.sub(r"(\d)\.0+(?!\d)", r"\1", text)
+    text = re.sub(r"(\d)%p?~(?=\d)", r"\1~", text)
+
+    def ratio_to_pct(m: re.Match) -> str:
+        return f"{round(float(m.group(1)) * 100)}~{round(float(m.group(2)) * 100)}%"
+
+    return re.sub(r"(?<![\d.])(0\.\d{1,2})~(0\.\d{1,2})(?![\d%])", ratio_to_pct, text)
+
+
+def _needle_regex(needle: str) -> str:
+    # 공백을 지운 뒤라 앞뒤에 글자가 붙는다. 숫자로 시작하면 앞 숫자만(`15~20%` 안의 `5~20%` 방지),
+    # 영문이면 앞뒤 영문만 경계로 본다(`D8~15%` · `3~6%p` 는 걸려야 한다).
+    head = r"(?<![\d.])" if needle[0].isdigit() else r"(?<![A-Za-z])" if needle[0].isascii() and needle[0].isalpha() else ""
+    tail = r"(?![A-Za-z])" if needle[-1].isascii() and needle[-1].isalpha() else ""
+    return head + re.escape(needle) + tail
+
+
+def _private_hits(text: str) -> list[str]:
+    """정규화한 본문에서 걸린 비공개 항목 이름."""
+    norm = _normalize(text)
+    return [name for name, needle in PRIVATE_NEEDLES.items() if re.search(_needle_regex(needle), norm)]
+
+def _section(path: Path, start: str, end: str) -> str:
+    return path.read_text(encoding="utf-8").split(start, 1)[1].split(end, 1)[0]
+
+
+def _internal_7_4() -> str:
+    return _section(REPO / "docs" / "simulator_generation.md", "\n### 7.4 ", "\n### ")
+
+
+class TestInternalSection74HasBands(unittest.TestCase):
+    """내부 문서 §7.4 표에 띠가 있다. 텍스트만 보므로 의존성 없는 환경에서도 §7.4 가 비면 깨진다."""
+
+    def test_band_text_appears_in_internal_section_7_4(self):
+        rows = {line.split("|")[1].strip(): line for line in _internal_7_4().splitlines() if line.startswith("| F")}
+        for fid, needles in BAND_NEEDLES.items():
+            self.assertIn(fid, rows, f"simulator_generation.md §7.4 표에 {fid} 행이 없다")
+            for needle in needles:
+                self.assertIn(needle, rows[fid], f"{fid}: simulator_generation.md §7.4 표에 {needle} 가 없다 — 띠가 바뀌었나")
+
+
 @unittest.skipUnless(HAVE_DEPS, "BLOCKED: numpy/pandas 미설치")
 class TestBandsMatchTheDocument(unittest.TestCase):
-    """§4 표의 띠가 코드 사본과 같다. 결과를 본 뒤 한쪽만 고치면 깨진다."""
+    """코드 사본 `BANDS` 가 내부 문서 결정과 같다. 결과를 본 뒤 한쪽만 고치면 깨진다."""
 
-    def test_band_text_appears_in_section_4(self):
-        doc = (REPO / "docs" / "research" / "data_grounding.md").read_text(encoding="utf-8")
-        section = doc.split("## §4", 1)[1].split("## §5", 1)[0]
-        expected = {
-            "F1": ["**5~10일**", "**9~15일**", "**12~20일**"], "F2": ["**0.45~0.70**"],
-            "F3": ["**12~18일**", "**0.5~0.9**"], "F4": ["**2.0~3.2회**", "**38,000~55,000원**"],
-            "F5": ["**0.5~1.5**"], "F6": ["**0.53~0.73**", "**0.33~0.50**"],
-            "F7": ["**0.4~0.8**", "**0.5~0.8**"], "F8": ["**> 1**"], "F9": ["**50~75%**"],
-            "F10": ["**0.50~0.65**"], "F11": ["**0.55~0.75**"], "F12": ["**15~25%**"],
-            "F14": ["**3~6%p**"], "F16": ["**8~15%**", "±0.5%p"], "F17": ["**> 0**"],
-        }
-        for fid, needles in expected.items():
-            row = next(line for line in section.splitlines() if line.startswith(f"| {fid} |"))
-            for needle in needles:
-                self.assertIn(needle, row, f"{fid}: §4 표에 {needle} 가 없다 — 띠가 바뀌었나")
-        self.assertEqual(rc.BANDS["F15"], [5, 20])            # §3 사용자 결정 (a)
+    def test_code_bands_match_internal_decisions(self):
+        self.assertEqual(rc.BANDS["F15"], [5, 20])            # §7.3 사용자 결정 (a)
         self.assertEqual(rc.BANDS["F16"]["persuadable"], [11, 21])
         self.assertEqual(set(rc.SPECS), {f"F{i}" for i in range(1, 18)})
         self.assertEqual(set(rc.BANDS), set(rc.SPECS))
+
+    def test_private_patterns_cover_code_guardrail_bands(self):
+        # BANDS 의 가드레일 값이 바뀌면 공개 역검사 목록도 함께 고쳐야 한다.
+        b = rc.BANDS
+        texts = [f"{b['F12'][0]}~{b['F12'][1]}%", f"{b['F14'][0]}~{b['F14'][1]}%p", f"{b['F15'][0]}~{b['F15'][1]}%",
+                 "{}~{}%".format(*b["F16"]["sleeping_dog"]), "{}~{}%".format(*b["F16"]["persuadable"]),
+                 f"±{b['F16']['identity_abs_gap_pp'][1]}%p"]
+        for text in texts:
+            self.assertTrue(_private_hits(text), f"{text} 를 막는 값이 PRIVATE_NEEDLES 에 없다")
+
+
+class TestPublicDocsHaveNoPrivateBands(unittest.TestCase):
+    """공개 `data_grounding.md` 전체 · `README.md` · `sources.json` `used_for` · 공개판 자유 문구에 가드레일 · 처치 효과
+    띠와 판정 문구가 다시 들어오지 않는다(#338). 텍스트만 보므로 의존성이 없다."""
+
+    def test_checker_catches_notation_variants(self):
+        must_hit = {
+            "소수점 표기(data_spec 실제 표기)": "ATE 기준은 3.0~6.0%p",
+            "양쪽 퍼센트": "쿠폰 사용률 기준은 5%~20%",
+            "en dash": "생성 이탈률 기준은 15–25%",
+            "비율 표기": "0.15~0.25, 0.11~0.21",
+            "양쪽 %p · 공백 · 굵게": "ATE **3 %p – 6 %p**",
+            "em dash · 전각 물결": "8—15% 또는 11～21%",
+            "항등식": "P − D = ATE (±0.50%p)",
+            "띄어 쓴 통과 띠": "통과  띠",
+        }
+        for name, text in must_hit.items():
+            with self.subTest(name):
+                self.assertTrue(_private_hits(text), f"{text!r} 를 놓쳤다")
+
+    def test_checker_allows_public_bands_and_ordinary_numbers(self):
+        allowed = {
+            "관측 띠 F6(공개 유지)": "띠 **0.53~0.73** · **0.33~0.50**",
+            "경계 규칙(공개 유지)": "경계(띠에서 ±20% 이내 이탈)",
+            "관측 띠 F9(공개 유지)": "장바구니 이탈률 **50~75%**",
+            "더 큰 수 안의 부분 문자열": "15~20% · 2015-25% · 18~150%",
+            "날짜 · 외부 값": "2026-10-22 · Type A 16.6% · 0.6~1.5%",
+        }
+        for name, text in allowed.items():
+            with self.subTest(name):
+                self.assertEqual(_private_hits(text), [], f"{text!r} 를 잘못 잡았다")
+
+    def test_needles_name_real_internal_text(self):
+        # 값 오타로 아무것도 막지 못하는 일을 막는다 — 각 값은 정규화한 내부 문서 §7 에 실제로 있다.
+        internal = (REPO / "docs" / "simulator_generation.md").read_text(encoding="utf-8").split("\n## 7.", 1)[1]
+        self.assertEqual(set(_private_hits(internal)), set(PRIVATE_NEEDLES))
+
+    def test_public_grounding_doc_and_readme_have_no_private_bands(self):
+        for rel in ("data_grounding.md", "README.md"):
+            doc = (REPO / "docs" / "research" / rel).read_text(encoding="utf-8")
+            self.assertEqual(_private_hits(doc), [], f"공개 {rel} 에 비공개 띠가 있다 — 내부 문서 §7 에만 둔다")
+        doc = (REPO / "docs" / "research" / "data_grounding.md").read_text(encoding="utf-8")
+        rows = {line.split("|")[1].strip() for line in doc.splitlines() if line.startswith("| F")}
+        self.assertFalse(rows & INTERNAL_ONLY_ROWS, "공개 data_grounding.md 표에 내부 전용 행이 있다")
+
+    def test_public_sources_used_for_has_no_private_bands(self):
+        sources = json.loads((REPO / "docs" / "research" / "sources.json").read_text(encoding="utf-8"))
+        for source in sources:
+            for text in source["used_for"]:
+                self.assertEqual(_private_hits(text), [], f"sources.json {source['id']} used_for: {text}")
+
+    def test_public_realism_file_free_text_has_no_private_bands(self):
+        public = json.loads((REPO / "docs" / "research" / "realism_public.json").read_text(encoding="utf-8"))
+        texts = [public["scope"], *public["rules"].values(), *(m.get("note", "") for m in public["metrics"])]
+        for text in texts:
+            self.assertEqual(_private_hits(text), [], f"realism_public.json: {text}")
 
 
 @unittest.skipUnless(HAVE_DEPS, "BLOCKED: numpy/pandas 미설치")

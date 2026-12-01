@@ -4,8 +4,8 @@
 
 | 파일 | 내용 |
 |---|---|
-| `data_grounding.md` | 정본. §1 발표용 요약 · §2 모수↔근거 대조표(35항목) · §3 조정 권고와 사용자 결정 · §4 stylized fact 검증 기준 F1~F17 · §5 참고문헌 |
-| `sources.json` | 출처 52건 (url · 연도 · 유형 · 인용 수치 · 쓰인 모수) |
+| `data_grounding.md` | 외부 근거와 판정어. §1 발표용 요약 · §2 근거 확보 현황(35항목) · §3 조정 권고의 외부 근거 · §4 실현 데이터로 볼 stylized fact 와 외부 참고값 · §5 참고문헌. 생성 설정과의 세부 대조 · 기준값 · 판정 규칙은 시뮬 팀 내부 문서에 있다(#163 · #338) |
+| `sources.json` | 출처 52건 (url · 연도 · 유형 · 인용 수치 · 어떤 근거로 쓰였는지) |
 | `raw_korea.md` · `raw_uplift.md` | 국내 통계 · 업리프트 실험 원자료 메모 |
 | `computed/research_*_out.txt` | 외부 원자료 직접 집계 출력 |
 | `../../scripts/research/*.py` | 집계 재현 스크립트 (Instacart · dunnhumby Complete Journey · 우리 혼합 모집단) |
