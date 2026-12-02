@@ -4,23 +4,29 @@
 그대로 옮긴다. 반복 수 · 난수 seed · 신뢰수준 · 비교 쌍 · SMD 기준은 모듈 상수이고 명령 인자로 바꿀 수 없다 —
 결과를 보고 바꾸면 Holdout 으로 고른 것이 된다(HOLD-002).
 
-실행(저장소 루트, 실행과 같은 커밋):
-    python scripts/ai_vs_rule.py <결과 폴더> --out <json 경로>
-    python scripts/ai_vs_rule.py <결과 폴더> --blind    # 수치 없이 일치 여부만 — 개발 실행 점검용
+실행(저장소 루트, 실행과 같은 커밋 · 동결 경로 diff 0 인 깨끗한 worktree — DR-226 H3):
+    python scripts/ai_vs_rule.py <결과 폴더> --blind     # 수치 없이 일치 · 통과 여부 + 교환 묶음 내용 지문
+    python scripts/ai_vs_rule.py <결과 폴더> --out <json> --bundle-digests <json>
+
+`--bundle-digests` 는 규칙이 아니라 **증거 입력**이다. 결과를 열기 전에 `--blind` 가 낸 교환 묶음 내용 지문을
+공개로 고정해 두고(#343), 공식 분석은 실제로 읽은 묶음이 그 지문과 같을 때만 구간을 낸다(#344 2차 리뷰).
 
 읽는 것은 실행이 남긴 것뿐이다. 결과 폴더의 `strategy_comparison.json` · `run_meta.json` · `branch_invariance.json`(B-9),
-그 안에 적힌 분기 원본(`raw`) · 본선 t2 원본 · 교환 묶음 경로, 탐색 RCT 배정표 · 분기 배정 파일(S1 · S6), Feature Store
+그 안에 적힌 분기 원본(`raw`) · 본선 t2 원본 · 교환 묶음, 탐색 RCT 배정표 · 분기 배정 파일(S1 · S6), Feature Store
 `features_t1`. 실행 루프는 바꾸지 않는다.
 
-순서 — 앞 단계가 막히면 뒤 단계를 하지 않는다(#344 리뷰):
-    1. 같은 실행인가 — 세 결과 파일의 run_id 가 같아야 한다.
-    2. Balance Check · AT-STR-01 — 통과 여부만 내는 점검.
-    3. B-9(분기 간 대조)가 `same` 이고, 그 보고서의 분기별 내용 근거가 같은 실행의 실행 당시 읽기 근거와 같은가
-       (`gate2_lock` B-9 와 같은 함수). 아니면 판정 불가 — 구간 · 판정을 계산하지 않는다.
-    4. 분석이 실제로 읽는 분기 원본(S1 · S5 · S6)이 B-9 가 대조한 원본이고, 행 내용이 실행 당시 지문과 같은가.
-       `branch_invariance` 의 검증 함수를 그대로 부르고, 지문을 낸 그 한 번의 읽기로 고객별 값을 계산한다.
-    5. identity — 고객별 값의 합 − 고정비 = 기록된 분기 기여이익, 쌍의 합 = 기록된 `incremental_profit_vs_S1`.
-    6. 쌍 부트스트랩 구간과 통계적 방향.
+순서 — 앞 단계가 막히면 뒤 단계를 하지 않는다(#344 1 · 2차 리뷰):
+    ① 같은 실행인가 — 세 결과 파일의 run_id 가 같아야 한다. 아니거나 보고서가 없으면 입력 오류(2).
+    ② B-9(분기 간 대조)가 `same` 이고 그 보고서의 분기별 내용 근거가 같은 실행의 실행 당시 읽기 근거와 같은가
+       (`gate2_lock` B-9 와 같은 함수). 아니면 판정 불가(3) — 뒤를 계산하지 않는다.
+    ③ 교환 묶음 내용 지문(S1 · S5 · S6) — `--out` 이면 고정한 지문과 같아야 한다. 그다음 분기 원본이 B-9 가 대조한
+       원본이고 행 내용이 실행 당시 지문과 같은가(`branch_invariance` 함수 그대로, 지문을 낸 그 한 번의 읽기로 고객별
+       값을 계산), 읽는 동안 원본 · 묶음이 그대로였는가. 아니면 불일치(1).
+    ④ identity — 고객별 값의 합 − 고정비 = 기록된 분기 기여이익, 쌍의 합 = 기록된 `incremental_profit_vs_S1`. 아니면 1.
+    ⑤ Balance Check · AT-STR-01 — **주 비교를 막지 않는 점검.** 입력이 없거나 깨졌거나 같은 실행의 것이라는 근거가
+       없으면 그 점검만 `확인 불가`(고정 사유 코드)로 남긴다. Balance 확인 불가 = 미충족(uplift 해석 판정 불가),
+       AT-STR-01 확인 불가 = 보조 비교 해석 불가.
+    ⑥ 쌍 부트스트랩 구간과 통계적 방향.
 
 고객별 기여이익 — H3 "Σ(고객별 S5 기여이익 − S1 기여이익)":
     기여이익 = 매출 − COGS − 배송보조 − 메시지 − 캠페인 고정비   (`economics.contribution_profit`)
@@ -30,26 +36,30 @@
     합계에서만 뺀다. 그래서 부트스트랩에서도 고정비 차이는 상수다.
 
 종료 코드
-    0  분석 완료
-    1  불일치 — 분기 원본 내용 지문 또는 identity. 구간 · 판정을 내지 않았다
-    2  입력 오류 — 파일 · 키 없음, 값을 읽을 수 없음, run_id 다름, 팔 결손 · 표본 부족, 고객 ID 중복, 명부 밖 고객
+    0  분석 완료(⑤ 의 점검이 확인 불가여도 0 — 결과에 그 사실과 사유 코드가 남는다)
+    1  불일치 — 교환 묶음 · 분기 원본 내용 지문 또는 identity. 구간 · 판정을 내지 않았다
+    2  입력 오류 — 결과 파일 · 키 없음, 값을 읽을 수 없음, run_id 다름, `--bundle-digests` 없음 · 형식 오류
     3  판정 불가 — B-9 가 `same` 이 아니거나 확인되지 않았다(DR-226 H3). 구간 · 판정을 계산하지 않았다
-`--blind` 에서는 어떤 오류도 데이터에 달린 문장 없이 고정 문구와 종료 코드만 낸다.
+`--blind` 에서는 어떤 오류도 데이터에 달린 문장 없이 고정 문구와 종료 코드만 낸다. 정상 출력도 허용된 값
+(상태 낱말 · 정수 · 고정 사유 코드 · 형식이 맞는 실행 ID · 16진 지문)만 싣고, 그 밖의 값은 `확인 불가`로 바꾼다.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import math
+import re
 import sys
 import time
 import warnings
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -65,14 +75,14 @@ BOOTSTRAP_CHUNK = 200
 BASELINE = "S1"
 PRIMARY = ("S5", BASELINE)
 SECONDARY = ("S6", BASELINE)
-#: 분석이 읽는 분기 — 원본 내용 지문을 실행 당시와 대조하는 대상.
+#: 분석이 읽는 분기 — 원본 · 교환 묶음 내용 지문을 대조하는 대상.
 ANALYZED_BRANCHES: tuple[str, ...] = tuple(sorted({*PRIMARY, *SECONDARY}))
 SMD_THRESHOLD = 0.1
 CONTROL_ARM = "T0"
 #: H3 이 정한 탐색 RCT 팔 — 대조군 T0 과 처치 팔 T1~T4. 하나라도 빠지거나 다른 팔이 있으면 판정하지 않는다.
 REQUIRED_ARMS: tuple[str, ...] = ("T0", "T1", "T2", "T3", "T4")
-#: 팔마다 공변량별로 결측 아닌 값이 이만큼은 있어야 SMD 를 낸다. 표본분산(ddof=1)은 2명부터 정의된다 — 그보다 적으면
-#: 균형을 판정할 수 없으므로 통과로 세지 않고 입력 오류로 멈춘다(빠진 팔이 "전부 통과"로 읽히지 않게, #344 리뷰).
+#: 팔마다 공변량별로 관측값이 이만큼은 있어야 SMD 를 낸다. 표본분산(ddof=1)은 2명부터 정의된다 — 그보다 적으면
+#: 균형을 판정할 수 없으므로 통과로 세지 않고 확인 불가로 둔다(빠진 팔이 "전부 통과"로 읽히지 않게, #344 리뷰).
 MIN_ARM_N = 2
 #: 탐색 RCT 팔 균형을 보는 관측 공변량 — Feature Store `features_t1`(t1 미만 이벤트) 열 이름.
 BALANCE_COVARIATES: tuple[str, ...] = ("frequency_90d", "aov_90d", "recency", "monetary_90d", "tenure_days")
@@ -85,6 +95,12 @@ EXIT_MISMATCH = 1
 EXIT_INPUT = 2
 EXIT_B9 = 3
 
+#: 처치를 실제로 받은 사실이 남는 이벤트(이벤트 스키마: `campaign_id` 필수, `treatment_id` 를 싣는다). 배정 파일이
+#: 실제로 적용된 배정인지를 원본의 이 이벤트들과 대조한다(#344 2차 리뷰).
+EXPOSURE_TYPES = frozenset({"campaign_exposed", "push_sent", "coupon_exposed"})
+#: 원본 이벤트의 `treatment_id` 가 문자열이 아니면 이 표식으로 센다 — 어느 배정과도 같지 않다.
+NO_TREATMENT_ID = ""
+
 VERDICT_AI = "같은 예산 상한에서 AI 전략의 증분이익이 규칙(S1)보다 크다"
 VERDICT_RULE = "같은 예산 상한에서 규칙(S1)의 증분이익이 AI 전략보다 크다"
 VERDICT_NONE = "이 실험에서 차이를 확인하지 못했다"
@@ -94,11 +110,13 @@ PROJECT_SUCCESS_NOTE = ("프로젝트 성공 여부는 통계적 방향만으로
                         "보조 비교 · Balance Check 를 함께 적는다(DR-226 H3)")
 SECONDARY_LABEL = "보조 비교 — 판정 문장은 주 비교 하나로만 쓴다. 다중성 보정을 하지 않았다"
 AT_STR_01_FAIL = "AT-STR-01 미충족 — 보조 비교 해석 불가"
+AT_STR_01_UNAVAILABLE = "AT-STR-01 확인 불가 — 보조 비교 해석 불가"
+UNKNOWN = "확인 불가"
 
 OUTCOME_TEXT = {
     "ok": "분석 완료",
     "identity_mismatch": "identity 불일치 — 구간 · 판정을 내지 않았다",
-    "content_mismatch": "분기 원본 내용이 실행 당시 지문과 다르다 — 구간 · 판정을 계산하지 않았다",
+    "content_mismatch": "교환 묶음 또는 분기 원본 내용이 고정 · 실행 당시 지문과 다르다 — 구간 · 판정을 계산하지 않았다",
     "b9_unconfirmed": "판정 불가 — B-9 가 same 이 아니거나 확인되지 않았다. 구간 · 판정을 계산하지 않았다",
 }
 BLIND_MESSAGES = {
@@ -107,14 +125,52 @@ BLIND_MESSAGES = {
     EXIT_B9: "ai_vs_rule: 판정 불가(B-9) — blind 모드라 세부를 숨긴다",
 }
 
+#: ⑤ 의 점검이 `확인 불가` 일 때 남기는 고정 사유 코드. blind 는 이 목록에 있는 코드만 출력한다.
+REASON_CODES = frozenset({
+    # 공통
+    "timeline_missing",
+    # Balance — 탐색 RCT 배정표
+    "rct_record_missing", "rct_outside_run", "rct_missing", "rct_unreadable", "rct_duplicate_key", "rct_kind_mismatch",
+    "rct_control_flag_mismatch", "rct_assigned_at_mismatch", "rct_malformed", "rct_exposure_mismatch",
+    # Balance — Feature Store
+    "features_record_missing", "features_manifest_missing", "features_manifest_unreadable",
+    "features_manifest_duplicate_key", "features_path_mismatch", "features_missing", "features_sha_mismatch",
+    "features_unreadable", "features_customer_column_missing", "features_duplicate_customer",
+    "features_covariate_missing",
+    # Balance — 판정
+    "arm_set_mismatch", "arm_too_small", "balance_input_error",
+    # AT-STR-01 — 분기 배정 파일 · 실행 기록
+    "assignment_record_missing", "assignment_outside_run", "assignment_missing", "assignment_unreadable",
+    "assignment_duplicate_key", "assignment_kind_mismatch", "assignment_strategy_mismatch",
+    "assignment_control_flag_mismatch", "assignment_assigned_at_mismatch", "assignment_malformed",
+    "assignment_exposure_mismatch", "s6_record_missing", "s6_record_unreadable", "at_str_01_input_error",
+})
 
-#: 고객 단위로 나뉘는 기여이익 구성요소를 낳는 이벤트. 나머지 경제 이벤트(캠페인 ID 만 가진 것)는 캠페인 수,
+
+#: 고객별 기여이익 구성요소를 낳는 이벤트. 나머지 경제 이벤트(캠페인 ID 만 가진 것)는 캠페인 수,
 #: 곧 분기 상수인 고정비에만 들어간다.
 CUSTOMER_EVENT_TYPES = frozenset({"purchase", "coupon_use", "push_sent"})
+
+RUN_ID_PATTERN = re.compile(r"^SP-[0-9A-Za-z_-]+$")
+HEX_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 
 
 class InputError(Exception):
     """판정하지 않았다 — 입력이 이 분석의 전제와 맞지 않는다(종료 코드 2)."""
+
+
+class DuplicateKeyError(InputError):
+    """JSON 객체의 키가 겹친다."""
+
+
+class Unavailable(InputError):
+    """⑤ 의 점검을 할 수 없다 — 고정 사유 코드 `code` 로 `확인 불가` 를 남긴다(주 비교는 막지 않는다)."""
+
+    def __init__(self, code: str, detail: str = "") -> None:
+        if code not in REASON_CODES:
+            raise ValueError(f"정해지지 않은 사유 코드 {code!r}")
+        super().__init__(f"{code}: {detail}" if detail else code)
+        self.code = code
 
 
 # ── 읽기 ──────────────────────────────────────────────────────────────────────────────────────────
@@ -125,7 +181,7 @@ def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, value in pairs:
         if key in out:
-            raise InputError(f"JSON 키가 겹친다 — {key!r}")
+            raise DuplicateKeyError(f"JSON 키가 겹친다 — {key!r}")
         out[key] = value
     return out
 
@@ -143,6 +199,19 @@ def _read_json(path: Path) -> dict[str, Any]:
     return data
 
 
+def _read_coded(path: Any, prefix: str) -> dict[str, Any]:
+    """⑤ 의 입력 JSON — 없으면 `{prefix}_missing`, 겹친 키면 `{prefix}_duplicate_key`, 그 밖은 `{prefix}_unreadable`."""
+    target = Path(str(path))
+    if not target.is_file():
+        raise Unavailable(f"{prefix}_missing", str(target))
+    try:
+        return _read_json(target)
+    except DuplicateKeyError as error:
+        raise Unavailable(f"{prefix}_duplicate_key", str(error)) from error
+    except InputError as error:
+        raise Unavailable(f"{prefix}_unreadable", str(error)) from error
+
+
 def _number(value: Any, what: str) -> float:
     """기록된 금액을 숫자로. 없거나 · 숫자가 아니거나 · 유한하지 않으면 입력 오류다(원 값은 `--out` 진단에만 남는다)."""
     if value is None or isinstance(value, bool):
@@ -154,6 +223,35 @@ def _number(value: Any, what: str) -> float:
     if not math.isfinite(number):
         raise InputError(f"{what} 값이 유한하지 않다 — {value!r}")
     return number
+
+
+def _instant(value: Any) -> datetime | None:
+    """오프셋이 있는 시각으로. 아니면 `None`."""
+    from src.measurement.timeparse import parse_datetime
+
+    if isinstance(value, datetime):
+        moment = value
+    elif isinstance(value, str):
+        try:
+            moment = parse_datetime(value)
+        except ValueError:
+            return None
+    else:
+        return None
+    return moment if moment.tzinfo is not None else None
+
+
+def _timeline(run_meta: Mapping[str, Any]) -> tuple[datetime, datetime]:
+    timeline = run_meta.get("timeline") if isinstance(run_meta.get("timeline"), Mapping) else {}
+    t1, t2 = _instant(timeline.get("t1")), _instant(timeline.get("t2"))
+    if t1 is None or t2 is None or not t1 < t2:
+        raise Unavailable("timeline_missing", "run_meta.timeline 의 t1 · t2 를 읽을 수 없다")
+    return t1, t2
+
+
+def _in_run(path: Any, run_id: str) -> bool:
+    """이 실행의 폴더(경로에 실행 ID 가 들어간 폴더) 아래인가."""
+    return run_id in Path(str(path)).resolve().parts
 
 
 # ── 고객별 기여이익 ─────────────────────────────────────────────────────────────────────────────
@@ -287,14 +385,47 @@ def b9_state(report: Mapping[str, Any], comparison: Mapping[str, Any], run_id: s
     }
 
 
+def read_history(history: Any) -> tuple[list[bytes] | None, list[tuple[Any, Any, Any]] | None, str | None]:
+    """본선 t2 원본의 행 지문(`branch_invariance.history_hashes` 와 같은 읽기)과, 같은 읽기에서 처치 노출 이벤트
+    `(고객, treatment_id, 시각)` 을 모은다 — 탐색 RCT 배정표가 실제로 적용된 배정인지 대조할 근거다(#344 2차 리뷰).
+
+    지문은 `content_mismatch` 가 실행 당시 `history_content` 와 대조하므로, 노출 이벤트도 실행 당시 내용 그대로다.
+    """
+    from src.measurement import sink
+    from src.orchestration import branch_invariance as bi
+
+    root = history.get("root") if isinstance(history, Mapping) else None
+    if not isinstance(root, str) or not Path(root).is_dir():
+        return None, None, ("본선 t2 원본 경로(run_meta.event_read_evidence.t2.root)를 알 수 없다 — 분기 내용을 실행 "
+                            "당시와 대조할 수 없다")
+    hashes: list[bytes] = []
+    exposures: list[tuple[Any, Any, Any]] = []
+    try:
+        for event in bi._hashed(sink.read_events(Path(root)), hashes):
+            if event.get("event_type") in EXPOSURE_TYPES:
+                exposures.append((event.get("customer_id"), event.get("treatment_id"), event.get("timestamp")))
+    except (OSError, ValueError) as error:
+        return None, None, f"본선 t2 원본의 내용 지문을 낼 수 없다: {type(error).__name__}: {error}"
+    return hashes, exposures, None
+
+
+@dataclass(frozen=True)
+class BranchRead:
+    events: list[dict[str, Any]]
+    """경제 이벤트(`is_economic`)."""
+    exposures: Mapping[str, frozenset[str]]
+    """고객 → 그 분기 원본의 처치 노출 이벤트에 실린 `treatment_id` 들."""
+
+
 def verified_events(strategy: str, record: Mapping[str, Any], run_meta: Mapping[str, Any], recorded: Any,
-                    history_t2: Any, history: list[bytes]) -> tuple[list[dict[str, Any]] | None, str | None]:
-    """분석이 읽을 분기 원본을 B-9 와 같은 근거로 검증하면서 한 번 읽는다 — `(경제 이벤트, None)` 또는 `(None, 사유)`.
+                    history_t2: Any, history: list[bytes]) -> tuple[BranchRead | None, str | None]:
+    """분석이 읽을 분기 원본을 B-9 와 같은 근거로 검증하면서 한 번 읽는다 — `(읽은 것, None)` 또는 `(None, 사유)`.
 
     1. 측정 기록의 `raw_root` = 실행 기록 `run_meta.raw_roots[분기]`(B-9 가 대조한 원본).
     2. `verify_branch_read` — 실행 당시 읽기 근거(실행 ID · 파일 · 크기 · 행 수)와 지금 디스크.
-    3. 같은 한 번의 읽기로 행 내용 지문을 모으고(`_hashed`) 경제 이벤트를 거른다. 읽는 동안 파일이 그대로였는지(`_unchanged`),
-       본선 + 분기 내용 다이제스트가 실행 당시 값과 같은지(`content_mismatch`) 본다 — 두 고객의 귀속을 바꾸면 여기서 드러난다.
+    3. 같은 한 번의 읽기로 행 내용 지문을 모으고(`_hashed`) 경제 이벤트와 처치 노출을 거른다. 읽는 동안 파일이
+       그대로였는지(`_unchanged`), 본선 + 분기 내용 다이제스트가 실행 당시 값과 같은지(`content_mismatch`) 본다 — 두
+       고객의 귀속을 바꾸면 여기서 드러난다.
     4. 거른 경제 이벤트 수 = 실행이 기록한 `n_events_read`.
     """
     from src.measurement import sink
@@ -310,8 +441,15 @@ def verified_events(strategy: str, record: Mapping[str, Any], run_meta: Mapping[
     if why is not None:
         return None, why
     hashes: list[bytes] = []
+    events: list[dict[str, Any]] = []
+    exposures: dict[str, set[str]] = defaultdict(set)
     try:
-        events = [event for event in bi._hashed(sink.read_events(root), hashes) if is_economic(event)]
+        for event in bi._hashed(sink.read_events(root), hashes):
+            if event.get("event_type") in EXPOSURE_TYPES:
+                tid = event.get("treatment_id")
+                exposures[str(event.get("customer_id"))].add(tid if isinstance(tid, str) else NO_TREATMENT_ID)
+            if is_economic(event):
+                events.append(event)
     except ValueError as error:
         return None, f"분기 원본 행의 내용 지문을 낼 수 없다: {error}"
     except OSError as error:
@@ -323,11 +461,11 @@ def verified_events(strategy: str, record: Mapping[str, Any], run_meta: Mapping[
         return None, mismatch
     if record.get("n_events_read") != len(events):
         return None, f"경제 이벤트 수가 실행 기록과 다르다(기록 {record.get('n_events_read')!r} · 지금 {len(events)})"
-    return events, None
+    return BranchRead(events=events, exposures={c: frozenset(v) for c, v in exposures.items()}), None
 
 
 def bundle_problem(bundle: Any, record: Mapping[str, Any]) -> str | None:
-    """교환 묶음이 실행이 읽은 묶음인지 — 실행 기록의 주문 수 · 생성 시각과 대조한다. 내용 다이제스트는 실행 기록에 없다."""
+    """교환 묶음이 실행이 읽은 묶음인지 — 실행 기록의 주문 수 · 생성 시각과 대조한다(내용은 `bundle_snapshot`)."""
     from src.measurement.timeparse import parse_datetime
 
     then = record.get("bundle") or {}
@@ -342,6 +480,69 @@ def bundle_problem(bundle: Any, record: Mapping[str, Any]) -> str | None:
     if recorded_at != bundle.generated_at:
         return "교환 묶음 생성 시각이 실행 기록과 다르다"
     return None
+
+
+# ── 교환 묶음 내용 지문 (#344 2차 리뷰) ──────────────────────────────────────────────────────────
+
+
+def _bundle_files(root: Path) -> tuple[list[tuple[str, Path]] | None, str | None]:
+    """묶음 폴더 아래 일반 파일 — 상대 경로(POSIX) 순. 링크 · 일반 파일이 아닌 것이 있으면 사유."""
+    if root.is_symlink() or not root.is_dir():
+        return None, "교환 묶음 폴더가 없거나 링크다"
+    files: list[tuple[str, Path]] = []
+    for path in root.rglob("*"):
+        relative = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            return None, f"교환 묶음에 링크가 있다 — {relative}"
+        if path.is_dir():
+            continue
+        if not path.is_file():
+            return None, f"교환 묶음에 일반 파일이 아닌 것이 있다 — {relative}"
+        files.append((relative, path))
+    if not files:
+        return None, "교환 묶음에 파일이 없다"
+    return sorted(files), None
+
+
+def bundle_snapshot(root: Path) -> tuple[dict[str, tuple[int, int]] | None, str | None, str | None]:
+    """`(파일별 [크기, mtime_ns], 내용 지문, 사유)`.
+
+    내용 지문 = sha256( Σ_상대경로순 `상대경로 + "\\0" + 파일 sha256(16진) + "\\n"` ) — UTF-8, 상대 경로는 POSIX 표기.
+    크기 · mtime 은 해시하기 **전에** 잰다. 묶음을 읽은 뒤 `bundle_unchanged` 로 같은지 보면, 해시한 바이트와 읽은
+    바이트 사이에 파일이 바뀌지 않았다는 근거가 된다(`branch_invariance._unchanged` 와 같은 방식).
+    """
+    files, why = _bundle_files(Path(root))
+    if files is None:
+        return None, None, why
+    stats: dict[str, tuple[int, int]] = {}
+    lines: list[str] = []
+    for relative, path in files:
+        stat = path.stat()
+        stats[relative] = (stat.st_size, stat.st_mtime_ns)
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+        lines.append(f"{relative}\0{digest.hexdigest()}\n")
+    return stats, hashlib.sha256("".join(lines).encode("utf-8")).hexdigest(), None
+
+
+def bundle_unchanged(root: Path, stats: Mapping[str, tuple[int, int]]) -> bool:
+    files, _ = _bundle_files(Path(root))
+    if files is None:
+        return False
+    now = {relative: (path.stat().st_size, path.stat().st_mtime_ns) for relative, path in files}
+    return now == dict(stats)
+
+
+def load_expected_digests(path: Path) -> dict[str, str]:
+    """`--bundle-digests` — `{"S1": hex, "S5": hex, "S6": hex}`(키는 정확히 분석 분기, 값은 64자리 소문자 16진)."""
+    data = _read_json(path)
+    if set(data) != set(ANALYZED_BRANCHES) or not all(isinstance(v, str) and HEX_DIGEST.fullmatch(v)
+                                                      for v in data.values()):
+        raise InputError(f"--bundle-digests 는 {{{', '.join(repr(s) + ': 64자리 16진' for s in ANALYZED_BRANCHES)}}} "
+                         "이어야 한다")
+    return {s: data[s] for s in ANALYZED_BRANCHES}
 
 
 # ── 쌍 부트스트랩 ────────────────────────────────────────────────────────────────────────────────
@@ -394,43 +595,97 @@ def verdict(lower: float, upper: float) -> str:
     return VERDICT_NONE
 
 
-# ── AT-STR-01 ────────────────────────────────────────────────────────────────────────────────────
+# ── 배정 파일이 실제 적용된 배정인가 (#344 2차 리뷰) ────────────────────────────────────────────────
 
 
-def _assignments(path: Any, what: str) -> dict[str, str]:
-    data = _read_json(Path(str(path)))
+def _assignment_map(data: Mapping[str, Any], code: str) -> dict[str, str]:
     assigned = data.get("assignments")
-    if not isinstance(assigned, dict) or not all(isinstance(v, str) for v in assigned.values()):
-        raise InputError(f"{what} 배정 파일의 assignments 가 {{고객: 처치}} 가 아니다")
+    if not isinstance(assigned, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in assigned.items()):
+        raise Unavailable(code, "assignments 가 {고객: 처치} 가 아니다")
+    return dict(assigned)
+
+
+def exposure_mismatch(exposures: Mapping[str, Iterable[str]], assigned: Mapping[str, str]) -> bool:
+    """원본의 처치 노출이 배정 파일과 다른가 — 노출된 고객 = 배정 파일의 처치 고객(T0 제외)이고, 고객마다 노출 이벤트의
+    `treatment_id` 가 배정된 처치 하나뿐이어야 같다."""
+    treated = {c: t for c, t in assigned.items() if t != CONTROL_ARM}
+    if set(exposures) != set(treated):
+        return True
+    return any(set(exposures[c]) != {t} for c, t in treated.items())
+
+
+def rct_exposures(history_exposures: Sequence[tuple[Any, Any, Any]] | None, t1: datetime,
+                  t2: datetime) -> dict[str, frozenset[str]]:
+    """본선의 처치 노출 중 탐색 RCT 창 [t1, t2) 의 것을 고객별로. 시각을 읽을 수 없는 노출이 있으면 대조할 수 없다."""
+    if history_exposures is None:
+        raise Unavailable("rct_exposure_mismatch", "본선 원본의 처치 노출 근거가 없다")
+    out: dict[str, set[str]] = defaultdict(set)
+    for customer, tid, when in history_exposures:
+        moment = _instant(when)
+        if moment is None:
+            raise Unavailable("rct_exposure_mismatch", "본선 처치 노출 이벤트의 시각을 읽을 수 없다")
+        if t1 <= moment < t2:
+            out[str(customer)].add(tid if isinstance(tid, str) else NO_TREATMENT_ID)
+    return {c: frozenset(v) for c, v in out.items()}
+
+
+def strategy_assignment(path: Any, strategy: str, t2: datetime, run_id: str,
+                        exposures: Mapping[str, Iterable[str]] | None) -> dict[str, str]:
+    """분기 배정 파일 — 생산자(`run_sprint`)가 쓰는 머리(`kind` · `strategy_id` · `includes_control` · 배정 시각 = t2)와
+    이 실행의 폴더인지, 그리고 그 분기 원본(내용 지문 검증을 거친 읽기)의 처치 노출과 같은지 본다."""
+    if not _in_run(path, run_id):
+        raise Unavailable("assignment_outside_run", str(path))
+    data = _read_coded(path, "assignment")
+    if data.get("kind") != "strategy_branch":
+        raise Unavailable("assignment_kind_mismatch", f"{strategy}: kind={data.get('kind')!r}")
+    if data.get("strategy_id") != strategy:
+        raise Unavailable("assignment_strategy_mismatch", f"{strategy}: strategy_id={data.get('strategy_id')!r}")
+    if data.get("includes_control") is not False:
+        raise Unavailable("assignment_control_flag_mismatch", f"{strategy}: includes_control={data.get('includes_control')!r}")
+    if _instant(data.get("assigned_at")) != t2:
+        raise Unavailable("assignment_assigned_at_mismatch", f"{strategy}: assigned_at={data.get('assigned_at')!r}")
+    assigned = _assignment_map(data, "assignment_malformed")
+    if exposures is None or exposure_mismatch(exposures, assigned):
+        raise Unavailable("assignment_exposure_mismatch", f"{strategy}: 원본의 처치 노출과 배정 파일이 다르다")
     return assigned
 
 
-def at_str_01(comparison: Mapping[str, Any], run_meta: Mapping[str, Any]) -> dict[str, Any]:
+# ── AT-STR-01 ────────────────────────────────────────────────────────────────────────────────────
+
+
+def at_str_01(comparison: Mapping[str, Any], run_meta: Mapping[str, Any], run_id: str,
+              exposures: Mapping[str, Mapping[str, Iterable[str]]]) -> dict[str, Any]:
     """SRS AT-STR-01 — S6 대상 = S1 대상(T0 제외) · S6 계획 비용 ≤ C_rule. 값 없이 판정 상태만 본다(#343 리뷰).
 
-    실행 루프와 같은 함수(`run_sprint.s6_rule_check`)를 분기 배정 파일에 다시 부르고, 실행이 남긴
-    `rule_target_check` · `budget_guardrail`(계획 비용 ≤ C_rule) 과 대조한다. 셋이 모두 충족일 때만 `met`.
+    배정 파일이 그 분기에 실제로 적용된 배정인지 먼저 본다(`strategy_assignment`). 그다음 실행 루프와 같은 함수
+    (`run_sprint.s6_rule_check`)를 다시 부르고, 실행이 남긴 `rule_target_check` · `budget_guardrail`(계획 비용 ≤ C_rule) 과
+    대조한다. 셋이 모두 충족일 때만 `met`. 입력이 없거나 근거가 맞지 않으면 `Unavailable`.
     """
     from src.orchestration import run_sprint as rs
 
     s6 = (comparison.get("strategy_details") or {}).get(SECONDARY[0]) or {}
     files = (run_meta.get("assignment_files") or {}).get("strategies") or {}
-    missing = [s for s in (BASELINE, SECONDARY[0]) if s not in files]
-    if missing:
-        raise InputError(f"run_meta.assignment_files.strategies 에 {missing} 가 없다")
+    if not isinstance(files, Mapping) or any(s not in files for s in (BASELINE, SECONDARY[0])):
+        raise Unavailable("assignment_record_missing", "run_meta.assignment_files.strategies 에 S1 · S6 이 없다")
+    _, t2 = _timeline(run_meta)
+    s1_assigned = strategy_assignment(files[BASELINE], BASELINE, t2, run_id, exposures.get(BASELINE))
+    s6_assigned = strategy_assignment(files[SECONDARY[0]], SECONDARY[0], t2, run_id, exposures.get(SECONDARY[0]))
     recorded = s6.get("rule_target_check")
     if not isinstance(recorded, Mapping):
-        raise InputError("S6 의 rule_target_check(AT-STR-01 실행 기록)가 없다")
-    planned = s6.get("planned_cost_krw")
-    check = rs.s6_rule_check(_assignments(files[BASELINE], BASELINE), _assignments(files[SECONDARY[0]], SECONDARY[0]),
-                             None if planned is None else _number(planned, "S6 계획 비용"), run_meta.get("budget"),
-                             explicit_budget_krw=recorded.get("explicit_budget_krw"))
+        raise Unavailable("s6_record_missing", "S6 의 rule_target_check(AT-STR-01 실행 기록)가 없다")
     guard = s6.get("budget_guardrail") or {}
     guard_planned = guard.get("planned") or {}
-    guard_within = None
-    if guard.get("status") == "ok" and guard_planned.get("value_krw") is not None and guard.get("c_rule_krw") is not None:
-        guard_within = (_number(guard_planned["value_krw"], "S6 budget_guardrail 계획 비용")
-                        <= _number(guard["c_rule_krw"], "S6 budget_guardrail C_rule") + IDENTITY_TOL)
+    try:
+        planned = s6.get("planned_cost_krw")
+        planned = None if planned is None else _number(planned, "S6 계획 비용")
+        guard_within = None
+        if guard.get("status") == "ok" and guard_planned.get("value_krw") is not None and guard.get("c_rule_krw") is not None:
+            guard_within = (_number(guard_planned["value_krw"], "S6 budget_guardrail 계획 비용")
+                            <= _number(guard["c_rule_krw"], "S6 budget_guardrail C_rule") + IDENTITY_TOL)
+    except InputError as error:
+        raise Unavailable("s6_record_unreadable", str(error)) from error
+    check = rs.s6_rule_check(s1_assigned, s6_assigned, planned, run_meta.get("budget"),
+                             explicit_budget_krw=recorded.get("explicit_budget_krw"))
     within = check.get("within_c_rule") is True and guard_within is True
     return {
         "rule": "SRS AT-STR-01 — S6 대상 = S1 대상(T0 제외) · S6 계획 비용 ≤ C_rule",
@@ -451,7 +706,11 @@ def at_str_01(comparison: Mapping[str, Any], run_meta: Mapping[str, Any]) -> dic
 
 
 def smd(treated: Sequence[float], control: Sequence[float]) -> float:
-    """표준화 평균 차 (평균_t − 평균_c) / √((분산_t + 분산_c) / 2), 표본분산(ddof=1)."""
+    """표준화 평균 차 (평균_t − 평균_c) / √((분산_t + 분산_c) / 2), 표본분산(ddof=1).
+
+    두 팔 모두 분산이 0 이면(예: 결측 여부가 한쪽은 전부 0, 다른 쪽은 전부 1) 비율로 정의할 수 없다. 이때 평균이 같으면
+    차이가 없으므로 0, 다르면 표준화하면 무한히 큰 차이이므로 `inf`(통과 아님)로 둔다 — 예외를 내지 않는다.
+    """
     import numpy as np
 
     t = np.asarray(treated, dtype=np.float64)
@@ -467,97 +726,139 @@ def smd(treated: Sequence[float], control: Sequence[float]) -> float:
 
 def balance_check(features: Any, arms: Mapping[str, str], covariates: Sequence[str] = BALANCE_COVARIATES,
                   control: str = CONTROL_ARM, required: Sequence[str] = REQUIRED_ARMS) -> dict[str, Any]:
-    """H3 의 처치 팔(T1~T4) 각각 대 대조군(T0)의 공변량별 SMD. 결측이 있으면 결측 여부의 SMD 도 함께 본다.
+    """H3 의 처치 팔(T1~T4) 각각 대 대조군(T0)의 공변량별 SMD 와 결측 여부의 SMD.
 
-    팔이 빠지거나 더 있거나, Feature Store 와 맞춘 뒤 어느 팔 · 공변량의 결측 아닌 값이 `MIN_ARM_N` 명보다 적으면
-    판정하지 않는다(입력 오류) — 남은 팔만으로 "전부 통과"를 내지 않는다.
+    - 공변량 값의 SMD 는 관측값으로 낸다. 팔 · 공변량마다 관측값이 `MIN_ARM_N` 명보다 적으면 `arm_too_small`.
+    - 결측 여부의 SMD 는 **RCT 배정 전체**로 낸다 — Feature 행 자체가 없는 고객도 결측으로 센다(#344 2차 리뷰). 어느
+      한쪽 팔이라도 결측이 있으면 그 행을 낸다.
+    - 팔이 빠지거나 더 있으면 `arm_set_mismatch`, 고객 ID 가 겹치면 `features_duplicate_customer`.
     """
     missing_cols = [c for c in covariates if c not in features.columns]
     if missing_cols:
-        raise InputError(f"Feature Store 에 공변량이 없다 — {missing_cols}")
+        raise Unavailable("features_covariate_missing", str(missing_cols))
     if features.index.has_duplicates:
-        raise InputError("Feature Store 의 고객 ID 가 겹친다")
+        raise Unavailable("features_duplicate_customer", "Feature Store 의 고객 ID 가 겹친다")
     seen = set(arms.values())
     if seen != set(required):
-        raise InputError(f"배정표의 팔이 {list(required)} 와 다르다 — 빠짐 {sorted(set(required) - seen)} · "
-                         f"추가 {sorted(seen - set(required))}")
-    groups: dict[str, list[str]] = {arm: [] for arm in required}
-    missing_by_arm: dict[str, int] = {arm: 0 for arm in required}
+        raise Unavailable("arm_set_mismatch", f"빠짐 {sorted(set(required) - seen)} · 추가 {sorted(seen - set(required))}")
+    assigned: dict[str, list[str]] = {arm: [] for arm in required}
     for cid, arm in sorted(arms.items()):
-        if cid in features.index:
-            groups[arm].append(cid)
-        else:
-            missing_by_arm[arm] += 1
+        assigned[arm].append(cid)
+    present = {arm: [c for c in ids if c in features.index] for arm, ids in assigned.items()}
     rows: list[dict[str, Any]] = []
     for arm in (a for a in required if a != control):
         for name in covariates:
-            t = features.loc[groups[arm], name]
-            c = features.loc[groups[control], name]
-            short = {a: int(v.notna().sum()) for a, v in ((arm, t), (control, c)) if int(v.notna().sum()) < MIN_ARM_N}
+            values = {a: features.loc[present[a], name] for a in (arm, control)}
+            short = {a: int(v.notna().sum()) for a, v in values.items() if int(v.notna().sum()) < MIN_ARM_N}
             if short:
-                raise InputError(f"{arm} 대 {control} · {name}: 결측 아닌 값이 {MIN_ARM_N}명 미만인 팔 {short} — "
-                                 "표본분산(ddof=1)을 낼 수 없어 균형을 판정하지 않는다")
-            checks = [(name, t.dropna().tolist(), c.dropna().tolist())]
-            if t.isna().any() or c.isna().any():
-                checks.append((f"{name}__missing", t.isna().astype(float).tolist(), c.isna().astype(float).tolist()))
+                raise Unavailable("arm_too_small", f"{arm} 대 {control} · {name}: 관측값이 {MIN_ARM_N}명 미만인 팔 {short}")
+            t, c = values[arm].dropna().tolist(), values[control].dropna().tolist()
+            observed = {a: set(values[a].dropna().index) for a in (arm, control)}
+            # 결측 여부 — 배정된 모든 고객. Feature 행이 없거나 값이 비면 1.
+            t_missing = [0.0 if cid in observed[arm] else 1.0 for cid in assigned[arm]]
+            c_missing = [0.0 if cid in observed[control] else 1.0 for cid in assigned[control]]
+            checks = [(name, t, c)]
+            if any(t_missing) or any(c_missing):
+                checks.append((f"{name}__missing", t_missing, c_missing))
             for label, tv, cv in checks:
                 value = smd(tv, cv)
                 rows.append({"arm": arm, "covariate": label, "n_treated": len(tv), "n_control": len(cv),
                              "smd": value, "pass": bool(math.isfinite(value) and abs(value) < SMD_THRESHOLD)})
     return {
-        "definition": f"|SMD| < {SMD_THRESHOLD} (Austin 2009), 각 팔 대 {control}, ddof=1 · 결측은 빼고 결측 여부를 따로",
+        "definition": (f"|SMD| < {SMD_THRESHOLD} (Austin 2009), 각 팔 대 {control}, ddof=1 · 값은 관측값으로, 결측 여부는 "
+                       "RCT 배정 전체(Feature 행이 없는 고객 포함)로"),
         "required_arms": list(required),
         "covariates": list(covariates),
         "n_assigned": len(arms),
-        "n_without_features": sum(missing_by_arm.values()),
-        "without_features_by_arm": missing_by_arm,
-        "arm_counts": {arm: len(ids) for arm, ids in groups.items()},
+        "n_without_features": sum(len(assigned[a]) - len(present[a]) for a in required),
+        "without_features_by_arm": {a: len(assigned[a]) - len(present[a]) for a in required},
+        "arm_counts": {arm: len(ids) for arm, ids in present.items()},
+        "assigned_by_arm": {arm: len(ids) for arm, ids in assigned.items()},
         "rows": rows,
         "all_pass": bool(rows) and all(row["pass"] for row in rows),
-        "persona_balance": "시뮬 팀 통보 필요 — 페르소나 분포(SIM-010)는 시스템 팀이 볼 수 없다. 미충족이면 uplift 해석에 '판정 불가'",
     }
 
 
-def load_balance_inputs(run_meta: Mapping[str, Any]) -> tuple[Any, dict[str, str]]:
+def load_balance_inputs(run_meta: Mapping[str, Any], run_id: str,
+                        history_exposures: Sequence[tuple[Any, Any, Any]] | None) -> tuple[Any, dict[str, str]]:
+    """탐색 RCT 배정표와 Feature Store `features_t1` — 둘 다 같은 실행의 것이라는 근거를 먼저 본다(#344 2차 리뷰).
+
+    - RCT 배정표: 생산자(`run_sprint`)가 쓰는 `kind = exploration_rct` · `includes_control = true` · 배정 시각 = t1 ·
+      이 실행의 폴더, 그리고 본선 원본(내용 지문 검증을 거친 읽기)의 [t1, t2) 처치 노출과 같은 배정.
+    - Feature: 실행 기록 `persistence.features.tables.features_t1` 의 `file` = manifest 가 가리키는 파일, 실제로 읽은
+      바이트의 sha256 = `file_sha256`. 해시한 그 바이트에서 표를 읽는다.
+    """
     import pandas as pd
 
-    try:
-        rct_path = Path(run_meta["assignment_files"]["rct"])
-        store = Path(run_meta["persistence"]["features"]["root"])
-    except (KeyError, TypeError) as error:
-        raise InputError(f"run_meta.json 에 RCT 배정표 · Feature Store 경로가 없다 — {error}") from error
-    rct = _read_json(rct_path)
+    files = run_meta.get("assignment_files") if isinstance(run_meta.get("assignment_files"), Mapping) else {}
+    rct_path = files.get("rct")
+    if not isinstance(rct_path, str):
+        raise Unavailable("rct_record_missing", "run_meta.assignment_files.rct 가 없다")
+    t1, t2 = _timeline(run_meta)
+    if not _in_run(rct_path, run_id):
+        raise Unavailable("rct_outside_run", rct_path)
+    rct = _read_coded(rct_path, "rct")
     if rct.get("kind") != "exploration_rct":
-        raise InputError(f"탐색 RCT 배정표가 아니다 — kind={rct.get('kind')!r}")
-    assigned = rct.get("assignments")
-    if not isinstance(assigned, dict) or not all(isinstance(v, str) for v in assigned.values()):
-        raise InputError("탐색 RCT 배정표의 assignments 가 {고객: 팔} 이 아니다")
-    manifest = _read_json(store / "manifest.json")
-    table = (manifest.get("tables") or {}).get(FEATURE_TABLE)
-    if not isinstance(table, Mapping) or "file" not in table:
-        raise InputError(f"Feature Store manifest 에 {FEATURE_TABLE} 가 없다")
+        raise Unavailable("rct_kind_mismatch", f"kind={rct.get('kind')!r}")
+    if rct.get("includes_control") is not True:
+        raise Unavailable("rct_control_flag_mismatch", f"includes_control={rct.get('includes_control')!r}")
+    if _instant(rct.get("assigned_at")) != t1:
+        raise Unavailable("rct_assigned_at_mismatch", f"assigned_at={rct.get('assigned_at')!r}")
+    assigned = _assignment_map(rct, "rct_malformed")
+    if exposure_mismatch(rct_exposures(history_exposures, t1, t2), assigned):
+        raise Unavailable("rct_exposure_mismatch", "본선 [t1, t2) 처치 노출과 RCT 배정표가 다르다")
+
+    persistence = run_meta.get("persistence") if isinstance(run_meta.get("persistence"), Mapping) else {}
+    features = persistence.get("features") if isinstance(persistence.get("features"), Mapping) else {}
+    record = (features.get("tables") or {}).get(FEATURE_TABLE) if isinstance(features.get("tables"), Mapping) else None
+    store = features.get("root")
+    if not (isinstance(record, Mapping) and isinstance(record.get("file"), str)
+            and isinstance(record.get("file_sha256"), str) and isinstance(store, str)):
+        raise Unavailable("features_record_missing", f"run_meta.persistence.features 의 {FEATURE_TABLE} 기록이 없다")
+    manifest = _read_coded(Path(store) / "manifest.json", "features_manifest")
+    table = (manifest.get("tables") or {}).get(FEATURE_TABLE) if isinstance(manifest.get("tables"), Mapping) else None
+    if not isinstance(table, Mapping) or not isinstance(table.get("file"), str):
+        raise Unavailable("features_manifest_missing", f"Feature Store manifest 에 {FEATURE_TABLE} 가 없다")
+    path = Path(store) / table["file"]
+    if path.resolve() != Path(record["file"]).resolve():
+        raise Unavailable("features_path_mismatch", "manifest 의 파일이 실행 기록의 파일과 다르다")
+    if not path.is_file():
+        raise Unavailable("features_missing", str(path))
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != record["file_sha256"]:
+        raise Unavailable("features_sha_mismatch", "읽은 Feature 파일의 sha256 이 실행 기록과 다르다")
     try:
-        frame = pd.read_parquet(store / table["file"])
+        frame = pd.read_parquet(io.BytesIO(data))
     except (OSError, ValueError) as error:
-        raise InputError(f"Feature Store {FEATURE_TABLE} 를 읽을 수 없다 — {error}") from error
-    return index_by_customer(frame, table.get("index_name")), dict(assigned)
+        raise Unavailable("features_unreadable", str(error)) from error
+    return index_by_customer(frame, table.get("index_name")), assigned
 
 
 def index_by_customer(frame: Any, index_name: str | None) -> Any:
     """Feature Store parquet 는 고객 ID 를 열로 싣는다(manifest `index_name`). 그 열을 인덱스로 세운다.
 
-    이미 그 이름의 인덱스여도, 열이어도 고객 ID 가 겹치면 입력 오류다 — 겹치면 팔별 행이 부풀거나 줄어든다.
+    이미 그 이름의 인덱스여도, 열이어도 고객 ID 가 겹치면 확인 불가다 — 겹치면 팔별 행이 부풀거나 줄어든다.
     """
     name = index_name or "customer_id"
     if frame.index.name == name:
         if frame.index.has_duplicates:
-            raise InputError(f"Feature Store 표의 {name!r} 인덱스가 겹친다")
+            raise Unavailable("features_duplicate_customer", f"{name!r} 인덱스가 겹친다")
         return frame
     if name not in frame.columns:
-        raise InputError(f"Feature Store 표에 고객 ID 열 {name!r} 이 없다")
+        raise Unavailable("features_customer_column_missing", f"고객 ID 열 {name!r} 이 없다")
     if frame[name].duplicated().any():
-        raise InputError(f"Feature Store 표의 {name!r} 이 겹친다")
+        raise Unavailable("features_duplicate_customer", f"{name!r} 이 겹친다")
     return frame.set_index(name)
+
+
+def nonblocking(check: str, compute: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """⑤ 의 점검 — 입력이 없거나 깨졌거나 근거가 맞지 않으면 `확인 불가`(고정 사유 코드)로 남기고 주 비교는 그대로 간다."""
+    try:
+        return {"status": "checked", "reason_code": None, **compute()}
+    except Unavailable as error:
+        return {"status": "unavailable", "reason_code": error.code, "detail": str(error)}
+    except (InputError, KeyError, TypeError, ValueError, OSError) as error:
+        return {"status": "unavailable", "reason_code": f"{check}_input_error", "detail": f"{type(error).__name__}: {error}"}
 
 
 # ── 조립 ──────────────────────────────────────────────────────────────────────────────────────────
@@ -589,15 +890,81 @@ def _finish(result: dict[str, Any], outcome: str) -> dict[str, Any]:
     return {**result, "outcome": outcome, "outcome_text": OUTCOME_TEXT[outcome], "exit_code": codes[outcome]}
 
 
-def analyze(run_dir: Path) -> dict[str, Any]:
-    """결과 폴더 하나를 분석한다. 모듈 설명의 순서대로 보고, 막힌 단계 뒤는 계산하지 않는다."""
+def read_content(details: Mapping[str, Any], run_meta: Mapping[str, Any], comparison: Mapping[str, Any], run_id: str,
+                 expected_digests: Mapping[str, str] | None) -> dict[str, Any]:
+    """③ — 교환 묶음 내용 지문, 그다음 분기 원본을 검증하며 한 번 읽어 고객별 값을 낸다.
+
+    반환: `bundle_digests`(분기 → 16진 또는 None), `content`(분기 → match · problem), `branches`(분기 → BranchProfit),
+    `exposures`(분기 → 고객 → 처치), `history_exposures`(본선 처치 노출).
+    """
+    from src.orchestration import branch_invariance as bi
+
+    records: dict[str, Mapping[str, Any]] = {}
+    for strategy in ANALYZED_BRANCHES:
+        record = (details.get(strategy) or {}).get("measured_economics") or {}
+        if "raw_root" not in record or "bundle_root" not in record:
+            raise InputError(f"{strategy} 의 분기 원본 · 묶음 경로가 기록에 없다")
+        records[strategy] = record
+
+    # ③-가 교환 묶음 — 원본을 읽기 전에(빠르다). 같은 폴더를 두 분기가 쓰면 한 번만 잰다.
+    snapshots: dict[Path, tuple[Any, Any, Any]] = {}
+    digests: dict[str, str | None] = {}
+    content: dict[str, dict[str, Any]] = {}
+    for strategy, record in records.items():
+        root = Path(str(record["bundle_root"])).resolve()
+        if root not in snapshots:
+            snapshots[root] = bundle_snapshot(root)
+        _, digest, why = snapshots[root]
+        digests[strategy] = digest
+        if why is None and expected_digests is not None and expected_digests.get(strategy) != digest:
+            why = "교환 묶음 내용 지문이 결과 공개 전에 고정한 값(--bundle-digests)과 다르다"
+        content[strategy] = {"match": why is None, "problem": why}
+    shared = sorted({s for s in records for t in records if s != t and
+                     Path(str(records[s]["bundle_root"])).resolve() == Path(str(records[t]["bundle_root"])).resolve()})
+    out: dict[str, Any] = {"bundle_digests": digests, "bundle_shared_by": shared, "content": content,
+                           "branches": {}, "exposures": {}, "history_exposures": None}
+    if not all(entry["match"] for entry in content.values()):
+        return out
+
+    # ③-나 분기 원본 — B-9 와 같은 근거, 같은 한 번의 읽기.
+    history_t2 = (run_meta.get("event_read_evidence") or {}).get("t2")
+    history, history_exposures, why = read_history(history_t2)
+    out["history_exposures"] = history_exposures
+    recorded = bi.reads_in_comparison(comparison, run_id)
+    for strategy, record in records.items():
+        if history is None:
+            content[strategy] = {"match": False, "problem": why}
+            continue
+        read, problem = verified_events(strategy, record, run_meta, recorded.get(strategy), history_t2, history)
+        if problem is None:
+            root = Path(str(record["bundle_root"])).resolve()
+            bundle = load_bundle(root)
+            problem = bundle_problem(bundle, record)
+            if problem is None and not bundle_unchanged(root, snapshots[root][0]):
+                problem = "읽는 도중 교환 묶음 파일이 바뀌었다"
+            if problem is None:
+                out["branches"][strategy] = branch_profit(read.events, bundle)
+                out["exposures"][strategy] = read.exposures
+            del bundle
+        del read
+        content[strategy] = {"match": problem is None, "problem": problem}
+    del history
+    return out
+
+
+def analyze(run_dir: Path, expected_digests: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """결과 폴더 하나를 분석한다. 모듈 설명의 순서 ①~⑥ 대로 보고, 막힌 단계 뒤는 계산하지 않는다.
+
+    `expected_digests` 는 `--out` 의 `--bundle-digests`(결과 공개 전에 고정한 교환 묶음 내용 지문). `--blind` 는 `None` —
+    지문을 내기만 한다.
+    """
     from src.orchestration import branch_invariance as bi
 
     run_dir = Path(run_dir)
     comparison = _read_json(run_dir / "strategy_comparison.json")
     run_meta = _read_json(run_dir / "run_meta.json")
     report = _read_json(run_dir / bi.RESULT_FILE)
-    run_id = bind_run(comparison, run_meta, report)
+    run_id = bind_run(comparison, run_meta, report)                                   # ①
     details = comparison.get("strategy_details") or {}
     rows = comparison.get("strategies") or []
     config_path = REPO_ROOT / "config" / "economic_config.yaml"
@@ -613,40 +980,20 @@ def analyze(run_dir: Path) -> dict[str, Any]:
         },
         "economic_config_sha256": hashlib.sha256(config_path.read_bytes()).hexdigest(),
     }
-    # 분기 원본 읽기가 오래 걸리므로 가벼운 점검을 먼저 한다.
-    result["balance"] = balance_check(*load_balance_inputs(run_meta))
-    result["at_str_01"] = at_str_01(comparison, run_meta)
-    result["b9"] = b9_state(report, comparison, run_id)
+    result["b9"] = b9_state(report, comparison, run_id)                                # ②
     if not result["b9"]["same"]:
         return _finish(result, "b9_unconfirmed")
 
-    history_t2 = (run_meta.get("event_read_evidence") or {}).get("t2")
-    history, why = bi.history_hashes(history_t2)
-    recorded = bi.reads_in_comparison(comparison, run_id)
-    content: dict[str, dict[str, Any]] = {}
-    branches: dict[str, BranchProfit] = {}
-    for strategy in ANALYZED_BRANCHES:
-        record = (details.get(strategy) or {}).get("measured_economics") or {}
-        if "raw_root" not in record or "bundle_root" not in record:
-            raise InputError(f"{strategy} 의 분기 원본 · 묶음 경로가 기록에 없다")
-        if history is None:
-            content[strategy] = {"match": False, "problem": why}
-            continue
-        events, problem = verified_events(strategy, record, run_meta, recorded.get(strategy), history_t2, history)
-        if problem is None:
-            bundle = load_bundle(Path(record["bundle_root"]))
-            problem = bundle_problem(bundle, record)
-            if problem is None:
-                branches[strategy] = branch_profit(events, bundle)
-            del bundle
-        del events
-        content[strategy] = {"match": problem is None, "problem": problem}
-    del history
-    result["content"] = content
-    if not all(entry["match"] for entry in content.values()):
+    read = read_content(details, run_meta, comparison, run_id, expected_digests)       # ③
+    result["bundle_digests"] = read["bundle_digests"]
+    result["bundle_digests_expected"] = dict(expected_digests) if expected_digests is not None else None
+    result["bundle_shared_by"] = read["bundle_shared_by"]
+    result["content"] = read["content"]
+    if not all(entry["match"] for entry in read["content"].values()):
         return _finish(result, "content_mismatch")
+    branches: dict[str, BranchProfit] = read["branches"]
 
-    identity: dict[str, Any] = {}
+    identity: dict[str, Any] = {}                                                      # ④
     for strategy, branch in branches.items():
         recorded_total = _recorded_profit(details, strategy)
         identity[strategy] = {
@@ -658,7 +1005,6 @@ def analyze(run_dir: Path) -> dict[str, Any]:
             "recorded_total": recorded_total,
             "match": abs(residual(branch)) <= IDENTITY_TOL and abs(branch.total - recorded_total) <= IDENTITY_TOL,
         }
-
     comparisons: dict[str, Any] = {}
     arrays: dict[str, tuple[Any, float]] = {}
     for label, (strategy, base) in (("primary", PRIMARY), ("secondary", SECONDARY)):
@@ -676,16 +1022,28 @@ def analyze(run_dir: Path) -> dict[str, Any]:
             "point": point,
             "recorded_incremental_profit_vs_S1": recorded_point,
             "point_match": abs(point - recorded_point) <= IDENTITY_TOL,
+            "interval": None,
         }
-    comparisons["secondary"]["label"] = SECONDARY_LABEL if result["at_str_01"]["met"] else AT_STR_01_FAIL
-
+    comparisons["primary"]["statistical_direction"] = None
     ok = all(v["match"] for v in identity.values()) and all(v["point_match"] for v in comparisons.values())
-    for label, entry in comparisons.items():
-        if label == "primary":
-            entry["statistical_direction"] = None
-        if not ok:
-            entry["interval"] = None
-            continue
+    result.update({"identity_ok": ok, "identity": identity, "comparisons": comparisons})
+    if not ok:
+        return _finish(result, "identity_mismatch")
+
+    # ⑤ 주 비교를 막지 않는 점검
+    balance = nonblocking("balance", lambda: balance_check(*load_balance_inputs(run_meta, run_id,
+                                                                                read["history_exposures"])))
+    balance["uplift_interpretation"] = ("판정 가능" if balance["status"] == "checked" and balance.get("all_pass")
+                                        else "판정 불가")
+    balance["persona_balance"] = ("시뮬 팀 통보 필요 — 페르소나 분포(SIM-010)는 시스템 팀이 볼 수 없다. 미충족이면 uplift 해석에 "
+                                  "'판정 불가'")
+    result["balance"] = balance
+    result["at_str_01"] = nonblocking("at_str_01", lambda: at_str_01(comparison, run_meta, run_id, read["exposures"]))
+    at = result["at_str_01"]
+    comparisons["secondary"]["label"] = (AT_STR_01_UNAVAILABLE if at["status"] != "checked"
+                                         else SECONDARY_LABEL if at.get("met") else AT_STR_01_FAIL)
+
+    for label, entry in comparisons.items():                                          # ⑥
         diffs, constant = arrays[label]
         started = time.perf_counter()
         lower, upper = percentile_interval(bootstrap_totals(diffs, constant))
@@ -695,9 +1053,6 @@ def analyze(run_dir: Path) -> dict[str, Any]:
             entry["statistical_direction"] = verdict(lower, upper)
 
     result.update({
-        "identity_ok": ok,
-        "identity": identity,
-        "comparisons": comparisons,
         "statistical_direction_label": STATISTICAL_DIRECTION,
         "roi": {s: {k: _row(rows, s).get(k) for k in ("roi", "roi_status", "roi_case", "roi_case_note")}
                 for s in (PRIMARY[0], SECONDARY[0])},
@@ -705,50 +1060,111 @@ def analyze(run_dir: Path) -> dict[str, Any]:
         "project_success_note": PROJECT_SUCCESS_NOTE,
         "table": [{k: row.get(k) for k in TABLE_KEYS} for row in rows],
     })
-    return _finish(result, "ok" if ok else "identity_mismatch")
+    return _finish(result, "ok")
+
+
+# ── 출력 ──────────────────────────────────────────────────────────────────────────────────────────
 
 
 def _yes(value: Any) -> str:
-    return {True: "예", False: "아니오"}.get(value, "판정 못 함")
+    if value is True:
+        return "예"
+    if value is False:
+        return "아니오"
+    return "판정 못 함"
+
+
+def safe_run_id(value: Any) -> str:
+    return value if isinstance(value, str) and RUN_ID_PATTERN.fullmatch(value) else UNKNOWN
+
+
+def safe_seed(value: Any) -> str:
+    return str(value) if isinstance(value, int) and not isinstance(value, bool) else UNKNOWN
+
+
+def safe_b9(field: str, value: Any) -> str:
+    """B-9 필드 — 허용된 상태 낱말만. `complete` 는 bool 만(1 · 0.0 같은 같음 비교를 받지 않는다)."""
+    if field == "complete":
+        return str(value) if isinstance(value, bool) else UNKNOWN
+    if field == "result" and value is None:
+        return "None"
+    allowed = {"status": ("ok", "incomplete", "not_run"), "result": ("same", "differs")}[field]
+    return value if isinstance(value, str) and value in allowed else UNKNOWN
+
+
+def safe_code(value: Any) -> str:
+    return value if isinstance(value, str) and value in REASON_CODES else UNKNOWN
+
+
+def safe_digest(value: Any) -> str:
+    return value if isinstance(value, str) and HEX_DIGEST.fullmatch(value) else UNKNOWN
 
 
 def blind_lines(result: Mapping[str, Any]) -> list[str]:
-    """금액 · 구간 · 판정을 빼고 일치 · 통과 여부만. 개발 실행을 DR 병합 전에 점검할 때 쓴다."""
-    lines = [f"run_id {result['run_id']} · seed {result['seed']}"]
-    balance = result["balance"]
-    passed = sum(row["pass"] for row in balance["rows"])
-    lines.append(f"Balance Check: {passed}/{len(balance['rows'])} 통과 · 팔 {balance['arm_counts']} · "
-                 f"Feature Store 없는 고객 {balance['without_features_by_arm']}")
-    at = result["at_str_01"]
-    lines.append(f"AT-STR-01: 대상 일치 {_yes(at['same_targets'])} · 계획 비용 ≤ C_rule {_yes(at['planned_within_c_rule'])} · "
-                 f"실행 기록과 같은 판정 {_yes(at['matches_record'])} → {'충족' if at['met'] else '미충족'}")
+    """금액 · 구간 · 판정을 빼고 일치 · 통과 여부만. 원 값에서 온 문자열은 허용된 것만 싣는다(#344 2차 리뷰)."""
+    from src.orchestration import branch_invariance as bi
+
+    lines = [f"run_id {safe_run_id(result.get('run_id'))} · seed {safe_seed(result.get('seed'))}"]
     b9 = result["b9"]
-    problems = sorted(b9["evidence_problems"])
-    lines.append(f"B-9 분기 간 대조: status={b9['status']} · complete={b9['complete']} · result={b9['result']} · "
-                 f"실행 당시 근거와 대조 {'일치' if not problems else '불일치 ' + ','.join(problems)}")
+    problems = sorted(b9.get("evidence_problems") or {})
+    shown = ",".join(p if p in bi.REQUIRED_BRANCHES else UNKNOWN for p in problems)
+    lines.append(f"B-9 분기 간 대조: status={safe_b9('status', b9.get('status'))} · "
+                 f"complete={safe_b9('complete', b9.get('complete'))} · result={safe_b9('result', b9.get('result'))} · "
+                 f"실행 당시 근거와 대조 {'일치' if not problems else '불일치 ' + shown}")
     if result["outcome"] == "b9_unconfirmed":
         lines.append(OUTCOME_TEXT["b9_unconfirmed"])
         return lines
-    for strategy, entry in result["content"].items():
-        lines.append(f"분기 원본 내용 지문 {strategy}: {'일치' if entry['match'] else '불일치'}")
+    for strategy in ANALYZED_BRANCHES:
+        lines.append(f"교환 묶음 내용 지문 {strategy}: {safe_digest((result.get('bundle_digests') or {}).get(strategy))}")
+    for strategy in ANALYZED_BRANCHES:
+        entry = (result.get("content") or {}).get(strategy) or {}
+        lines.append(f"교환 묶음 · 분기 원본 내용 {strategy}: {'일치' if entry.get('match') is True else '불일치'}")
     if result["outcome"] == "content_mismatch":
         lines.append(OUTCOME_TEXT["content_mismatch"])
         return lines
-    for strategy, entry in result["identity"].items():
-        lines.append(f"identity {strategy}: {'일치' if entry['match'] else '불일치'} "
-                     f"(고객 {entry['n_customers']}명 중 경제 이벤트 {entry['n_customers_with_economic_events']}명)")
-    for label, entry in result["comparisons"].items():
-        lines.append(f"점추정 {entry['pair']} = 기록된 incremental_profit_vs_S1: "
-                     f"{'일치' if entry['point_match'] else '불일치'} · 차이 있는 고객 {entry['n_customers_nonzero_diff']}명")
+    for strategy in ANALYZED_BRANCHES:
+        entry = (result.get("identity") or {}).get(strategy) or {}
+        lines.append(f"identity {strategy}: {'일치' if entry.get('match') is True else '불일치'} "
+                     f"(고객 {safe_seed(entry.get('n_customers'))}명 중 경제 이벤트 "
+                     f"{safe_seed(entry.get('n_customers_with_economic_events'))}명)")
+    for label in ("primary", "secondary"):
+        entry = (result.get("comparisons") or {}).get(label) or {}
+        lines.append(f"점추정 {'S5 − S1' if label == 'primary' else 'S6 − S1'} = 기록된 incremental_profit_vs_S1: "
+                     f"{'일치' if entry.get('point_match') is True else '불일치'} · 차이 있는 고객 "
+                     f"{safe_seed(entry.get('n_customers_nonzero_diff'))}명")
+    if result["outcome"] == "identity_mismatch":
+        lines.append(OUTCOME_TEXT["identity_mismatch"])
+        return lines
+    balance = result["balance"]
+    if balance.get("status") == "checked":
+        passed = sum(1 for row in balance["rows"] if row.get("pass") is True)
+        counts = " ".join(f"{arm}={safe_seed(balance['arm_counts'].get(arm))}" for arm in REQUIRED_ARMS)
+        absent = " ".join(f"{arm}={safe_seed(balance['without_features_by_arm'].get(arm))}" for arm in REQUIRED_ARMS)
+        lines.append(f"Balance Check: {passed}/{len(balance['rows'])} 통과 · 팔(Feature 있는 고객) {counts} · "
+                     f"Feature 행 없는 고객 {absent}")
+    else:
+        lines.append(f"Balance Check: {UNKNOWN}({safe_code(balance.get('reason_code'))}) — uplift 해석 판정 불가")
+    at = result["at_str_01"]
+    if at.get("status") == "checked":
+        lines.append(f"AT-STR-01: 대상 일치 {_yes(at.get('same_targets'))} · 계획 비용 ≤ C_rule "
+                     f"{_yes(at.get('planned_within_c_rule'))} · 실행 기록과 같은 판정 {_yes(at.get('matches_record'))} → "
+                     f"{'충족' if at.get('met') is True else '미충족'}")
+    else:
+        lines.append(f"AT-STR-01: {UNKNOWN}({safe_code(at.get('reason_code'))}) — 보조 비교 해석 불가")
+    for label in ("primary", "secondary"):
+        entry = (result.get("comparisons") or {}).get(label) or {}
         if entry.get("interval"):
-            lines.append(f"  부트스트랩 B={BOOTSTRAP_B} 계산 {entry['interval']['seconds']}초 — 구간 · 판정은 출력하지 않는다")
-    lines.append(OUTCOME_TEXT[result["outcome"]] if result["outcome"] != "ok" else "분석 완료 — 수치는 출력하지 않았다")
+            lines.append(f"  {'S5 − S1' if label == 'primary' else 'S6 − S1'} 부트스트랩 B={BOOTSTRAP_B} 계산함 — "
+                         "구간 · 판정은 출력하지 않는다")
+    lines.append("분석 완료 — 수치는 출력하지 않았다")
     return lines
 
 
 def _jsonable(value: Any) -> Any:
     if isinstance(value, float) and not math.isfinite(value):
         return None
+    if isinstance(value, (set, frozenset)):
+        return sorted(value)
     if isinstance(value, dict):
         return {k: _jsonable(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
@@ -774,17 +1190,36 @@ def _main_blind(run_dir: Path) -> int:
     return code
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
+    """명령 인자. 규칙 상수(B · seed · 신뢰수준 · 비교 쌍 · SMD 기준)는 인자로 받지 않는다(HOLD-002).
+
+    `--bundle-digests` 는 규칙이 아니라 **증거 입력**이다 — 결과 공개 전에 `--blind` 로 고정한 교환 묶음 내용 지문을
+    공식 분석이 대조하는 데 쓴다. 판정 기준을 바꾸지 못한다.
+    """
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("run_dir", type=Path, help="실행 결과 폴더(strategy_comparison.json · run_meta.json · branch_invariance.json)")
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--out", type=Path, help="분석 결과 JSON 경로")
-    mode.add_argument("--blind", action="store_true", help="수치 없이 일치 · 통과 여부만 출력하고 파일을 쓰지 않는다")
+    mode.add_argument("--out", type=Path, help="분석 결과 JSON 경로 — --bundle-digests 가 함께 있어야 한다")
+    mode.add_argument("--blind", action="store_true", help="수치 없이 일치 · 통과 여부와 교환 묶음 내용 지문만 출력하고 파일을 쓰지 않는다")
+    parser.add_argument("--bundle-digests", type=Path,
+                        help='--out 전용 증거 입력 — 결과 공개 전에 --blind 로 고정한 {"S1": hex, "S5": hex, "S6": hex}')
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
     args = parser.parse_args(argv)
     if args.blind:
+        if args.bundle_digests is not None:
+            parser.error("--bundle-digests 는 --out 과만 쓴다")
         return _main_blind(args.run_dir)
+    if args.bundle_digests is None:
+        print("입력 오류 — --out 에는 --bundle-digests 가 필요하다(결과 공개 전 --blind 로 고정한 교환 묶음 내용 지문)",
+              file=sys.stderr)
+        return EXIT_INPUT
     try:
-        result = analyze(args.run_dir)
+        expected = load_expected_digests(args.bundle_digests)
+        result = analyze(args.run_dir, expected_digests=expected)
     except InputError as error:
         print(f"입력 오류 — {error}", file=sys.stderr)
         return EXIT_INPUT
