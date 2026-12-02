@@ -2,7 +2,8 @@
 
 합성 이벤트 · 묶음만 쓴다(실행 · 시뮬레이터를 부르지 않는다). 고객별 값은 측정 계층 함수를 그대로 부르므로,
 여기서 보는 것은 "고객으로 나눠 더한 값 − 고정비 = 분기 전체에 한 번 부른 값" 과 판정 규칙의 경계, 그리고
-#344 1 · 2차 리뷰의 반례(단계 순서 · 근거 대조 · blind 출력 허용 목록 · 교환 묶음 지문)다.
+#344 1 · 2 · 3차 리뷰의 반례(단계 순서 · 근거 대조 · blind 출력 허용 목록 · 교환 묶음 지문 · 사본 해석 · 실행 명부 ·
+S6 기록 형식)다.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from types import SimpleNamespace
 from unittest import mock
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -60,6 +62,11 @@ def _write_json(path: Path, data) -> Path:
 def _exposed(assigned):
     """배정 → 원본에 남았을 처치 노출(T0 제외)."""
     return {c: {t} for c, t in assigned.items() if t != "T0"}
+
+
+def _evidence(tmp):
+    """본선 t2 원본 자리 — 이 실행의 데이터 폴더 `<tmp>/<RID>` 를 정한다(#344 3차 리뷰)."""
+    return {"t2": {"root": str(Path(tmp) / RID / "raw" / "main")}}
 
 
 @unittest.skipUnless(_DEPS, "numpy · pandas · PyYAML 필요")
@@ -351,24 +358,35 @@ class BalanceTests(unittest.TestCase):
             self.m.Unavailable("정해지지 않은 코드")
 
 
-def _balance_fixture(tmp, *, arms=None, rct_head=None, sha=None, record_file=None, exposures=None, place=None):
-    """같은 실행 폴더(RID) 아래 RCT 배정표 · Feature Store 와 그 실행 기록, 본선 처치 노출."""
+def _balance_fixture(tmp, *, arms=None, rct_head=None, sha=None, record_file=None, exposures=None, place=None,
+                     drop_from_rct=(), roster_sha=None):
+    """같은 실행 데이터 폴더(RID) 아래 RCT 배정표 · Feature Store 와 그 실행 기록, 본선 처치 노출, 결과 폴더의 실행 명부.
+
+    반환 `(run_meta, 노출, 결과 폴더)`. `drop_from_rct` 는 배정표에서만 지울 고객(명부 · Feature 에는 남는다).
+    """
     root = Path(tmp) / RID
     arms = arms or {f"c{i}": f"T{i // 2}" for i in range(10)}
     head = {"assigned_at": T1.isoformat(), "kind": "exploration_rct", "includes_control": True, **(rct_head or {})}
-    rct = _write_json((place or root) / "assignments" / "T0-20251109.json", {**head, "assignments": arms})
+    in_file = {c: t for c, t in arms.items() if c not in set(drop_from_rct)}
+    rct = _write_json((place or root) / "assignments" / "T0-20251109.json", {**head, "assignments": in_file})
+    results = Path(tmp) / "results" / RID
+    results.mkdir(parents=True, exist_ok=True)
+    rows = [(c, "t1", t) for c, t in arms.items()] + [(c, "t2", t) for c, t in arms.items()] + [("n1", "t2", "")]
+    pd.DataFrame(rows, columns=["customer_id", "origin", "rct_arm"]).to_csv(results / "split_roster.csv", index=False)
+    roster_digest = hashlib.sha256((results / "split_roster.csv").read_bytes()).hexdigest()
     store = root / "processed"
     store.mkdir(parents=True, exist_ok=True)
     pd.DataFrame({"customer_id": list(arms), **{name: [1.0 if i % 2 == 0 else 2.0 for i in range(len(arms))]
                                                for name in _load().BALANCE_COVARIATES}}).to_parquet(store / "features_t1.parquet")
     _write_json(store / "manifest.json", {"tables": {"features_t1": {"file": "features_t1.parquet", "index_name": "customer_id"}}})
     digest = hashlib.sha256((store / "features_t1.parquet").read_bytes()).hexdigest()
-    run_meta = {"timeline": dict(TIMELINE), "assignment_files": {"rct": str(rct)},
+    run_meta = {"timeline": dict(TIMELINE), "assignment_files": {"rct": str(rct)}, "event_read_evidence": _evidence(tmp),
+                "split_roster": {"status": "ok", "file": "split_roster.csv", "file_sha256": roster_sha or roster_digest},
                 "persistence": {"features": {"root": str(store), "tables": {"features_t1": {
                     "file": str(record_file or store / "features_t1.parquet"), "file_sha256": sha or digest}}}}}
     if exposures is None:
-        exposures = [(c, t, (T1 + timedelta(hours=1)).isoformat()) for c, t in arms.items() if t != "T0"]
-    return run_meta, exposures
+        exposures = [(c, t, (T1 + timedelta(hours=1)).isoformat()) for c, t in in_file.items() if t != "T0"]
+    return run_meta, exposures, results
 
 
 @unittest.skipUnless(_DEPS, "numpy · pandas · PyYAML 필요")
@@ -401,8 +419,8 @@ class ProvenanceTests(unittest.TestCase):
 
     def test_balance_inputs_ok(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            run_meta, exposures = _balance_fixture(tmp)
-            frame, arms = self.m.load_balance_inputs(run_meta, RID, exposures)
+            run_meta, exposures, results = _balance_fixture(tmp)
+            frame, arms = self.m.load_balance_inputs(run_meta, RID, exposures, results)
             self.assertEqual("customer_id", frame.index.name)
             self.assertTrue(self.m.balance_check(frame, arms)["all_pass"])
 
@@ -418,47 +436,107 @@ class ProvenanceTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 if kwargs.get("place"):
                     kwargs = {**kwargs, "place": Path(tmp) / "other"}
-                run_meta, exposures = _balance_fixture(tmp, **kwargs)
-                self.assertEqual(code, self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures)), code)
+                run_meta, exposures, results = _balance_fixture(tmp, **kwargs)
+                self.assertEqual(code, self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)), code)
         with tempfile.TemporaryDirectory() as tmp:
-            run_meta, exposures = _balance_fixture(tmp)
+            run_meta, exposures, results = _balance_fixture(tmp)
             Path(run_meta["assignment_files"]["rct"]).unlink()
-            self.assertEqual("rct_missing", self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures)))
+            self.assertEqual("rct_missing", self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
             Path(run_meta["assignment_files"]["rct"]).write_text(
                 '{"kind": "exploration_rct", "assignments": {"c1": "T0", "c1": "T1"}}', encoding="utf-8")
             self.assertEqual("rct_duplicate_key",
-                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures)))
+                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
             del run_meta["assignment_files"]["rct"]
             self.assertEqual("rct_record_missing",
-                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures)))
+                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
         with tempfile.TemporaryDirectory() as tmp:
-            run_meta, exposures = _balance_fixture(tmp)
+            run_meta, exposures, results = _balance_fixture(tmp)
             del run_meta["timeline"]["t1"]
-            self.assertEqual("timeline_missing", self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures)))
+            self.assertEqual("timeline_missing", self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
+
+    def test_rct_must_match_the_run_roster_including_t0(self) -> None:
+        """#344 3차 리뷰(P2) — 배정표에서 T0 두 행만 지우면 처치 노출 대조를 통과하고 Balance 가 바뀌었다. 명부와 대조한다."""
+        with tempfile.TemporaryDirectory() as tmp:
+            run_meta, exposures, results = _balance_fixture(tmp, drop_from_rct=("c0", "c1"))
+            self.assertEqual("rct_roster_mismatch",
+                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
+        cases = [({"roster_sha": "0" * 64}, "roster_sha_mismatch")]
+        for kwargs, code in cases:
+            with tempfile.TemporaryDirectory() as tmp:
+                run_meta, exposures, results = _balance_fixture(tmp, **kwargs)
+                self.assertEqual(code, self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
+        with tempfile.TemporaryDirectory() as tmp:
+            run_meta, exposures, results = _balance_fixture(tmp)
+            roster = results / "split_roster.csv"
+            pd.DataFrame([("c0", "t2", "T0")], columns=["customer_id", "origin", "rct_arm"]).to_csv(roster, index=False)
+            run_meta["split_roster"]["file_sha256"] = hashlib.sha256(roster.read_bytes()).hexdigest()
+            self.assertEqual("roster_t1_missing",
+                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
+            pd.DataFrame([("c0", "t1", "T0"), ("c0", "t1", "T1")],
+                         columns=["customer_id", "origin", "rct_arm"]).to_csv(roster, index=False)
+            run_meta["split_roster"]["file_sha256"] = hashlib.sha256(roster.read_bytes()).hexdigest()
+            self.assertEqual("roster_duplicate_customer",
+                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
+            roster.write_text("a,b\n1,2\n", encoding="utf-8")
+            run_meta["split_roster"]["file_sha256"] = hashlib.sha256(roster.read_bytes()).hexdigest()
+            self.assertEqual("roster_unreadable",
+                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
+            roster.unlink()
+            self.assertEqual("roster_missing",
+                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
+            run_meta["split_roster"] = {"status": "failed"}
+            self.assertEqual("roster_record_missing",
+                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
+
+    def test_rct_must_sit_under_this_runs_data_folder_without_links(self) -> None:
+        """#344 3차 리뷰(P2) — 경로 성분에 같은 실행 ID 만 있으면 다른 상위 폴더도 통과했다."""
+        with tempfile.TemporaryDirectory() as tmp:
+            run_meta, exposures, results = _balance_fixture(tmp, place=Path(tmp) / "elsewhere" / RID)
+            self.assertEqual("rct_outside_run",
+                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp) / "real"
+            run_meta, exposures, results = _balance_fixture(tmp, place=real)
+            os.symlink(real / "assignments", Path(tmp) / RID / "assignments")
+            run_meta["assignment_files"]["rct"] = str(Path(tmp) / RID / "assignments" / "T0-20251109.json")
+            self.assertEqual("rct_outside_run",
+                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
+        with tempfile.TemporaryDirectory() as tmp:
+            run_meta, exposures, results = _balance_fixture(tmp)
+            run_meta["assignment_files"]["rct"] = str(Path(tmp) / RID / "assignments" / ".." / ".." / "x.json")
+            self.assertEqual("rct_outside_run",
+                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
+        for evidence in (None, {"t2": {"root": "relative/raw/main"}}, {"t2": {"root": "/a/SP-other/raw/main"}},
+                         {"t2": {"root": f"/a/{RID}/raw/branch"}}):
+            with tempfile.TemporaryDirectory() as tmp:
+                run_meta, exposures, results = _balance_fixture(tmp)
+                run_meta["event_read_evidence"] = evidence
+                self.assertEqual("run_root_unbound",
+                                 self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
 
     def test_feature_file_must_be_the_recorded_bytes(self) -> None:
         """#344 2차 리뷰 — 같은 경로의 Parquet 를 바꾸면 run_meta 에 원래 지문이 남아 있어도 Balance 판정이 달라졌다."""
         with tempfile.TemporaryDirectory() as tmp:
-            run_meta, exposures = _balance_fixture(tmp, sha="0" * 64)
+            run_meta, exposures, results = _balance_fixture(tmp, sha="0" * 64)
             self.assertEqual("features_sha_mismatch",
-                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures)))
+                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
         with tempfile.TemporaryDirectory() as tmp:
-            run_meta, exposures = _balance_fixture(tmp, record_file=Path(tmp) / "other.parquet")
+            run_meta, exposures, results = _balance_fixture(tmp, record_file=Path(tmp) / "other.parquet")
             self.assertEqual("features_path_mismatch",
-                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures)))
+                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
         with tempfile.TemporaryDirectory() as tmp:
-            run_meta, exposures = _balance_fixture(tmp)
+            run_meta, exposures, results = _balance_fixture(tmp)
             path = Path(run_meta["persistence"]["features"]["tables"]["features_t1"]["file"])
             frame = pd.read_parquet(path)
             frame.loc[0, "recency"] = 99.0          # 같은 경로 · 같은 기록, 내용만 바꾼다
             frame.to_parquet(path)
             self.assertEqual("features_sha_mismatch",
-                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures)))
+                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
             path.unlink()
-            self.assertEqual("features_missing", self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures)))
+            self.assertEqual("features_missing", self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
             del run_meta["persistence"]["features"]["tables"]
             self.assertEqual("features_record_missing",
-                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures)))
+                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
 
 
 def _at_fixture(tmp, s6=None, planned=100.0, c_rule=200.0, exceeded=False, recorded_passed=True, s6_head=None,
@@ -470,7 +548,7 @@ def _at_fixture(tmp, s6=None, planned=100.0, c_rule=200.0, exceeded=False, recor
     p1 = _write_json(base / "S1.json", {**head, "strategy_id": "S1", "assignments": s1_assigned})
     p6 = _write_json(s6_file or base / "S6.json", {**head, "strategy_id": "S6", **(s6_head or {}), "assignments": s6_assigned})
     run_meta = {"timeline": dict(TIMELINE), "assignment_files": {"strategies": {"S1": str(p1), "S6": str(p6)}},
-                "budget": {"c_rule_planned_krw": c_rule, "planning_budget_krw": c_rule}}
+                "event_read_evidence": _evidence(tmp), "budget": {"c_rule_planned_krw": c_rule, "planning_budget_krw": c_rule}}
     s6_detail = {"planned_cost_krw": planned,
                  "rule_target_check": {"passed": recorded_passed, "explicit_budget_krw": None},
                  "budget_guardrail": {"status": "ok", "c_rule_krw": c_rule,
@@ -555,6 +633,58 @@ class AtStr01Tests(unittest.TestCase):
             comparison, run_meta, exposures = _at_fixture(tmp)
             del run_meta["assignment_files"]["strategies"]["S6"]
             self.assertEqual("assignment_record_missing", self._code(comparison, run_meta, exposures))
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual("assignment_outside_run",
+                             self._code(*_at_fixture(tmp, s6_file=Path(tmp) / "elsewhere" / RID / "assignments" / "S6.json")))
+
+    def test_malformed_records_are_unavailable_not_a_crash(self) -> None:
+        """#344 3차 리뷰(P2) — S6 예산 필드를 비어 있지 않은 배열로 바꾸면 `.get()` 에서 AttributeError 로 `--out` 이 멈췄다."""
+        edits = [
+            (lambda c, r: c["strategy_details"]["S6"].update(budget_guardrail=[1]), "s6_record_malformed"),
+            (lambda c, r: c["strategy_details"]["S6"]["budget_guardrail"].update(planned=[1]), "s6_record_malformed"),
+            (lambda c, r: c["strategy_details"]["S6"].update(rule_target_check=[1]), "s6_record_malformed"),
+            (lambda c, r: c["strategy_details"]["S6"]["rule_target_check"].update(passed=1), "s6_record_malformed"),
+            (lambda c, r: r.update(budget=[1]), "s6_record_malformed"),
+            (lambda c, r: c["strategy_details"].update(S6=[1]), "s6_record_malformed"),
+            (lambda c, r: c["strategy_details"]["S6"].pop("budget_guardrail"), "s6_record_missing"),
+            (lambda c, r: r.pop("budget"), "s6_record_missing"),
+            (lambda c, r: r["budget"].update(c_rule_planned_krw=[1]), "s6_record_unreadable"),
+        ]
+        for edit, code in edits:
+            with tempfile.TemporaryDirectory() as tmp:
+                comparison, run_meta, exposures = _at_fixture(tmp)
+                edit(comparison, run_meta)
+                self.assertEqual(code, self._code(comparison, run_meta, exposures), code)
+
+    def test_missing_evidence_is_unavailable_not_unmet(self) -> None:
+        """#344 3차 리뷰(P2) — 계획 비용만 빠져 재계산이 판정하지 못해도 '검사를 마친 미충족'으로 나왔다."""
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual("s6_evidence_missing", self._code(*_at_fixture(tmp, planned=None)))
+        with tempfile.TemporaryDirectory() as tmp:
+            comparison, run_meta, exposures = _at_fixture(tmp)
+            comparison["strategy_details"]["S6"]["budget_guardrail"]["status"] = "not_run"
+            self.assertEqual("s6_evidence_missing", self._code(comparison, run_meta, exposures))
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual("s6_rule_undetermined", self._code(*_at_fixture(tmp, recorded_passed=None)))
+        with tempfile.TemporaryDirectory() as tmp:
+            comparison, run_meta, exposures = _at_fixture(tmp)
+            comparison["strategy_details"]["S6"]["rule_target_check"]["explicit_budget_krw"] = 200.0
+            self.assertEqual("s6_rule_undetermined", self._code(comparison, run_meta, exposures))
+        with tempfile.TemporaryDirectory() as tmp:
+            comparison, run_meta, exposures = _at_fixture(tmp)
+            run_meta["budget"]["planning_budget_krw"] = 999.0
+            self.assertEqual("s6_rule_undetermined", self._code(comparison, run_meta, exposures))
+        with tempfile.TemporaryDirectory() as tmp:   # 근거가 있고 어긋나면 미충족이다 — 대상이 다르다
+            check = self._check(*_at_fixture(tmp, s6={"c1": "T1", "c3": "T2"}, planned=None))
+            self.assertFalse(check["same_targets"])
+            self.assertFalse(check["met"])
+
+    def test_nonblocking_absorbs_any_exception(self) -> None:
+        def crash():
+            raise AttributeError("'list' object has no attribute 'get'")
+
+        entry = self.m.nonblocking("at_str_01", crash)
+        self.assertEqual(("unavailable", "at_str_01_input_error"), (entry["status"], entry["reason_code"]))
 
 
 @unittest.skipUnless(_DEPS, "numpy · pandas · PyYAML 필요")
@@ -575,31 +705,45 @@ class BundleDigestTests(unittest.TestCase):
     def test_digest_definition(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = self._bundle(tmp)
-            stats, digest, why = self.m.bundle_snapshot(root)
+            digest, why = self.m.bundle_snapshot(root)
             self.assertIsNone(why)
-            self.assertEqual({"manifest.json", "sub/orders.jsonl"}, set(stats))
             lines = "".join(f"{rel}\0{hashlib.sha256((root / rel).read_bytes()).hexdigest()}\n"
                             for rel in ("manifest.json", "sub/orders.jsonl"))
             self.assertEqual(hashlib.sha256(lines.encode("utf-8")).hexdigest(), digest)
-            self.assertTrue(self.m.bundle_unchanged(root, stats))
 
     def test_changed_content_and_files_are_caught(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = self._bundle(tmp)
-            stats, digest, _ = self.m.bundle_snapshot(root)
+            digest, _ = self.m.bundle_snapshot(root)
+            mtime = (root / "sub" / "orders.jsonl").stat().st_mtime_ns
             (root / "sub" / "orders.jsonl").write_text('{"o": 2}\n', encoding="utf-8")   # 같은 크기, 원가만 바꾼 꼴
-            os.utime(root / "sub" / "orders.jsonl", ns=(stats["sub/orders.jsonl"][1], stats["sub/orders.jsonl"][1]))
-            self.assertNotEqual(digest, self.m.bundle_snapshot(root)[1])
-            (root / "extra.jsonl").write_text("x", encoding="utf-8")
-            self.assertFalse(self.m.bundle_unchanged(root, stats))
+            os.utime(root / "sub" / "orders.jsonl", ns=(mtime, mtime))
+            self.assertNotEqual(digest, self.m.bundle_snapshot(root)[0])
         with tempfile.TemporaryDirectory() as tmp:
             root = self._bundle(tmp)
             os.symlink(root / "manifest.json", root / "link.json")
-            self.assertIsNotNone(self.m.bundle_snapshot(root)[2])
+            self.assertIsNotNone(self.m.bundle_snapshot(root)[1])
         with tempfile.TemporaryDirectory() as tmp:
-            self.assertIsNotNone(self.m.bundle_snapshot(Path(tmp) / "none")[2])
+            self.assertIsNotNone(self.m.bundle_snapshot(Path(tmp) / "none")[1])
             (Path(tmp) / "empty").mkdir()
-            self.assertIsNotNone(self.m.bundle_snapshot(Path(tmp) / "empty")[2])
+            self.assertIsNotNone(self.m.bundle_snapshot(Path(tmp) / "empty")[1])
+
+    def test_copy_holds_exactly_the_hashed_bytes(self) -> None:
+        """#344 3차 리뷰(P2) — 분석은 지문을 낸 바이트의 비공개 사본을 해석한다. 사본을 만든 뒤 원본을 바꿔도 사본은 그대로다."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._bundle(tmp)
+            digest, _ = self.m.bundle_snapshot(root)
+            copy = Path(tmp) / "copy"
+            copied, why = self.m.bundle_copy(root, copy)
+            self.assertIsNone(why)
+            self.assertEqual(digest, copied)
+            self.assertEqual(digest, self.m.bundle_snapshot(copy)[0])
+            self.assertEqual(0o700, copy.stat().st_mode & 0o777)
+            self.assertEqual(0o400, (copy / "sub" / "orders.jsonl").stat().st_mode & 0o777)
+            (root / "sub" / "orders.jsonl").write_text('{"o": 2}\n', encoding="utf-8")
+            self.assertEqual('{"o": 1}\n', (copy / "sub" / "orders.jsonl").read_text(encoding="utf-8"))
+            os.symlink(root / "manifest.json", root / "link.json")
+            self.assertIsNotNone(self.m.bundle_copy(root, Path(tmp) / "linked")[1])
 
     def test_expected_digest_file_format(self) -> None:
         good = {s: "a" * 64 for s in self.m.ANALYZED_BRANCHES}
@@ -815,7 +959,7 @@ class AnalyzeOrderAndBlindTests(unittest.TestCase):
             comparison["strategy_details"][strategy]["measured_economics"] = {
                 "raw_root": str(Path(tmp) / RID / "branches" / strategy / "raw"), "bundle_root": str(bundle)}
         comparison["strategies"] = [{"id": s, "incremental_profit_vs_S1": 0.0} for s in ("S1", "S5", "S6")]
-        run_meta = {"run_id": ids[1], "seed": seed, "timeline": dict(TIMELINE)}
+        run_meta = {"run_id": ids[1], "seed": seed, "timeline": dict(TIMELINE), "event_read_evidence": _evidence(tmp)}
         _write_json(root / "strategy_comparison.json", comparison)
         _write_json(root / "run_meta.json", run_meta)
         if write_b9:
@@ -823,7 +967,7 @@ class AnalyzeOrderAndBlindTests(unittest.TestCase):
         return root
 
     def _digests(self, tmp, **override):
-        digests = {s: self.m.bundle_snapshot(Path(tmp) / RID / "branches" / s / "exchange")[1]
+        digests = {s: self.m.bundle_snapshot(Path(tmp) / RID / "branches" / s / "exchange")[0]
                    for s in self.m.ANALYZED_BRANCHES}
         digests.update(override)
         return _write_json(Path(tmp) / "digests.json", digests)
@@ -867,6 +1011,80 @@ class AnalyzeOrderAndBlindTests(unittest.TestCase):
             code, _, _ = self._main([str(run), "--out", str(target), "--bundle-digests", str(bad)])
             self.assertEqual(self.m.EXIT_INPUT, code)
             self.assertFalse(target.exists())
+
+    def test_b9_comes_before_the_digest_file_contents(self) -> None:
+        """#344 3차 리뷰(P3) — B-9 differs 인데 지문 JSON 에 S1 하나만 넣으면 종료 2 였다. 파일 내용은 ② 뒤에 읽는다."""
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._run_dir(tmp, b9_result="differs")
+            bad = _write_json(Path(tmp) / "bad.json", {"S1": "a" * 64})
+            code, written, _ = self._out(tmp, run, bad)
+            self.assertEqual(self.m.EXIT_B9, code)
+            self.assertEqual("b9_unconfirmed", written["outcome"])
+            (Path(tmp) / "bad.json").write_text("{", encoding="utf-8")
+            self.assertEqual(self.m.EXIT_B9, self._out(tmp, run, bad)[0])
+
+    def _read(self, tmp, run, expected=None):
+        comparison = json.loads((run / "strategy_comparison.json").read_text(encoding="utf-8"))
+        run_meta = json.loads((run / "run_meta.json").read_text(encoding="utf-8"))
+        return self.m.read_content(comparison["strategy_details"], run_meta, comparison, RID, expected)
+
+    def test_analysis_parses_a_private_copy_of_the_posted_bytes(self) -> None:
+        """#344 3차 리뷰(P2) — 해시 대조 직후 S5 원가를 크기 · mtime 을 유지한 채 바꾸면 게시 지문 · identity 는 그대로인데
+        방향이 바뀌었다. 지금은 ③-나 가 지문을 낸 바이트를 사본으로 옮겨 그 사본만 해석하고, 사본 지문이 ③-가 와 다르면 멈춘다."""
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._run_dir(tmp)
+            expected = json.loads(self._digests(tmp).read_text(encoding="utf-8"))
+            parsed: list[Path] = []
+            target = Path(tmp) / RID / "branches" / "S5" / "exchange" / "manifest.json"
+
+            def verified(strategy, *args):
+                if strategy == "S5":   # ③-가 의 지문 뒤 · 해석 전에 원본을 바꾼다(크기 · mtime 유지)
+                    mtime = target.stat().st_mtime_ns
+                    target.write_text(json.dumps({"branch": "S9"}), encoding="utf-8")
+                    os.utime(target, ns=(mtime, mtime))
+                return self.m.BranchRead(events=[], exposures={}), None
+
+            def load(root):
+                parsed.append(Path(root))
+                self.assertFalse(Path(root).is_relative_to(Path(tmp)))
+                return SimpleNamespace(orders={}, generated_at=None)
+
+            with mock.patch.object(self.m, "read_history", return_value=([], [], None)), \
+                    mock.patch.object(self.m, "verified_events", side_effect=verified), \
+                    mock.patch.object(self.m, "load_bundle", side_effect=load), \
+                    mock.patch.object(self.m, "bundle_problem", return_value=None), \
+                    mock.patch.object(self.m, "branch_profit", return_value="profit"):
+                read = self._read(tmp, run, expected)
+            self.assertTrue(read["content"]["S1"]["match"])
+            self.assertTrue(read["content"]["S6"]["match"])
+            self.assertFalse(read["content"]["S5"]["match"])
+            self.assertIn("지문을 낸 뒤 바뀌었다", read["content"]["S5"]["problem"])
+            self.assertEqual(2, len(parsed))                      # S1 · S6 사본만 해석했다
+            self.assertTrue(all(not p.exists() for p in parsed))  # 사본은 지웠다
+
+    def test_bundle_root_must_sit_under_this_runs_branches_without_links(self) -> None:
+        """#344 3차 리뷰(P2) — 묶음 루트의 링크를 `.resolve()` 뒤에 보아 실제 `--out` 에서는 링크가 통과했다."""
+        for how in ("link", "elsewhere"):
+            with tempfile.TemporaryDirectory() as tmp:
+                run = self._run_dir(tmp)
+                comparison = json.loads((run / "strategy_comparison.json").read_text(encoding="utf-8"))
+                original = Path(tmp) / RID / "branches" / "S5" / "exchange"
+                if how == "link":
+                    moved = Path(tmp) / "moved"
+                    original.rename(moved)
+                    os.symlink(moved, original)
+                else:
+                    other = Path(tmp) / "elsewhere" / RID / "branches" / "S5" / "exchange"
+                    other.parent.mkdir(parents=True)
+                    original.rename(other)
+                    comparison["strategy_details"]["S5"]["measured_economics"]["bundle_root"] = str(other)
+                    _write_json(run / "strategy_comparison.json", comparison)
+                with mock.patch.object(self.m, "read_history", side_effect=AssertionError("원본을 읽으면 안 된다")):
+                    read = self._read(tmp, run)
+                self.assertFalse(read["content"]["S5"]["match"], how)
+                self.assertIn("링크", read["content"]["S5"]["problem"], how)
+                self.assertIsNone(read["bundle_digests"]["S5"], how)
+                self.assertTrue(read["content"]["S1"]["match"], how)
 
     def test_wrong_bundle_digest_stops_before_reading_raw(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1017,6 +1235,23 @@ class AnalyzeOrderAndBlindTests(unittest.TestCase):
             self.assertIn("Balance Check: 확인 불가(rct_record_missing)", out)
             self.assertIn("AT-STR-01: 확인 불가(assignment_record_missing)", out)
             self.assertIn(f"run_id {RID} · seed 7", out)
+
+    def test_a_crashing_check_does_not_block_the_primary_comparison(self) -> None:
+        """#344 3차 리뷰(P2) — S6 기록이 깨져 보조 점검이 예외를 내면 `--out` 이 주 비교 전에 멈추고 `--blind` 는 2 였다."""
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._run_dir(tmp)
+            self._identity_ready(run)
+            crash = AttributeError("'list' object has no attribute 'get'")
+            with mock.patch.object(self.m, "read_content", return_value=self._synthetic_content()), \
+                    mock.patch.object(self.m, "at_str_01", side_effect=crash):
+                code, written, _ = self._out(tmp, run)
+                self.assertEqual(self.m.EXIT_OK, code)
+                self.assertEqual(("unavailable", "at_str_01_input_error"),
+                                 (written["at_str_01"]["status"], written["at_str_01"]["reason_code"]))
+                self.assertEqual(self.m.VERDICT_AI, written["comparisons"]["primary"]["statistical_direction"])
+                code, out, _ = self._main([str(run), "--blind"])
+            self.assertEqual(self.m.EXIT_OK, code)
+            self.assertIn("AT-STR-01: 확인 불가(at_str_01_input_error)", out)
 
     def test_out_labels_the_direction_and_roi_separately(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

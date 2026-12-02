@@ -12,16 +12,19 @@
 공개로 고정해 두고(#343), 공식 분석은 실제로 읽은 묶음이 그 지문과 같을 때만 구간을 낸다(#344 2차 리뷰).
 
 읽는 것은 실행이 남긴 것뿐이다. 결과 폴더의 `strategy_comparison.json` · `run_meta.json` · `branch_invariance.json`(B-9),
-그 안에 적힌 분기 원본(`raw`) · 본선 t2 원본 · 교환 묶음, 탐색 RCT 배정표 · 분기 배정 파일(S1 · S6), Feature Store
-`features_t1`. 실행 루프는 바꾸지 않는다.
+그 안에 적힌 분기 원본(`raw`) · 본선 t2 원본 · 교환 묶음, 탐색 RCT 배정표 · 분기 배정 파일(S1 · S6) · 실행 명부
+`split_roster.csv`, Feature Store `features_t1`. 실행 루프는 바꾸지 않는다. 교환 묶음 · 배정 파일은 이 실행의 데이터 폴더
+(본선 t2 원본 `<실행 ID>/raw/main` 의 `<실행 ID>` 폴더) 아래에서 링크 없이 찾는다.
 
 순서 — 앞 단계가 막히면 뒤 단계를 하지 않는다(#344 1 · 2차 리뷰):
     ① 같은 실행인가 — 세 결과 파일의 run_id 가 같아야 한다. 아니거나 보고서가 없으면 입력 오류(2).
     ② B-9(분기 간 대조)가 `same` 이고 그 보고서의 분기별 내용 근거가 같은 실행의 실행 당시 읽기 근거와 같은가
-       (`gate2_lock` B-9 와 같은 함수). 아니면 판정 불가(3) — 뒤를 계산하지 않는다.
+       (`gate2_lock` B-9 와 같은 함수). 아니면 판정 불가(3) — 뒤를 계산하지 않는다. `--bundle-digests` 파일의 내용은
+       이 단계 **뒤에** 읽는다 — B-9 가 막히면 그 파일 형식과 관계없이 3 이다(#344 3차 리뷰).
     ③ 교환 묶음 내용 지문(S1 · S5 · S6) — `--out` 이면 고정한 지문과 같아야 한다. 그다음 분기 원본이 B-9 가 대조한
        원본이고 행 내용이 실행 당시 지문과 같은가(`branch_invariance` 함수 그대로, 지문을 낸 그 한 번의 읽기로 고객별
-       값을 계산), 읽는 동안 원본 · 묶음이 그대로였는가. 아니면 불일치(1).
+       값을 계산), 읽는 동안 원본이 그대로였는가. 교환 묶음은 지문을 낸 그 바이트를 비공개 임시 사본에 옮겨 그 사본을
+       해석한다 — 지문을 낸 바이트 = 해석한 바이트(#344 3차 리뷰). 아니면 불일치(1).
     ④ identity — 고객별 값의 합 − 고정비 = 기록된 분기 기여이익, 쌍의 합 = 기록된 `incremental_profit_vs_S1`. 아니면 1.
     ⑤ Balance Check · AT-STR-01 — **주 비교를 막지 않는 점검.** 입력이 없거나 깨졌거나 같은 실행의 것이라는 근거가
        없으면 그 점검만 `확인 불가`(고정 사유 코드)로 남긴다. Balance 확인 불가 = 미충족(uplift 해석 판정 불가),
@@ -51,8 +54,11 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
+import stat
 import sys
+import tempfile
 import time
 import warnings
 from collections import defaultdict
@@ -128,10 +134,13 @@ BLIND_MESSAGES = {
 #: ⑤ 의 점검이 `확인 불가` 일 때 남기는 고정 사유 코드. blind 는 이 목록에 있는 코드만 출력한다.
 REASON_CODES = frozenset({
     # 공통
-    "timeline_missing",
+    "timeline_missing", "run_root_unbound",
     # Balance — 탐색 RCT 배정표
     "rct_record_missing", "rct_outside_run", "rct_missing", "rct_unreadable", "rct_duplicate_key", "rct_kind_mismatch",
     "rct_control_flag_mismatch", "rct_assigned_at_mismatch", "rct_malformed", "rct_exposure_mismatch",
+    # Balance — 실행 명부(#218 split_roster)의 t1 배정과 대조(#344 3차 리뷰)
+    "roster_record_missing", "roster_missing", "roster_sha_mismatch", "roster_unreadable", "roster_t1_missing",
+    "roster_duplicate_customer", "rct_roster_mismatch",
     # Balance — Feature Store
     "features_record_missing", "features_manifest_missing", "features_manifest_unreadable",
     "features_manifest_duplicate_key", "features_path_mismatch", "features_missing", "features_sha_mismatch",
@@ -143,8 +152,13 @@ REASON_CODES = frozenset({
     "assignment_record_missing", "assignment_outside_run", "assignment_missing", "assignment_unreadable",
     "assignment_duplicate_key", "assignment_kind_mismatch", "assignment_strategy_mismatch",
     "assignment_control_flag_mismatch", "assignment_assigned_at_mismatch", "assignment_malformed",
-    "assignment_exposure_mismatch", "s6_record_missing", "s6_record_unreadable", "at_str_01_input_error",
+    "assignment_exposure_mismatch", "s6_record_missing", "s6_record_malformed", "s6_record_unreadable",
+    # AT-STR-01 — 근거가 없어 판정할 수 없음(미충족과 구분, #344 3차 리뷰)
+    "s6_evidence_missing", "s6_rule_undetermined", "at_str_01_input_error",
 })
+
+#: 실행 명부(#218) — 결과 폴더 사본의 이름(`run_sprint.ROSTER_FILE`).
+ROSTER_FILE = "split_roster.csv"
 
 
 #: 고객별 기여이익 구성요소를 낳는 이벤트. 나머지 경제 이벤트(캠페인 ID 만 가진 것)는 캠페인 수,
@@ -212,6 +226,10 @@ def _read_coded(path: Any, prefix: str) -> dict[str, Any]:
         raise Unavailable(f"{prefix}_unreadable", str(error)) from error
 
 
+def _optional_number(value: Any, what: str) -> float | None:
+    return None if value is None else _number(value, what)
+
+
 def _number(value: Any, what: str) -> float:
     """기록된 금액을 숫자로. 없거나 · 숫자가 아니거나 · 유한하지 않으면 입력 오류다(원 값은 `--out` 진단에만 남는다)."""
     if value is None or isinstance(value, bool):
@@ -249,9 +267,53 @@ def _timeline(run_meta: Mapping[str, Any]) -> tuple[datetime, datetime]:
     return t1, t2
 
 
-def _in_run(path: Any, run_id: str) -> bool:
-    """이 실행의 폴더(경로에 실행 ID 가 들어간 폴더) 아래인가."""
-    return run_id in Path(str(path)).resolve().parts
+def run_data_root(run_meta: Mapping[str, Any], run_id: str) -> tuple[Path | None, str | None]:
+    """이 실행의 데이터 폴더 — ③ 이 내용 지문으로 검증하며 읽는 본선 t2 원본 `<폴더>/raw/main` 의 `<폴더>`(이름 = 실행 ID).
+
+    생산자(`run_sprint`)는 이 폴더 아래 `branches/<분기>/` 에 분기 원본 · 교환 묶음을, `assignments/` 에 배정 파일을 쓴다.
+    #344 3차 리뷰 — 경로 성분에 실행 ID 만 있으면 다른 상위 폴더(`/다른곳/<실행 ID>/…`)도 같은 실행으로 받았다.
+    """
+    evidence = run_meta.get("event_read_evidence") if isinstance(run_meta.get("event_read_evidence"), Mapping) else {}
+    t2 = evidence.get("t2") if isinstance(evidence.get("t2"), Mapping) else {}
+    root = t2.get("root")
+    if not isinstance(root, str) or not Path(root).is_absolute():
+        return None, "본선 t2 원본 경로(run_meta.event_read_evidence.t2.root)가 없다 — 이 실행의 데이터 폴더를 알 수 없다"
+    main = Path(root)
+    if main.parts[-2:] != ("raw", "main") or main.parent.parent.name != run_id:
+        return None, "본선 t2 원본이 `<실행 ID>/raw/main` 자리가 아니다 — 이 실행의 데이터 폴더를 알 수 없다"
+    return main.parent.parent, None
+
+
+def _run_root(run_meta: Mapping[str, Any], run_id: str) -> Path:
+    """⑤ 의 점검용 — 데이터 폴더를 알 수 없으면 그 점검만 확인 불가."""
+    root, why = run_data_root(run_meta, run_id)
+    if root is None:
+        raise Unavailable("run_root_unbound", why or "")
+    return root
+
+
+def _inside(path: Any, base: Path) -> bool:
+    """`base` 아래인가 — 기록된 경로 그대로(링크를 풀지 않고) 보고, `base` 부터 그 경로까지 어느 성분도 링크가 아니어야 한다.
+
+    링크를 먼저 풀면(`resolve`) 묶음 루트가 링크여도 통과했다(#344 3차 리뷰).
+    """
+    target = Path(str(path))
+    if not target.is_absolute():
+        return False
+    try:
+        relative = target.relative_to(base)
+    except ValueError:
+        return False
+    if ".." in relative.parts:
+        return False
+    current = Path(base)
+    if current.is_symlink():
+        return False
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            return False
+    return True
 
 
 # ── 고객별 기여이익 ─────────────────────────────────────────────────────────────────────────────
@@ -504,35 +566,70 @@ def _bundle_files(root: Path) -> tuple[list[tuple[str, Path]] | None, str | None
     return sorted(files), None
 
 
-def bundle_snapshot(root: Path) -> tuple[dict[str, tuple[int, int]] | None, str | None, str | None]:
-    """`(파일별 [크기, mtime_ns], 내용 지문, 사유)`.
+def _open_regular(path: Path) -> Any:
+    """링크를 따라가지 않고 열고, 연 것이 일반 파일인지 본다 — 목록을 만든 뒤 링크로 바뀌어도 그 대상을 읽지 않는다."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError(f"일반 파일이 아니다 — {path.name}")
+    return os.fdopen(fd, "rb")
 
-    내용 지문 = sha256( Σ_상대경로순 `상대경로 + "\\0" + 파일 sha256(16진) + "\\n"` ) — UTF-8, 상대 경로는 POSIX 표기.
-    크기 · mtime 은 해시하기 **전에** 잰다. 묶음을 읽은 뒤 `bundle_unchanged` 로 같은지 보면, 해시한 바이트와 읽은
-    바이트 사이에 파일이 바뀌지 않았다는 근거가 된다(`branch_invariance._unchanged` 와 같은 방식).
+
+def _tree_digest(files: Sequence[tuple[str, Path]], copy_to: Path | None = None) -> str:
+    """내용 지문 = sha256( Σ_상대경로순 `상대경로 + "\\0" + 파일 sha256(16진) + "\\n"` ) — UTF-8, 상대 경로는 POSIX 표기.
+
+    `copy_to` 가 있으면 파일마다 **해시하는 그 바이트**를 같은 상대 경로의 사본(읽기 전용)으로 쓴다.
+    """
+    lines: list[str] = []
+    for relative, path in files:
+        digest = hashlib.sha256()
+        sink = None
+        if copy_to is not None:
+            target = copy_to / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            sink = target.open("xb")
+        try:
+            with _open_regular(path) as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+                    if sink is not None:
+                        sink.write(chunk)
+        finally:
+            if sink is not None:
+                sink.close()
+        if copy_to is not None:
+            (copy_to / relative).chmod(0o400)
+        lines.append(f"{relative}\0{digest.hexdigest()}\n")
+    return hashlib.sha256("".join(lines).encode("utf-8")).hexdigest()
+
+
+def bundle_snapshot(root: Path) -> tuple[str | None, str | None]:
+    """`(내용 지문, 사유)` — `--blind` 가 게시용으로 내고, `--out` 이 원본을 읽기 전에 고정한 지문과 먼저 대조한다."""
+    files, why = _bundle_files(Path(root))
+    if files is None:
+        return None, why
+    try:
+        return _tree_digest(files), None
+    except OSError as error:
+        return None, f"교환 묶음 파일을 읽을 수 없다 — {type(error).__name__}: {error}"
+
+
+def bundle_copy(root: Path, dest: Path) -> tuple[str | None, str | None]:
+    """`(사본의 내용 지문, 사유)` — 묶음 파일을 한 번씩 읽어 그 바이트로 지문을 내고, 같은 바이트를 `dest`(비공개 임시 폴더,
+    0700 · 파일 0400)에 쓴다. 분석은 이 사본을 해석한다.
+
+    #344 3차 리뷰 — 해시한 뒤 원본 경로를 다시 열어 해석하면, 그 사이 크기 · mtime 을 유지한 채 주문별 원가를 바꿔도
+    게시 지문 · identity · 점추정이 그대로인 채 구간이 달라졌다. 사본의 지문이 고정한 지문과 같으면, 해석한 바이트가
+    게시한 바이트다.
     """
     files, why = _bundle_files(Path(root))
     if files is None:
-        return None, None, why
-    stats: dict[str, tuple[int, int]] = {}
-    lines: list[str] = []
-    for relative, path in files:
-        stat = path.stat()
-        stats[relative] = (stat.st_size, stat.st_mtime_ns)
-        digest = hashlib.sha256()
-        with path.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(1 << 20), b""):
-                digest.update(chunk)
-        lines.append(f"{relative}\0{digest.hexdigest()}\n")
-    return stats, hashlib.sha256("".join(lines).encode("utf-8")).hexdigest(), None
-
-
-def bundle_unchanged(root: Path, stats: Mapping[str, tuple[int, int]]) -> bool:
-    files, _ = _bundle_files(Path(root))
-    if files is None:
-        return False
-    now = {relative: (path.stat().st_size, path.stat().st_mtime_ns) for relative, path in files}
-    return now == dict(stats)
+        return None, why
+    dest.mkdir(mode=0o700)
+    try:
+        return _tree_digest(files, copy_to=dest), None
+    except OSError as error:
+        return None, f"교환 묶음 파일을 읽을 수 없다 — {type(error).__name__}: {error}"
 
 
 def load_expected_digests(path: Path) -> dict[str, str]:
@@ -629,11 +726,12 @@ def rct_exposures(history_exposures: Sequence[tuple[Any, Any, Any]] | None, t1: 
     return {c: frozenset(v) for c, v in out.items()}
 
 
-def strategy_assignment(path: Any, strategy: str, t2: datetime, run_id: str,
+def strategy_assignment(path: Any, strategy: str, t2: datetime, data_root: Path,
                         exposures: Mapping[str, Iterable[str]] | None) -> dict[str, str]:
     """분기 배정 파일 — 생산자(`run_sprint`)가 쓰는 머리(`kind` · `strategy_id` · `includes_control` · 배정 시각 = t2)와
-    이 실행의 폴더인지, 그리고 그 분기 원본(내용 지문 검증을 거친 읽기)의 처치 노출과 같은지 본다."""
-    if not _in_run(path, run_id):
+    이 실행의 데이터 폴더 `assignments/` 아래(링크 없이)인지, 그리고 그 분기 원본(내용 지문 검증을 거친 읽기)의 처치
+    노출과 같은지 본다."""
+    if not _inside(path, data_root / "assignments"):
         raise Unavailable("assignment_outside_run", str(path))
     data = _read_coded(path, "assignment")
     if data.get("kind") != "strategy_branch":
@@ -660,32 +758,59 @@ def at_str_01(comparison: Mapping[str, Any], run_meta: Mapping[str, Any], run_id
     배정 파일이 그 분기에 실제로 적용된 배정인지 먼저 본다(`strategy_assignment`). 그다음 실행 루프와 같은 함수
     (`run_sprint.s6_rule_check`)를 다시 부르고, 실행이 남긴 `rule_target_check` · `budget_guardrail`(계획 비용 ≤ C_rule) 과
     대조한다. 셋이 모두 충족일 때만 `met`. 입력이 없거나 근거가 맞지 않으면 `Unavailable`.
+
+    #344 3차 리뷰 — 기록의 형식(객체여야 할 자리에 배열 등)을 먼저 보고 `s6_record_malformed` 로 바꾼다. 그리고 **근거가
+    없어 판정하지 못한 것**(계획 비용 · 가드레일 값 없음 → `s6_evidence_missing`, 실행 · 재계산이 판정을 못 함 →
+    `s6_rule_undetermined`)은 확인 불가로, 근거가 있고 어긋난 것만 미충족으로 싣는다.
     """
     from src.orchestration import run_sprint as rs
 
-    s6 = (comparison.get("strategy_details") or {}).get(SECONDARY[0]) or {}
-    files = (run_meta.get("assignment_files") or {}).get("strategies") or {}
-    if not isinstance(files, Mapping) or any(s not in files for s in (BASELINE, SECONDARY[0])):
+    details = comparison.get("strategy_details")
+    s6 = details.get(SECONDARY[0]) if isinstance(details, Mapping) else None
+    if s6 is None:
+        raise Unavailable("s6_record_missing", "strategy_details.S6 이 없다")
+    if not isinstance(s6, Mapping):
+        raise Unavailable("s6_record_malformed", f"strategy_details.S6 이 객체가 아니다({type(s6).__name__})")
+    files = run_meta.get("assignment_files")
+    strategies = files.get("strategies") if isinstance(files, Mapping) else None
+    if not isinstance(strategies, Mapping) or any(s not in strategies for s in (BASELINE, SECONDARY[0])):
         raise Unavailable("assignment_record_missing", "run_meta.assignment_files.strategies 에 S1 · S6 이 없다")
     _, t2 = _timeline(run_meta)
-    s1_assigned = strategy_assignment(files[BASELINE], BASELINE, t2, run_id, exposures.get(BASELINE))
-    s6_assigned = strategy_assignment(files[SECONDARY[0]], SECONDARY[0], t2, run_id, exposures.get(SECONDARY[0]))
-    recorded = s6.get("rule_target_check")
-    if not isinstance(recorded, Mapping):
-        raise Unavailable("s6_record_missing", "S6 의 rule_target_check(AT-STR-01 실행 기록)가 없다")
-    guard = s6.get("budget_guardrail") or {}
-    guard_planned = guard.get("planned") or {}
+    data_root = _run_root(run_meta, run_id)
+    s1_assigned = strategy_assignment(strategies[BASELINE], BASELINE, t2, data_root, exposures.get(BASELINE))
+    s6_assigned = strategy_assignment(strategies[SECONDARY[0]], SECONDARY[0], t2, data_root, exposures.get(SECONDARY[0]))
+    recorded, guard, budget = s6.get("rule_target_check"), s6.get("budget_guardrail"), run_meta.get("budget")
+    for name, value in (("S6 rule_target_check", recorded), ("S6 budget_guardrail", guard), ("run_meta.budget", budget)):
+        if value is None:
+            raise Unavailable("s6_record_missing", f"{name} 이 없다")
+        if not isinstance(value, Mapping):
+            raise Unavailable("s6_record_malformed", f"{name} 이 객체가 아니다({type(value).__name__})")
+    guard_planned = guard.get("planned")
+    if guard_planned is not None and not isinstance(guard_planned, Mapping):
+        raise Unavailable("s6_record_malformed", f"S6 budget_guardrail.planned 가 객체가 아니다({type(guard_planned).__name__})")
+    recorded_passed = recorded.get("passed")
+    if recorded_passed is not None and not isinstance(recorded_passed, bool):
+        raise Unavailable("s6_record_malformed", "S6 rule_target_check.passed 가 참 · 거짓 · null 이 아니다")
     try:
-        planned = s6.get("planned_cost_krw")
-        planned = None if planned is None else _number(planned, "S6 계획 비용")
-        guard_within = None
-        if guard.get("status") == "ok" and guard_planned.get("value_krw") is not None and guard.get("c_rule_krw") is not None:
-            guard_within = (_number(guard_planned["value_krw"], "S6 budget_guardrail 계획 비용")
-                            <= _number(guard["c_rule_krw"], "S6 budget_guardrail C_rule") + IDENTITY_TOL)
+        planned = _optional_number(s6.get("planned_cost_krw"), "S6 계획 비용")
+        explicit = _optional_number(recorded.get("explicit_budget_krw"), "S6 rule_target_check.explicit_budget_krw")
+        c_rule = _optional_number(budget.get("c_rule_planned_krw"), "run_meta.budget C_rule")
+        planning = _optional_number(budget.get("planning_budget_krw"), "run_meta.budget plan 예산")
+        guard_value = _optional_number((guard_planned or {}).get("value_krw"), "S6 budget_guardrail 계획 비용")
+        guard_c_rule = _optional_number(guard.get("c_rule_krw"), "S6 budget_guardrail C_rule")
     except InputError as error:
         raise Unavailable("s6_record_unreadable", str(error)) from error
-    check = rs.s6_rule_check(s1_assigned, s6_assigned, planned, run_meta.get("budget"),
-                             explicit_budget_krw=recorded.get("explicit_budget_krw"))
+    guard_within = (guard_value <= guard_c_rule + IDENTITY_TOL
+                    if guard.get("status") == "ok" and guard_value is not None and guard_c_rule is not None else None)
+    check = rs.s6_rule_check(s1_assigned, s6_assigned, planned,
+                             {"c_rule_planned_krw": c_rule, "planning_budget_krw": planning}, explicit_budget_krw=explicit)
+    if check.get("passed") is None:
+        code = "s6_evidence_missing" if planned is None and check.get("same_targets") is True else "s6_rule_undetermined"
+        raise Unavailable(code, f"재계산이 판정하지 못했다 — {check.get('reason')}")
+    if recorded_passed is None:
+        raise Unavailable("s6_rule_undetermined", "실행 기록 rule_target_check.passed 가 null 이다 — 실행도 판정하지 못했다")
+    if check["passed"] is True and guard_within is None:
+        raise Unavailable("s6_evidence_missing", "S6 budget_guardrail 의 계획 비용 · C_rule 이 없거나 status 가 ok 가 아니다")
     within = check.get("within_c_rule") is True and guard_within is True
     return {
         "rule": "SRS AT-STR-01 — S6 대상 = S1 대상(T0 제외) · S6 계획 비용 ≤ C_rule",
@@ -693,10 +818,10 @@ def at_str_01(comparison: Mapping[str, Any], run_meta: Mapping[str, Any], run_id
         "planned_within_c_rule": within,
         "budget_guardrail_status": guard.get("status"),
         "recomputed_passed": check.get("passed"),
-        "recorded_passed": recorded.get("passed"),
-        "matches_record": check.get("passed") == recorded.get("passed"),
+        "recorded_passed": recorded_passed,
+        "matches_record": check.get("passed") == recorded_passed,
         "reason": check.get("reason"),
-        "met": check.get("passed") is True and recorded.get("passed") is True and within,
+        "met": check.get("passed") is True and recorded_passed is True and within,
         "detail": {k: check.get(k) for k in ("n_s1_targets", "n_s6_targets", "n_only_in_s1", "n_only_in_s6",
                                              "s6_planned_cost_krw", "c_rule_krw")},
     }
@@ -779,12 +904,48 @@ def balance_check(features: Any, arms: Mapping[str, str], covariates: Sequence[s
     }
 
 
+def t1_roster_arms(run_dir: Path, run_meta: Mapping[str, Any]) -> dict[str, str]:
+    """실행 명부(#218 `split_roster.csv`)의 t1 행 `{고객: rct_arm}` — 대조군 T0 까지 포함한 탐색 RCT 배정의 독립 근거.
+
+    생산자(`run_sprint.prepare_split_roster`)는 t1 기준일 명부를 RCT 배정 고객 전원으로 만들고 고객마다 배정 팔을 싣는다.
+    결과 폴더의 사본을 읽고, 읽은 바이트의 sha256 이 실행 기록 `run_meta.split_roster.file_sha256` 과 같아야 한다.
+    그 바이트에서 표를 읽는다.
+    """
+    import pandas as pd
+
+    record = run_meta.get("split_roster") if isinstance(run_meta.get("split_roster"), Mapping) else None
+    if not (record and record.get("status") == "ok" and record.get("file") == ROSTER_FILE
+            and isinstance(record.get("file_sha256"), str) and HEX_DIGEST.fullmatch(record["file_sha256"])):
+        raise Unavailable("roster_record_missing", "run_meta.split_roster 에 ok · 파일 · 지문 기록이 없다")
+    path = Path(run_dir) / ROSTER_FILE
+    if path.is_symlink() or not path.is_file():
+        raise Unavailable("roster_missing", str(path))
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != record["file_sha256"]:
+        raise Unavailable("roster_sha_mismatch", "읽은 명부의 sha256 이 실행 기록과 다르다")
+    try:
+        frame = pd.read_csv(io.BytesIO(data), dtype=str, keep_default_na=False)
+    except (OSError, ValueError) as error:
+        raise Unavailable("roster_unreadable", str(error)) from error
+    if not {"customer_id", "origin", "rct_arm"} <= set(frame.columns):
+        raise Unavailable("roster_unreadable", "customer_id · origin · rct_arm 열이 없다")
+    t1 = frame.loc[frame["origin"] == "t1", ["customer_id", "rct_arm"]]
+    if t1.empty:
+        raise Unavailable("roster_t1_missing", "명부에 t1 행이 없다")
+    if t1["customer_id"].duplicated().any():
+        raise Unavailable("roster_duplicate_customer", "명부 t1 의 고객 ID 가 겹친다")
+    return dict(zip(t1["customer_id"], t1["rct_arm"]))
+
+
 def load_balance_inputs(run_meta: Mapping[str, Any], run_id: str,
-                        history_exposures: Sequence[tuple[Any, Any, Any]] | None) -> tuple[Any, dict[str, str]]:
-    """탐색 RCT 배정표와 Feature Store `features_t1` — 둘 다 같은 실행의 것이라는 근거를 먼저 본다(#344 2차 리뷰).
+                        history_exposures: Sequence[tuple[Any, Any, Any]] | None,
+                        run_dir: Path) -> tuple[Any, dict[str, str]]:
+    """탐색 RCT 배정표와 Feature Store `features_t1` — 둘 다 같은 실행의 것이라는 근거를 먼저 본다(#344 2 · 3차 리뷰).
 
     - RCT 배정표: 생산자(`run_sprint`)가 쓰는 `kind = exploration_rct` · `includes_control = true` · 배정 시각 = t1 ·
-      이 실행의 폴더, 그리고 본선 원본(내용 지문 검증을 거친 읽기)의 [t1, t2) 처치 노출과 같은 배정.
+      이 실행의 데이터 폴더 `assignments/` 아래(링크 없이), 본선 원본(내용 지문 검증을 거친 읽기)의 [t1, t2) 처치
+      노출과 같은 처치 배정, 그리고 **T0 까지 포함한 배정 전체**가 실행 명부(`t1_roster_arms`)와 같아야 한다. 처치 노출은
+      T0 를 보이지 않아서, T0 행만 지운 배정표가 노출 대조를 통과했다(#344 3차 리뷰).
     - Feature: 실행 기록 `persistence.features.tables.features_t1` 의 `file` = manifest 가 가리키는 파일, 실제로 읽은
       바이트의 sha256 = `file_sha256`. 해시한 그 바이트에서 표를 읽는다.
     """
@@ -795,7 +956,7 @@ def load_balance_inputs(run_meta: Mapping[str, Any], run_id: str,
     if not isinstance(rct_path, str):
         raise Unavailable("rct_record_missing", "run_meta.assignment_files.rct 가 없다")
     t1, t2 = _timeline(run_meta)
-    if not _in_run(rct_path, run_id):
+    if not _inside(rct_path, _run_root(run_meta, run_id) / "assignments"):
         raise Unavailable("rct_outside_run", rct_path)
     rct = _read_coded(rct_path, "rct")
     if rct.get("kind") != "exploration_rct":
@@ -807,6 +968,11 @@ def load_balance_inputs(run_meta: Mapping[str, Any], run_id: str,
     assigned = _assignment_map(rct, "rct_malformed")
     if exposure_mismatch(rct_exposures(history_exposures, t1, t2), assigned):
         raise Unavailable("rct_exposure_mismatch", "본선 [t1, t2) 처치 노출과 RCT 배정표가 다르다")
+    roster = t1_roster_arms(run_dir, run_meta)
+    if roster != assigned:
+        differ = sum(1 for c in set(roster) & set(assigned) if roster[c] != assigned[c])
+        raise Unavailable("rct_roster_mismatch", f"배정표에만 {len(set(assigned) - set(roster))}명 · 명부에만 "
+                                                 f"{len(set(roster) - set(assigned))}명 · 팔이 다른 고객 {differ}명")
 
     persistence = run_meta.get("persistence") if isinstance(run_meta.get("persistence"), Mapping) else {}
     features = persistence.get("features") if isinstance(persistence.get("features"), Mapping) else {}
@@ -857,7 +1023,7 @@ def nonblocking(check: str, compute: Callable[[], dict[str, Any]]) -> dict[str, 
         return {"status": "checked", "reason_code": None, **compute()}
     except Unavailable as error:
         return {"status": "unavailable", "reason_code": error.code, "detail": str(error)}
-    except (InputError, KeyError, TypeError, ValueError, OSError) as error:
+    except Exception as error:  # noqa: BLE001 — 보조 점검은 어떤 이유로도 주 비교를 막지 않는다(DR-226 H3, #344 3차 리뷰)
         return {"status": "unavailable", "reason_code": f"{check}_input_error", "detail": f"{type(error).__name__}: {error}"}
 
 
@@ -906,15 +1072,21 @@ def read_content(details: Mapping[str, Any], run_meta: Mapping[str, Any], compar
             raise InputError(f"{strategy} 의 분기 원본 · 묶음 경로가 기록에 없다")
         records[strategy] = record
 
-    # ③-가 교환 묶음 — 원본을 읽기 전에(빠르다). 같은 폴더를 두 분기가 쓰면 한 번만 잰다.
-    snapshots: dict[Path, tuple[Any, Any, Any]] = {}
+    # ③-가 교환 묶음 — 원본을 읽기 전에(빠르다). 이 실행의 데이터 폴더 `branches/` 아래, 링크 없이(#344 3차 리뷰).
+    data_root, root_why = run_data_root(run_meta, run_id)
+    snapshots: dict[Path, tuple[Any, Any]] = {}
     digests: dict[str, str | None] = {}
     content: dict[str, dict[str, Any]] = {}
     for strategy, record in records.items():
-        root = Path(str(record["bundle_root"])).resolve()
-        if root not in snapshots:
-            snapshots[root] = bundle_snapshot(root)
-        _, digest, why = snapshots[root]
+        given = Path(str(record["bundle_root"]))
+        if data_root is None:
+            digest, why = None, root_why
+        elif not _inside(given, data_root / "branches"):
+            digest, why = None, "교환 묶음 경로가 이 실행의 데이터 폴더(branches/) 아래가 아니거나 링크를 거친다"
+        else:
+            if given not in snapshots:
+                snapshots[given] = bundle_snapshot(given)
+            digest, why = snapshots[given]
         digests[strategy] = digest
         if why is None and expected_digests is not None and expected_digests.get(strategy) != digest:
             why = "교환 묶음 내용 지문이 결과 공개 전에 고정한 값(--bundle-digests)과 다르다"
@@ -937,26 +1109,32 @@ def read_content(details: Mapping[str, Any], run_meta: Mapping[str, Any], compar
             continue
         read, problem = verified_events(strategy, record, run_meta, recorded.get(strategy), history_t2, history)
         if problem is None:
-            root = Path(str(record["bundle_root"])).resolve()
-            bundle = load_bundle(root)
-            problem = bundle_problem(bundle, record)
-            if problem is None and not bundle_unchanged(root, snapshots[root][0]):
-                problem = "읽는 도중 교환 묶음 파일이 바뀌었다"
-            if problem is None:
-                out["branches"][strategy] = branch_profit(read.events, bundle)
-                out["exposures"][strategy] = read.exposures
-            del bundle
+            # 지문을 낸 바이트를 비공개 사본에 옮기고 그 사본을 해석한다(#344 3차 리뷰).
+            with tempfile.TemporaryDirectory(prefix="ai_vs_rule-") as scratch:
+                copy = Path(scratch) / "bundle"
+                copied, problem = bundle_copy(Path(str(record["bundle_root"])), copy)
+                if problem is None and copied != digests[strategy]:
+                    problem = "교환 묶음이 지문을 낸 뒤 바뀌었다 — 해석할 바이트가 고정한 지문과 다르다"
+                if problem is None:
+                    bundle = load_bundle(copy)
+                    problem = bundle_problem(bundle, record)
+                    if problem is None:
+                        out["branches"][strategy] = branch_profit(read.events, bundle)
+                        out["exposures"][strategy] = read.exposures
+                    del bundle
         del read
         content[strategy] = {"match": problem is None, "problem": problem}
     del history
     return out
 
 
-def analyze(run_dir: Path, expected_digests: Mapping[str, str] | None = None) -> dict[str, Any]:
+def analyze(run_dir: Path, expected_digests: Mapping[str, str] | None = None,
+            bundle_digests_path: Path | None = None) -> dict[str, Any]:
     """결과 폴더 하나를 분석한다. 모듈 설명의 순서 ①~⑥ 대로 보고, 막힌 단계 뒤는 계산하지 않는다.
 
-    `expected_digests` 는 `--out` 의 `--bundle-digests`(결과 공개 전에 고정한 교환 묶음 내용 지문). `--blind` 는 `None` —
-    지문을 내기만 한다.
+    `bundle_digests_path` 는 `--out` 의 `--bundle-digests` 파일(결과 공개 전에 고정한 교환 묶음 내용 지문) — ① · ② 가
+    성립한 **뒤에** 읽는다(#344 3차 리뷰). `expected_digests` 는 이미 읽은 값(시험용). `--blind` 는 둘 다 없다 — 지문을
+    내기만 한다.
     """
     from src.orchestration import branch_invariance as bi
 
@@ -983,6 +1161,8 @@ def analyze(run_dir: Path, expected_digests: Mapping[str, str] | None = None) ->
     result["b9"] = b9_state(report, comparison, run_id)                                # ②
     if not result["b9"]["same"]:
         return _finish(result, "b9_unconfirmed")
+    if bundle_digests_path is not None:                                                # ② 뒤 — 증거 파일 내용
+        expected_digests = load_expected_digests(bundle_digests_path)
 
     read = read_content(details, run_meta, comparison, run_id, expected_digests)       # ③
     result["bundle_digests"] = read["bundle_digests"]
@@ -1032,7 +1212,7 @@ def analyze(run_dir: Path, expected_digests: Mapping[str, str] | None = None) ->
 
     # ⑤ 주 비교를 막지 않는 점검
     balance = nonblocking("balance", lambda: balance_check(*load_balance_inputs(run_meta, run_id,
-                                                                                read["history_exposures"])))
+                                                                                read["history_exposures"], run_dir)))
     balance["uplift_interpretation"] = ("판정 가능" if balance["status"] == "checked" and balance.get("all_pass")
                                         else "판정 불가")
     balance["persona_balance"] = ("시뮬 팀 통보 필요 — 페르소나 분포(SIM-010)는 시스템 팀이 볼 수 없다. 미충족이면 uplift 해석에 "
@@ -1218,8 +1398,7 @@ def main(argv: Sequence[str] | None = None) -> int:
               file=sys.stderr)
         return EXIT_INPUT
     try:
-        expected = load_expected_digests(args.bundle_digests)
-        result = analyze(args.run_dir, expected_digests=expected)
+        result = analyze(args.run_dir, bundle_digests_path=args.bundle_digests)
     except InputError as error:
         print(f"입력 오류 — {error}", file=sys.stderr)
         return EXIT_INPUT
