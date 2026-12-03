@@ -162,8 +162,9 @@ def assemble_orders(
 
     `purchase` 는 주문 단위 1행이고 `product_id`·`quantity`·`unit_price` 가
     `NOT_APPLICABLE` 이다 — 값이 있으면 `validate_event()` 가 거부한다. 즉 **한
-    주문의 품목을 `events` 안에서 재구성할 방법이 없다.** 품목·원가·배송비는 커머스
-    교환 파일(`exchange`, 이슈 #100)이 싣고, 같은 `order_id` 인 주문에만 붙는다.
+    주문의 품목을 `events` 안에서 재구성할 방법이 없다.** 품목·원가·배송비는 교환
+    파일(커머스 · 시뮬레이터, `exchange`, 이슈 #100 · #117)이 싣고, 같은 `order_id`
+    인 주문에만 붙는다.
 
     ★ 붙이는 기준은 **`order_id` 가 교환 파일에 있는가**다. 교환 파일에 없는 주문은
     `items=()` 로 남고 `cogs()` 가 `NO_COST_BASIS` 를 낸다. 호출하는 쪽이 **같은
@@ -625,10 +626,11 @@ _SCHEMA_GAPS: tuple[dict[str, object], ...] = (
         "blocks_metrics": ["cogs", "contribution_profit", "marketing_cost"],
         "reason_code": sc.ReasonCode.NO_COST_BASIS.value,
         "reason_detail": (
-            "DATA-003 22컬럼에 unit_cost 가 없다. 커머스 교환 파일(order_items, "
-            "#100)이 있는 주문은 주문 시점 원가로 계산하고, 없는 주문은 근거가 "
-            "없다. 원가율을 곱해 추정하지 않는다 (EC-1) — 그러면 기여이익이 "
-            "매출의 상수배가 되어 revenue_up_profit_down 가드레일이 발동할 수 없다"
+            "DATA-003 22컬럼에 unit_cost 가 없다. 교환 파일(커머스 · 시뮬레이터, "
+            "order_items, #100 · #117)이 있는 주문은 주문 시점 원가로 계산하고, "
+            "없는 주문은 근거가 없다. 원가율을 곱해 추정하지 않는다 (EC-1) — "
+            "그러면 기여이익이 매출의 상수배가 되어 revenue_up_profit_down "
+            "가드레일이 발동할 수 없다"
         ),
     },
     {
@@ -639,9 +641,10 @@ _SCHEMA_GAPS: tuple[dict[str, object], ...] = (
         "reason_code": sc.ReasonCode.MISSING_FIELD.value,
         "reason_detail": (
             "schema.py 가 order_amount 를 이 식으로 정의하는데 discount 가 "
-            "22컬럼에 없다. 커머스 교환 파일이 있는 주문은 실제 할인액을 쓰고, "
-            "없으면 treatment_cost 에서 유도한다 (D-16, derived: true). 둘 다 "
-            "없는 쿠폰 사용 주문이 있으면 coupon_cost 는 계산 불가다 (#108)"
+            "22컬럼에 없다. 교환 파일(커머스 · 시뮬레이터)이 있는 주문은 실제 "
+            "할인액을 쓰고, 없으면 treatment_cost 에서 유도한다 (D-16, "
+            "derived: true). 둘 다 없는 쿠폰 사용 주문이 있으면 coupon_cost 는 "
+            "계산 불가다 (#108)"
         ),
     },
     {
@@ -653,9 +656,9 @@ _SCHEMA_GAPS: tuple[dict[str, object], ...] = (
         "blocks_metrics": ["shipping_subsidy", "contribution_profit"],
         "reason_code": sc.ReasonCode.MISSING_FIELD.value,
         "reason_detail": (
-            "배송비 필드가 22컬럼에 없다. 커머스 교환 파일이 있는 주문은 "
-            "shipping_fee − shipping_charged 관측값을 쓰고(#100), 없는 주문은 "
-            "무료배송 기준과 T1 처치에서 유도한다 (D-3, derived: true)"
+            "배송비 필드가 22컬럼에 없다. 교환 파일(커머스 · 시뮬레이터)이 있는 "
+            "주문은 shipping_fee − shipping_charged 관측값을 쓰고(#100 · #117), "
+            "없는 주문은 무료배송 기준과 T1 처치에서 유도한다 (D-3, derived: true)"
         ),
     },
     {

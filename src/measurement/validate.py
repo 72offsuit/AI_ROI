@@ -149,7 +149,8 @@ DQ_ALL: tuple[CheckSpec, ...] = (
         "precondition_missing",
         # 이벤트만으로는 두 겹으로 막힌다: discount 가 DATA-003 22컬럼에 없고,
         # purchase 는 주문 단위 1행이라 품목 합계를 재구성할 수 없다. 둘 다
-        # 커머스 교환 파일(#100)이 싣는다. 교환 파일이 없으면 이 사유로 not_run 이다.
+        # 교환 파일(커머스 · 시뮬레이터, #100 · #117)이 싣는다. 교환 파일이 없으면
+        # 이 사유로 not_run 이다.
         # add_to_cart 로 근사하지 않는다: remove_from_cart 가 있고, 담았지만 사지
         # 않은 품목이 있고, 결제 실패가 있다.
         "discount 필드가 없고 purchase 가 주문 단위 1행이라 품목 합계를 "

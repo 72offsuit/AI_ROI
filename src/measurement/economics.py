@@ -35,9 +35,9 @@ config 도 dataclass 로 받는다 — 그래서 `tests/test_economics.py` 가 P
 ## 품목·원가·배송비는 이벤트 밖에서 온다
 
 `purchase` 는 주문 단위 1행이고 `unit_cost` 컬럼이 스키마에 없다. 품목·원가·할인·
-배송비는 커머스 교환 파일(`exchange.py`, 이슈 #100)이 싣고 `publish.py` 가 주문에
-붙인다. 교환 파일이 없는 주문은 `OrderView.items` 가 비어 `cogs` 가 `NO_COST_BASIS`
-를 낸다 — 결함이 아니라 근거가 없다는 사실이다.
+배송비는 출처별 교환 파일(`exchange.py`, 이슈 #100 · #117)이 싣고 `publish.py` 가
+주문에 붙인다. 교환 파일이 없는 주문은 `OrderView.items` 가 비어 `cogs` 가
+`NO_COST_BASIS` 를 낸다 — 결함이 아니라 근거가 없다는 사실이다.
 """
 
 from __future__ import annotations
