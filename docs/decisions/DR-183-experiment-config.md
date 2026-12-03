@@ -32,7 +32,7 @@
 | `world.py:95-111` | `world_id` 에 config 다이제스트, 상태에 `generation` | 다른 config 로 이어가는 것은 이미 거부된다 — 결속을 새로 만들 필요가 없다 |
 | `tests/test_simulator_persona.py` `CONFIG_PINS` | 판 이름 ↔ 다이제스트 영구 기록 | 실험 파일까지 핀 대상이면 실험마다 판이 생긴다 |
 | PRD FR-04(`:2494-2497`) · §24(`:990-1012`) · SRS SIM-003(`:529-545`) | Small = 5,000명 / 6개월, "과제 제출 런의 하한" | 6개월은 하한 |
-| `DR-S3-sample-size` U3·U4(`:89-90`) · `DR-S3-p6-signup` U11·S-c(`:40-42`) | small = 5,000명 × short 시간축(275일), 6개월은 하한. S-c 기각 | 시간축을 바꾸지 않는 근거 |
+| `DR-S3-sample-size` 「결정」 U3·U4 · `DR-S3-p6-signup` U11·S-c(`:40-42`) | small = 5,000명 × short 시간축(275일), 6개월은 하한. S-c 기각 | 시간축을 바꾸지 않는 근거 |
 | 시스템 팀 #184 `experiment_config`(NFR-06, `docs/sprint_plan.md:124`) | 실험 설정은 시스템 팀 범위 | ② 는 시뮬레이터 생성 config 에 한정한다 |
 
 ## 결정
