@@ -8,7 +8,8 @@
 곡선은 실행 루프가 Qini 를 기록할 때 쓰는 함수 ``src.decision.uplift.qini_curve`` 를 그대로 부른다. **다시 계산한 Qini 와
 ``uplift_eval.json`` 의 기록이 둘 다 유한한 수가 아니거나, 서로 다르면 아무것도 쓰지 않고 종료 1** — 그림이 실행 기록과 다른
 계산이 되지 않게 한다. 그림(.png)과 곡선 좌표(.json)는 둘 다 임시 파일로 끝까지 만든 뒤에만 함께 바꾸고, 바꾸는 중에 하나라도
-실패하면 원래 쌍으로 되돌린다.
+실패하면 원래 쌍으로 되돌린다. 같은 출력 쌍에 다른 작성이 진행 중이면(목적지 옆 잠금 파일 ``.<이름>.lock``) 아무것도 쓰지 않고
+멈춘다 — 두 작성의 그림과 좌표가 섞이지 않게 한다.
 
     python scripts/plot_qini.py <결과 폴더> --out docs/assets/qini_curve.png
 """
@@ -86,17 +87,49 @@ def _temp_beside(dest: Path, suffix: str = ".tmp") -> Path:
     return Path(name)
 
 
+def _lock_beside(dest: Path) -> Path:
+    """목적지 옆 잠금 파일을 **새로** 만든다. 이미 있으면 다른 작성이 진행 중이므로 멈춘다(기다리지 않는다)."""
+    lock = dest.parent / f".{dest.name}.lock"
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    except FileExistsError:
+        raise SystemExit(
+            f"{dest} 에 다른 작성이 진행 중이다({lock} 있음) — 아무것도 쓰지 않았다. "
+            "진행 중인 작성이 없는데 남은 잠금이면 그 파일을 지우고 다시 실행한다"
+        ) from None
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(f"{os.getpid()}\n")
+    except BaseException:
+        lock.unlink(missing_ok=True)
+        raise
+    return lock
+
+
 def publish_pair(write_png, payload: dict, png: Path, coords: Path) -> None:
     """그림과 좌표를 **둘 다** 바꾸거나 **둘 다** 그대로 둔다.
 
-    두 목적지가 디렉터리면 아무것도 쓰기 전에 멈춘다. 두 파일을 목적지 옆 임시 파일로 끝까지 쓴 뒤, 기존 파일을 옆으로 옮겨 두고
-    차례로 바꾼다. 바꾸는 중 실패하면 이미 바꾼 것을 지우고 옮겨 둔 원본을 되돌린다.
+    두 목적지가 디렉터리면 아무것도 쓰기 전에 멈춘다. 그다음 두 목적지의 잠금 파일을 차례로 새로 만든다 — 하나라도 이미 있으면
+    같은 쌍에 다른 작성이 진행 중이므로 잡은 잠금을 놓고 아무것도 쓰지 않고 멈춘다. 잠금을 쥔 동안에만 두 파일을 목적지 옆 임시
+    파일로 끝까지 쓰고, 기존 파일을 옆으로 옮겨 두고, 차례로 바꾼다. 바꾸는 중 실패하면 이미 바꾼 것을 지우고 옮겨 둔 원본을
+    되돌린다. 확인 · 백업 · 교체 · 되돌리기가 모두 잠금 안에서 끝난 뒤에 잠금을 지운다.
     """
     for dest in (png, coords):
         if dest.is_dir():
             raise SystemExit(f"{dest} 는 디렉터리다 — 아무것도 쓰지 않았다")
     png.parent.mkdir(parents=True, exist_ok=True)
     coords.parent.mkdir(parents=True, exist_ok=True)
+    locks: list[Path] = []
+    try:
+        for dest in (png, coords):
+            locks.append(_lock_beside(dest))
+        _publish_locked(write_png, payload, png, coords)
+    finally:
+        for lock in reversed(locks):
+            lock.unlink(missing_ok=True)
+
+
+def _publish_locked(write_png, payload: dict, png: Path, coords: Path) -> None:
     temps: list[Path] = []
     backups: list[tuple[Path, Path]] = []
     replaced: list[Path] = []

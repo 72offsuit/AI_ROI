@@ -1,4 +1,4 @@
-"""`scripts/plot_qini.py` — 기록과 대조하는 Qini 검사, 그림 · 좌표 쌍의 함께 쓰기(#349 리뷰).
+"""`scripts/plot_qini.py` — 기록과 대조하는 Qini 검사, 그림 · 좌표 쌍의 함께 쓰기와 같은 쌍 동시 작성 거부(#349 리뷰).
 
 실제 실행 결과 폴더는 쓰지 않는다. 작은 합성 배정 · 결과 · 예측으로 검사 분기만 확인한다.
 """
@@ -148,6 +148,50 @@ class PublishPair(unittest.TestCase):
         self.assertEqual(self.png.read_bytes(), b"old-png")
         self.assertEqual(json.loads(self.coords.read_text(encoding="utf-8")), {"old": True})
         self.assertEqual(self._leftovers(), [])
+
+    def test_second_writer_on_same_pair_is_rejected_not_mixed(self):
+        """#349 2차 리뷰 반례: A 가 그림을 설치한 직후 B 가 같은 쌍에 쓰면, 예전에는 둘 다 성공하고 그림 B · 좌표 A 가 남았다."""
+        self.png.write_bytes(b"old-png")
+        self.coords.write_text('{"old": true}', encoding="utf-8")
+        real_replace = os.replace
+        started, second = [], []
+
+        def pausing(src, dst):
+            real_replace(src, dst)
+            if not started and Path(dst) == self.png and Path(src).name.endswith(".tmp"):
+                started.append(src)  # A 가 그림을 설치한 직후 — 좌표는 아직 옛것
+                try:
+                    pq.publish_pair(lambda tmp: tmp.write_bytes(b"png-B"), {"w": "B"}, self.png, self.coords)
+                    second.append("succeeded")
+                except SystemExit as exc:
+                    second.append(str(exc))
+
+        with mock.patch.object(pq.os, "replace", side_effect=pausing):
+            pq.publish_pair(lambda tmp: tmp.write_bytes(b"png-A"), {"w": "A"}, self.png, self.coords)
+        self.assertEqual(len(second), 1)
+        self.assertNotEqual(second[0], "succeeded", "두 번째 작성이 성공하면 그림과 좌표가 섞일 수 있다")
+        self.assertIn("진행 중", second[0])
+        self.assertEqual(self.png.read_bytes(), b"png-A")
+        self.assertEqual(json.loads(self.coords.read_text(encoding="utf-8")), {"w": "A"})
+        self.assertEqual(self._leftovers(), [])
+
+    def test_existing_lock_on_either_file_writes_nothing(self):
+        for held in (self.png, self.coords):
+            with self.subTest(held=held.name):
+                self.png.write_bytes(b"old-png")
+                self.coords.write_text('{"old": true}', encoding="utf-8")
+                lock = held.parent / f".{held.name}.lock"
+                lock.write_text("other\n", encoding="utf-8")
+                try:
+                    with self.assertRaises(SystemExit) as caught:
+                        pq.publish_pair(lambda tmp: tmp.write_bytes(b"new-png"), {"a": 1}, self.png, self.coords)
+                    self.assertIn("진행 중", str(caught.exception))
+                    self.assertEqual(self.png.read_bytes(), b"old-png")
+                    self.assertEqual(json.loads(self.coords.read_text(encoding="utf-8")), {"old": True})
+                    # 남의 잠금은 그대로 두고, 먼저 잡은 자기 잠금은 놓는다.
+                    self.assertEqual(self._leftovers(), [lock.name])
+                finally:
+                    lock.unlink()
 
     def test_non_finite_payload_writes_nothing(self):
         self.png.write_bytes(b"old-png")
