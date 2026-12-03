@@ -1,11 +1,13 @@
 """생성 데이터 유의미성 검증 — 실현 이벤트 로그 ↔ 외부 stylized fact F1~F17.
 
-`docs/research/data_grounding.md` §4 의 표를 그대로 코드로 옮긴다.
+`docs/simulator_generation.md` §7.4 의 표(시뮬 팀 내부, #338 로 공유 문서 `docs/research/data_grounding.md` §4 에서
+옮김)를 그대로 코드로 옮긴다. 관측 통계 F1~F11 · F13 띠는 공개판 `docs/research/realism_public.json` 의
+`reference.band` 에도 실린다(공개 유지). 가드레일 · 처치 효과 띠(F12 · F14~F16)는 공개 문서(`data_grounding.md` · 공개판)에 싣지 않는다.
 
-원칙 (§4)
+원칙 (§7.4)
 - "유의미하다"를 모수로 증명하지 않는다. **실현 이벤트 로그에서 집계한 값**이 외부
   실데이터의 stylized fact 를 재현하는지로 본다.
-- 통과 띠는 §4 표 그대로다. 결과를 본 뒤 바꾸지 않는다 (`BANDS` 는 문서의 사본이다).
+- 통과 띠는 §7.4 표 그대로다. 결과를 본 뒤 바꾸지 않는다 (`BANDS` 는 문서의 사본이다).
 - AI 성능 지표(AUC·Qini 등)는 넣지 않는다. `results/`·`src/decision/` 을 읽지 않는다.
 - 외부 쪽 집계(`scripts/research/instacart_stats.py`·`cj_stats.py`·`cj_label.py`)와
   **같은 정의**로 우리 로그를 센다 — 정의 차이가 거짓 불일치를 만들지 않게.
@@ -79,7 +81,7 @@ DASHBOARD_VERDICT = {
 }
 
 
-# ── 기준값 — data_grounding.md §4 표의 사본. 결과를 본 뒤 바꾸지 않는다 ─────────────
+# ── 기준값 — simulator_generation.md §7.4 표(시뮬 팀 내부, #338)의 사본. 결과를 본 뒤 바꾸지 않는다 ──
 
 @dataclass(frozen=True)
 class Spec:
@@ -984,7 +986,7 @@ def build_report(ctx: Context, *, events_root: str | None = None, lineage: str |
             "guardrail": ctx.guardrail is not None,
         },
         "rules": {
-            "bands_from": "docs/research/data_grounding.md §4 (GATE 1 전 고정, 결과를 보고 바꾸지 않는다)",
+            "bands_from": "docs/simulator_generation.md §7.4 (시뮬 팀 내부, #338 · GATE 1 전 고정, 결과를 보고 바꾸지 않는다)",
             "borderline": "띠 밖이지만 가까운 경계값의 ±20% 이내",
             "multi_part": "여러 값을 판정하는 항목은 모든 값이 계산돼야 판정한다(가장 나쁜 판정을 따른다)",
             "excluded": "AI 성능 지표(AUC·Qini 등)는 넣지 않는다",

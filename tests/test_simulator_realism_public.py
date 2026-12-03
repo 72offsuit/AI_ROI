@@ -24,8 +24,23 @@ class RealismPublicTest(unittest.TestCase):
         self.assertEqual([m["id"] for m in public["metrics"]], [f"F{i}" for i in (*range(1, 12), 13)])
         self.assertTrue(all("secret" not in m for m in public["metrics"]))
         self.assertEqual(public["source"], {"random_seed": "42"})
-        self.assertEqual(public["rules"], {"bands_from": "x"})
+        self.assertEqual(public["rules"], {"bands_from": rp.PUBLIC_BANDS_FROM})
         self.assertEqual(public["summary"]["pass"], 12)
+
+    def test_bands_from_is_fixed_text_not_the_report_path(self):
+        internal = "docs/simulator_generation.md §7.4 (시뮬 팀 내부)"
+        for name, mutate in {
+            "internal path": lambda r: r["rules"].update(bands_from=internal),
+            "missing": lambda r: r["rules"].pop("bands_from"),
+            "no rules": lambda r: r.pop("rules"),
+        }.items():
+            report = copy.deepcopy(_report())
+            mutate(report)
+            with self.subTest(name):
+                public = rp.make_public(report)
+                self.assertEqual(public["rules"]["bands_from"], rp.PUBLIC_BANDS_FROM)
+                self.assertNotIn("simulator_generation", json.dumps(public, ensure_ascii=False))
+        self.assertIsNone(rp.FORBIDDEN.search(rp.PUBLIC_BANDS_FROM))
 
     def test_refuses(self):
         cases = {
@@ -50,6 +65,7 @@ class RealismPublicTest(unittest.TestCase):
             "nested arm": lambda r: r["metrics"][0]["synthetic"].update(lift={"T3": 1}),
             "local path": lambda r: r["metrics"][0].update(note="/Users/x/realism_report.json"),
             "exception note": lambda r: r["metrics"][0].update(note="KeyError: 'x'"),
+            "internal doc path": lambda r: r["metrics"][0].update(note="docs/simulator_generation.md §7.4 참고"),
         }
         for name, mutate in cases.items():
             report = copy.deepcopy(_report())
@@ -63,6 +79,9 @@ class RealismPublicTest(unittest.TestCase):
         self.assertEqual([m["id"] for m in public["metrics"]], list(rp.PUBLIC_IDS))
         scanned = {k: v for k, v in public.items() if k != "scope"}
         self.assertFalse([s for s in rp._strings(scanned) if rp.FORBIDDEN.search(s)])
+        # bands_from · scope 가 말하는 대로 관측 통계 띠가 각 항목에 실려 있다.
+        self.assertEqual(public["rules"]["bands_from"], rp.PUBLIC_BANDS_FROM)
+        self.assertTrue(all("band" in m["reference"] for m in public["metrics"]))
 
     def test_regenerating_committed_file_is_byte_identical(self):
         committed = REPO / "docs" / "research" / "realism_public.json"
