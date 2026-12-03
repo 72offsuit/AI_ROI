@@ -577,6 +577,11 @@
       "why": "스프린트 1(#148) 실데이터 기준 통계 재현 스크립트. 리드 소유"
     },
     {
+      "pattern": "scripts/research/simulator_generation_eda.py",
+      "owner": "team",
+      "why": "#302 · #330. 내부 문서 docs/simulator_generation.md §8(생성 데이터 EDA) 표 재현 — 생성 라벨을 읽어 시스템 팀 must_not_read. 결과 파일은 저장소에 두지 않는다"
+    },
+    {
       "pattern": "requirements-ml.txt",
       "owner": "phillip",
       "why": "선택 의존성(torch, Churn GRU · #144). CI 비대상 — requirements.txt · requirements-dev.txt 와 같은 소유자"
