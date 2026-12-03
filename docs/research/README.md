@@ -14,3 +14,4 @@
 | `reference_stats.md` · `reference_stats.json` | 공개 실데이터 4종(UCI Online Retail II · Hillstrom · Lenta · X5) 직접 집계 — 구매 간격·객단가 분포 적합, Pareto·지니, 이탈 비율, 처치 ATE·CI, 세그먼트별 음수 ATE 탐색 |
 | `../../scripts/research/compute_reference_stats.py` | 위 집계 재현 (입력 경로 인자, 약 1분) |
 | `realism_report.md` · `realism_report.json` | 실현 데이터 ↔ stylized fact F1~F17 판정 (`scripts/research/realism_check.py`). ⚠ **F16 은 ground truth(잠재결과 4분면) 집계값**이다 — 시스템 팀은 F16 을 모델 개발 근거로 쓰지 않는다 |
+| `customer_model_rationale.md` | 고객 · 고객군 정의 근거(SRS DOC-007 · PRD §5.4 · §17.1, #225) — 가정한 회사 상황, 참고 자료, 고객군별 가정 행동, 생성 수치의 점검 흐름. 공개 문서(숨은 값 없음) |
