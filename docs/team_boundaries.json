@@ -63,6 +63,7 @@
         "dashboard/fixtures/sprint-v0/realism_report.json",
         "docs/simulator_generation.md",
         "scripts/research/our_mix.py",
+        "scripts/research/simulator_generation_eda.py",
         "docs/research/computed/research_ourmix_out.txt",
         "scripts/research/realism_check.py",
         "tests/test_simulator_realism_check.py"
