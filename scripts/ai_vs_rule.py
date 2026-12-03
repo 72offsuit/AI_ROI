@@ -292,24 +292,27 @@ def _run_root(run_meta: Mapping[str, Any], run_id: str) -> Path:
     return root
 
 
-def _inside(path: Any, base: Path) -> bool:
-    """`base` 아래인가 — 기록된 경로 그대로(링크를 풀지 않고) 보고, `base` 부터 그 경로까지 어느 성분도 링크가 아니어야 한다.
+def _inside(path: Any, data_root: Path, area: str) -> bool:
+    """이 실행의 데이터 폴더 `data_root` 의 `area`(`branches` · `assignments`) 아래인가 — 기록된 경로 그대로(링크를 풀지
+    않고) 보고, **데이터 폴더 자신부터** `area` 를 거쳐 그 경로까지 어느 성분도 링크가 아니어야 한다.
 
-    링크를 먼저 풀면(`resolve`) 묶음 루트가 링크여도 통과했다(#344 3차 리뷰).
+    - 링크를 먼저 풀면(`resolve`) 묶음 루트가 링크여도 통과했다(#344 3차 리뷰).
+    - 검사를 `area` 에서 시작하면 데이터 폴더(`<실행 ID>`) 자체를 다른 곳으로 옮기고 그 자리에 링크를 걸어도 통과했다(#344 4차
+      리뷰). 데이터 폴더보다 위(예: macOS 의 `/var` → `/private/var`)는 DR-226 H3 경로 계약 밖이다.
     """
     target = Path(str(path))
     if not target.is_absolute():
         return False
     try:
-        relative = target.relative_to(base)
+        relative = target.relative_to(data_root / area)
     except ValueError:
         return False
     if ".." in relative.parts:
         return False
-    current = Path(base)
+    current = Path(data_root)
     if current.is_symlink():
         return False
-    for part in relative.parts:
+    for part in (area, *relative.parts):
         current = current / part
         if current.is_symlink():
             return False
@@ -731,7 +734,7 @@ def strategy_assignment(path: Any, strategy: str, t2: datetime, data_root: Path,
     """분기 배정 파일 — 생산자(`run_sprint`)가 쓰는 머리(`kind` · `strategy_id` · `includes_control` · 배정 시각 = t2)와
     이 실행의 데이터 폴더 `assignments/` 아래(링크 없이)인지, 그리고 그 분기 원본(내용 지문 검증을 거친 읽기)의 처치
     노출과 같은지 본다."""
-    if not _inside(path, data_root / "assignments"):
+    if not _inside(path, data_root, "assignments"):
         raise Unavailable("assignment_outside_run", str(path))
     data = _read_coded(path, "assignment")
     if data.get("kind") != "strategy_branch":
@@ -956,7 +959,7 @@ def load_balance_inputs(run_meta: Mapping[str, Any], run_id: str,
     if not isinstance(rct_path, str):
         raise Unavailable("rct_record_missing", "run_meta.assignment_files.rct 가 없다")
     t1, t2 = _timeline(run_meta)
-    if not _inside(rct_path, _run_root(run_meta, run_id) / "assignments"):
+    if not _inside(rct_path, _run_root(run_meta, run_id), "assignments"):
         raise Unavailable("rct_outside_run", rct_path)
     rct = _read_coded(rct_path, "rct")
     if rct.get("kind") != "exploration_rct":
@@ -1072,7 +1075,8 @@ def read_content(details: Mapping[str, Any], run_meta: Mapping[str, Any], compar
             raise InputError(f"{strategy} 의 분기 원본 · 묶음 경로가 기록에 없다")
         records[strategy] = record
 
-    # ③-가 교환 묶음 — 원본을 읽기 전에(빠르다). 이 실행의 데이터 폴더 `branches/` 아래, 링크 없이(#344 3차 리뷰).
+    # ③-가 교환 묶음 — 원본을 읽기 전에(빠르다). 이 실행의 데이터 폴더 `branches/` 아래, 데이터 폴더 자신부터 링크 없이
+    # (#344 3 · 4차 리뷰).
     data_root, root_why = run_data_root(run_meta, run_id)
     snapshots: dict[Path, tuple[Any, Any]] = {}
     digests: dict[str, str | None] = {}
@@ -1081,8 +1085,8 @@ def read_content(details: Mapping[str, Any], run_meta: Mapping[str, Any], compar
         given = Path(str(record["bundle_root"]))
         if data_root is None:
             digest, why = None, root_why
-        elif not _inside(given, data_root / "branches"):
-            digest, why = None, "교환 묶음 경로가 이 실행의 데이터 폴더(branches/) 아래가 아니거나 링크를 거친다"
+        elif not _inside(given, data_root, "branches"):
+            digest, why = None, "교환 묶음 경로가 이 실행의 데이터 폴더(branches/) 아래가 아니거나, 데이터 폴더부터 묶음까지 링크를 거친다"
         else:
             if given not in snapshots:
                 snapshots[given] = bundle_snapshot(given)

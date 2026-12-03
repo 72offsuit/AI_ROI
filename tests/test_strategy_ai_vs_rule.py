@@ -514,6 +514,20 @@ class ProvenanceTests(unittest.TestCase):
                 self.assertEqual("run_root_unbound",
                                  self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
 
+    def test_a_linked_run_data_folder_makes_rct_unavailable(self) -> None:
+        """#344 4차 리뷰(P2) — `<실행 ID>` 폴더를 옮기고 그 자리에 링크를 걸면, 링크를 거친 RCT 배정이 통과했다."""
+        with tempfile.TemporaryDirectory() as tmp:
+            run_meta, exposures, results = _balance_fixture(tmp)
+            self.m.load_balance_inputs(run_meta, RID, exposures, results)   # 대조군: 링크 전에는 통과
+            moved = Path(tmp) / "moved"
+            (Path(tmp) / RID).rename(moved)
+            os.symlink(moved, Path(tmp) / RID)
+            self.assertEqual("rct_outside_run",
+                             self._code(lambda: self.m.load_balance_inputs(run_meta, RID, exposures, results)))
+            self.assertEqual("rct_outside_run",
+                             self.m.nonblocking("balance", lambda: self.m.load_balance_inputs(
+                                 run_meta, RID, exposures, results))["reason_code"])
+
     def test_feature_file_must_be_the_recorded_bytes(self) -> None:
         """#344 2차 리뷰 — 같은 경로의 Parquet 를 바꾸면 run_meta 에 원래 지문이 남아 있어도 Balance 판정이 달라졌다."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -655,6 +669,16 @@ class AtStr01Tests(unittest.TestCase):
                 comparison, run_meta, exposures = _at_fixture(tmp)
                 edit(comparison, run_meta)
                 self.assertEqual(code, self._code(comparison, run_meta, exposures), code)
+
+    def test_a_linked_run_data_folder_makes_assignments_unavailable(self) -> None:
+        """#344 4차 리뷰(P2) — 데이터 폴더 자체가 링크면 분기 배정 파일도 이 실행의 것이라 할 수 없다 → 확인 불가."""
+        with tempfile.TemporaryDirectory() as tmp:
+            comparison, run_meta, exposures = _at_fixture(tmp)
+            self.assertTrue(self._check(comparison, run_meta, exposures)["met"])   # 대조군
+            moved = Path(tmp) / "moved"
+            (Path(tmp) / RID).rename(moved)
+            os.symlink(moved, Path(tmp) / RID)
+            self.assertEqual("assignment_outside_run", self._code(comparison, run_meta, exposures))
 
     def test_missing_evidence_is_unavailable_not_unmet(self) -> None:
         """#344 3차 리뷰(P2) — 계획 비용만 빠져 재계산이 판정하지 못해도 '검사를 마친 미충족'으로 나왔다."""
@@ -1085,6 +1109,28 @@ class AnalyzeOrderAndBlindTests(unittest.TestCase):
                 self.assertIn("링크", read["content"]["S5"]["problem"], how)
                 self.assertIsNone(read["bundle_digests"]["S5"], how)
                 self.assertTrue(read["content"]["S1"]["match"], how)
+
+    def test_a_linked_run_data_folder_stops_the_bundle_check(self) -> None:
+        """#344 4차 리뷰(P2) — blind 지문을 낸 뒤 `<실행 ID>` 폴더를 옮기고 그 자리만 링크로 바꾸면, 메타데이터 · 게시 지문을
+        그대로 둔 `--out` 이 종료 0 으로 주 구간을 냈다. 이제 원본을 읽기 전에 세 묶음 모두 불일치(1)이고 지문을 내지 않는다."""
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._run_dir(tmp)
+            digests = self._digests(tmp)   # 링크 전 게시 지문 — 실제 사용 바이트와 같다
+            moved = Path(tmp) / "moved"
+            (Path(tmp) / RID).rename(moved)
+            os.symlink(moved, Path(tmp) / RID)
+            with mock.patch.object(self.m, "read_history", side_effect=AssertionError("원본을 읽으면 안 된다")):
+                code, written, _ = self._out(tmp, run, digests)
+                self.assertEqual(self.m.EXIT_MISMATCH, code)
+                self.assertEqual("content_mismatch", written["outcome"])
+                self.assertNotIn("comparisons", written)
+                for strategy in self.m.ANALYZED_BRANCHES:
+                    self.assertFalse(written["content"][strategy]["match"], strategy)
+                    self.assertIn("데이터 폴더부터", written["content"][strategy]["problem"], strategy)
+                    self.assertIsNone(written["bundle_digests"][strategy], strategy)
+                code, out, err = self._main([str(run), "--blind"])
+            self.assertEqual(self.m.EXIT_MISMATCH, code)
+            self.assertEqual(self.m.BLIND_MESSAGES[self.m.EXIT_MISMATCH], err.strip())
 
     def test_wrong_bundle_digest_stops_before_reading_raw(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
