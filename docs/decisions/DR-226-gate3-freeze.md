@@ -473,8 +473,12 @@ H2)의 명부를 쓴다. 그 실행은 동결 모델을 불러오기만 하고(�
   메타데이터 필드(`models_loaded_from` · 네 평가 기록의 `model_source` · `loaded_from` · `model_sha256` · `trained_run` · `status`,
   `run_meta` 의 `seed` · `provenance`, `strategy_comparison.status`, `branch_invariance` 의 `status` · `result` · `complete`), `--blind` 출력.
 - 12/03 19:35:56 KST 에 리드가 `--out` 결과(`ai_vs_rule.json` 전체 — 일곱 전략 표 포함)를 열었다(개봉). 그 뒤 그 수치를 발표 자료에
-  넣었다. `run.out` · 대시보드 · 결과 폴더의 평가 파일 지표(`churn_eval.json` 등)는 개봉 뒤에도 열지 않았다. 과제 Test 적격성 필드
-  (`split_roster` 의 `status` · `official_test` · 지문)와 예산 기록(`budget`)은 개봉 뒤 이 기록을 쓰려고 읽었다.
+  넣었다. 과제 Test 적격성 필드(`split_roster` 의 `status` · `official_test` · 지문)와 예산 기록(`budget`)은 개봉 뒤 이 기록을
+  쓰려고 읽었다.
+- 12/03 20시 이후(개봉 뒤) 과제 산출물 문서와 발표 자료를 쓰려고 Final Holdout 결과 폴더의 `ab_test.json` · `uplift_eval.json`
+  (처치별 평균 효과 · Qini · 상위 묶음 효과) · `segments.json` · `budget_allocation.json` 을 읽었다. 같은 목적으로 개발 실행의
+  `churn_eval.json` · `uplift_eval.json` · `clv_eval.json`(모델 선택 지표)도 읽었다. Final Holdout 의 `churn_eval.json` 은 상태 필드만
+  봤고 지표는 열지 않았다. `run.out` · 대시보드도 열지 않았다. 과제 Test(H4) 지표는 아직 아무도 내지 않았다.
 - 11/16 사전 실행에서 S0~S5 결과가 보인 적이 있다(#274 노출 기록). 주 비교 S5 − S1 은 PRD · SRS 가 정한 "Full AI 대 규칙" 비교이고,
   그 실행의 결과로 정한 것이 아니다.
 
@@ -518,8 +522,9 @@ GATE 4 실행 뒤 여기에 적는다. 적을 것은 다음과 같다. 기록을
 | 보조 비교 S6 − S1 | 점추정 −4,651,947원 · 95% 구간 [−6,950,297 · −2,325,933] · `cheaper_and_worse`. 판정 문장에 쓰지 않는다(다중성 보정 없음) |
 | AT-STR-01 | 충족 — S6 대상 7,905 = S1 대상 7,905 · S6 계획 비용 17,442,220 ≤ C_rule 55,572,150 · 실행 기록과 같은 판정 |
 | C_rule | 개발 실행 55,459,670원 · Final Holdout 55,572,150원(S1 계획 비용 — 쿠폰 전량 사용을 가정한 상한) |
-| Balance Check(공변량) | 24/24 통과(\|SMD\| < 0.1) · 팔 T0 12,952 · T1 3,239 · T2 3,238 · T3 3,238 · T4 3,238 · Feature 행 없는 고객 0 → uplift 해석 "판정 가능" |
-| 페르소나 균형(시뮬 팀) | **통보 대기** — 미충족이면 uplift 해석에 "판정 불가"를 붙인다(H3). 전략 비교 판정은 그대로다 |
+| Balance Check(공변량) | **충족** — 24/24 통과(\|SMD\| < 0.1) · 팔 T0 12,952 · T1 3,239 · T2 3,238 · T3 3,238 · T4 3,238 · Feature 행 없는 고객 0 |
+| 페르소나 균형(시뮬 팀) | **통보 대기** — H3 는 실행 뒤 · 판정을 열기 **전에** 확인하도록 정했지만 **확인하지 않고 개봉했다(절차 누락).** 시뮬 팀에 넘길 t1 탐색 RCT 실행의 run_id 도 개봉 시점(12/03 19:35:56)까지 넘기지 않았다. 통보를 받으면 시각과 함께 여기 적는다 |
+| uplift 해석 | **미확정** — 공변량 충족 · 페르소나 통보 대기. 페르소나가 미충족이면 "판정 불가"다(H3). 이 항목은 uplift 해석에만 걸리고, 전략 비교(주 · 보조) 판정에는 걸리지 않는다(H3 — 같은 고객을 분기한 비교) |
 | "확인 불가" 점검 | 없음(Balance · AT-STR-01 모두 `checked`, 사유 코드 없음) |
 | 선행 조건 1~4 | 같은 실행(run_id 일치) · B-9 `same` · 분기 원본 · 교환 묶음 내용 일치 · identity 일치(S1 · S5 · S6 모두 고객 합 − 고정비 = 측정 합계 = 기록) |
 
@@ -530,10 +535,12 @@ GATE 4 실행 뒤 여기에 적는다. 적을 것은 다음과 같다. 기록을
 | RUN_ID · seed | `SP-20261203-160853-f81e0e1d` · 20260910 |
 | 실행 커밋 | `28394abddb14293cae426cca615fa9f037512883`(= `gate3-frozen`) · `require_clean` · 실행 중 변경 없음 |
 | 실행 | 2026-12-03 16:08:52 → 18:45:29 KST · 종료 0 · `run.err` 0바이트 · 자리 `runs/gate4-holdout`(링크 없는 실제 경로) |
-| 실행 전 | 동결 경로 diff(`ac9dbe3` 대비) 종료 0 · 모델 묶음 9파일 `OK` · 종료 0 · DR-170 절차 1(실행 직전): 상태 조회 0바이트 · `verify_head` = `28394ab…` · `verify` = `match` |
+| 실행 전 | 동결 경로 diff(`ac9dbe3` 대비) 종료 0 · 모델 묶음 9파일 `OK` · 종료 0 |
+| DR-170 절차 1(실행 직전 묶음) | 실행 스크립트가 본 실행 바로 앞에서 세 명령을 이어 돌리고, 하나라도 어긋나면 실행하지 않게 했다. ① `git status --porcelain=v1 -z --untracked-files=all --ignore-submodules=all` **종료 0 · 출력 0바이트** ② `git rev-parse HEAD` = `28394abddb14293cae426cca615fa9f037512883` ③ `python -m src.orchestration.gate2_lock verify` **종료 0 · `status: match`**(`mismatched: []` · `not_in_record: []`). 기록 파일 수정 시각 16:08:52 KST = 실행 시작 시각. 명령 · 출력 전체와 sha256: [#346 증거 코멘트](https://github.com/72offsuit/AI_ROI/pull/346#issuecomment-7376824051) |
 | 현재 트리 GATE 1 대조(DR-170 H-B1P) | **태그 전 · 실행 직전에는 돌리지 않았다(절차 누락).** 실행 뒤(19:51) 같은 커밋 `28394ab` 을 깨끗하게 체크아웃한 worktree(상태 0바이트)에서 `build_freeze_status()['verification']` = `match`. 커밋과 트리가 같으므로 태그 · 실행 시점에 돌렸어도 같은 값이다. `ac9dbe3` 뒤 정본을 바꾼 PR 도 없다(동결 경로 diff 0). H-B1P 는 기각되지 않았고, 평가 **시점**이 정한 것과 다르다는 점을 여기 남긴다 |
 | 실행 뒤 모델 대조 | `models_loaded_from` jq `true` · 종료 0. churn · uplift · clv · clv_12m 네 기록 모두 `model_source = "loaded (재학습 없음)"` · `loaded_from` = H1 묶음 · `model_sha256` = H1 의 해당 `.pkl` 해시 · `trained_run = SP-20261201-202413-2de9fbc0` · `status = ok` |
-| DR-170 절차 3 | `provenance.repo_commit` = `verify_head` · 새 worktree(`28394ab` 전체 SHA)에서 상태 0바이트 · HEAD 일치 · `verify` = `match` |
+| DR-170 절차 3(판정 기록 조건) | 절차 1 묶음 있음 · 상태 조회 종료 0 · 0바이트 / `verify_head` = `provenance.repo_commit`(둘 다 `28394abddb14293cae426cca615fa9f037512883`) / `verify` 종료 0 · `match` / `provenance`: `require_clean = true` · `repo_worktree_dirty = false`(`repo_dirty_path_count = 0`) · `repo_changed_during_run = false` · `null_reason` 없음 · `simulator_worktree_dirty = false` — **모두 충족** |
+| 판정 재확인(DR-170 절차 3) | 실행이 끝난 뒤(18:46:21 KST) `git worktree add --detach` 에 새 경로와 `28394abddb14293cae426cca615fa9f037512883` 를 넘겨 만든 새 worktree 에서 절차 1 의 세 명령을 다시 돌렸다 — 상태 조회 **종료 0 · 0바이트** · HEAD = `repo_commit` · `verify` **종료 0 · `match`**. 출력은 실행 전 묶음과 바이트까지 같다(sha256 `a99dd33d…` 동일). 출력 전체: [#346 증거 코멘트](https://github.com/72offsuit/AI_ROI/pull/346#issuecomment-7376824051) |
 | seed 선행 확인 | 네 사람 모두 ① 결과를 본 적 없음 · ② 실행한 적 없음(리드 · 성환 12/02 · 민정 12/03 · 광진 12/03 13:15, #343) |
 | B-9 | `branch_invariance` 를 실행 뒤 따로 돌렸다(18:56 · 종료 0) — `status ok` · `result same` · `complete` · S0~S6. 본 실행에 들어 있지 않은 별도 명령이라 H2 의 명령 목록에는 없었다 |
 
@@ -546,7 +553,7 @@ GATE 4 실행 뒤 여기에 적는다. 적을 것은 다음과 같다. 기록을
 | `--out` | 19:28:08 → 19:35:33 KST · 종료 0 |
 | 개봉 | 리드(인성 — 에이전트가 실행) · **2026-12-03 19:35:56 KST** · 대상 `ai_vs_rule.json`. 그 전에 본 것은 「노출 기록」의 허용 목록뿐이다 |
 | 게시 < 개봉 | 19:26:51 < 19:35:56 → **개봉 전 고정 입증** |
-| 공식 분석 자리(H3) | Final Holdout 을 돌린 `gate3-frozen` worktree 그대로 · 커밋 `28394ab…` · `git status --porcelain --untracked-files=all` 0바이트(`--blind` 전 · `--out` 전 각각) · 동결 경로 diff 종료 0 |
+| 공식 분석 자리(H3) | Final Holdout 을 돌린 `gate3-frozen` worktree 그대로 · HEAD `28394abddb14293cae426cca615fa9f037512883` · 동결 경로 diff **종료 0**(`--blind` 전 18:56:37 · `--out` 전 19:28:08 각각). `git status --porcelain --untracked-files=all` 출력은 두 번 다 **0바이트**였다. **다만 그 명령의 종료 코드는 기록하지 않았다(절차 누락)** — 출력을 바로 `wc -c` 로 넘겨, 남은 것은 바이트 수뿐이다. 같은 명령 묶음에서 `git rev-parse HEAD` 가 전체 SHA 를 냈고 `git diff --quiet` 가 종료 0 이었으므로, 그 자리는 정상 Git worktree 였다(저장소가 아니면 `git diff` 도 128 로 끝난다). 사후 재확인(20:27:38 KST, 같은 worktree · 그 뒤 손대지 않음): 상태 조회 **종료 0 · 0바이트** · 동결 경로 diff 종료 0. 출력 전체: [#346 증거 코멘트](https://github.com/72offsuit/AI_ROI/pull/346#issuecomment-7376824051) |
 
 **과제 Test(H4)**
 
@@ -630,6 +637,13 @@ S3 의 점추정이 S5 보다 크다. 주 비교는 결과 전에 S5 − S1 로 
 | H4 입력 전달 조건을 #218 리드 정정과 맞추기(P2) | 「동결 실행 뒤 기록」 — 게시 → GATE 4 공식 개봉 기록 → 입력 전달 → 사전 등록 → 리드 승인 → ML-004 단회 평가. 전달물은 #218 정정 코멘트의 목록이고 라벨은 진입점이 S0 에서 복원한다. H2 첫 열람 대조와 세 모델 비교의 개봉 전 확정 요건은 그대로 |
 | (비차단) H2 의 광진 답 | 12/03 13:15 KST 의 두 답으로 고쳤다 |
 | (비차단) #344 한계의 상세 | `--blind` 종료 2 · `--out` 예외(JSON 없음), 별칭이 배정 경로에서만 다를 때와 묶음 경로까지 다를 때의 차이, 실제 생산자 표기는 미확인임을 적었다 |
+
+### #346 2차 리뷰(2026-12-03, `c53b5b0`)
+
+| 리뷰 | 바꾼 것 |
+|---|---|
+| GATE 2 사전 검증 · 판정 재확인의 증거를 판정 기록에(P2) | 「동결 실행 뒤 기록」 — DR-170 절차 1 묶음(세 명령 · 종료 코드 · 출력), 절차 3 의 판정 기록 조건(`provenance` 필드 값), 새 worktree 판정 재확인 출력을 행으로 나누고 출력 전체는 #346 증거 코멘트에 붙였다. 공식 분석 자리의 상태 조회는 종료 코드를 기록하지 않은 절차 누락을 그대로 적고, 같은 묶음의 근거와 사후 재확인을 함께 적었다 |
+| 페르소나 균형 전 uplift 해석은 미확정(P2) | 판정 표 — 공변량 충족 · 페르소나 통보 대기 · uplift 해석 미확정. 개봉 전에 확인하지 않은 절차 누락과, 영향이 uplift 해석에 한정된다는 것을 적었다 |
 
 ### #344 2차 리뷰에서 넘어온 것(2026-12-03, `ca002b9`)
 
