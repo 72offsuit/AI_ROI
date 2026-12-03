@@ -1,0 +1,343 @@
+# GATE 2 Lock 기록. **사람이 손으로 쓰지 않는다** — src/orchestration/gate2_lock.record() 가 쓴다.
+# 손으로 고치면 verify 가 mismatch 를 낸다. 해제 절차는 release_procedure(DR-170-gate2-lock).
+lock_record_version: gate2-lock/v1
+gate: GATE_2
+locked_at: '2026-12-03T13:14:19.891+09:00'
+locked_by: kwung0206
+decision_record: docs/decisions/DR-170-gate2-lock.md
+run:
+  run_id: SP-20261201-202413-2de9fbc0
+  results_dir_name: SP-20261201-202413-2de9fbc0
+  repo_commit: ac9dbe3e3d7b3475473d9931a830f56de29f718f
+  expected:
+    ref: gate1-sealed
+    commit: ac9dbe3e3d7b3475473d9931a830f56de29f718f
+  simulator_commit: ab420d1df4cf8e600d9cac2cb11adfdc8fc35ae4
+  simulator_version: sim-0.9
+  customer_seed: 42
+  num_customers: 50000
+  profile: reference
+  timeline:
+    start: '2025-01-01T00:00:00+09:00'
+    t1: '2025-11-09T00:00:00+09:00'
+    t2: '2025-12-21T00:00:00+09:00'
+    end: '2026-02-01T00:00:00+09:00'
+  arm_counts:
+    T0: 12978
+    T1: 3245
+    T2: 3245
+    T3: 3245
+    T4: 3244
+gate1_lock:
+  declaration: PARTIAL_FREEZE
+  locked_at: '2026-11-30T20:56:03.654+09:00'
+  locked_by: limtjdghks
+  simulator_commit: ab420d1df4cf8e600d9cac2cb11adfdc8fc35ae4
+  sha256: 2375a0a1815139ac310d51680acee39ad4b026197762997113727b8a74f283b9
+  canonical_files_at_run_commit:
+  - path: src/measurement/schema.py
+    recorded: 4b9dafcb4517e3e5590decae78ede8a834debb1fd65b8bc9fa38bcf24394b4b3
+    at_run_commit: 4b9dafcb4517e3e5590decae78ede8a834debb1fd65b8bc9fa38bcf24394b4b3
+    locked_items: []
+  - path: config/economic_config.yaml
+    recorded: 881907d6560e933b9a02cec0f7646260aac251785d02e1bef3cdaf10ed857832
+    at_run_commit: 881907d6560e933b9a02cec0f7646260aac251785d02e1bef3cdaf10ed857832
+    locked_items: []
+  - path: docs/event_schema.md
+    recorded: d83c1feb1f8d1282afa57942b1a3df1a3d2011de6538043180bec435c8e0454d
+    at_run_commit: d83c1feb1f8d1282afa57942b1a3df1a3d2011de6538043180bec435c8e0454d
+    locked_items: []
+  - path: docs/measurement_contract.md
+    recorded: f7f0131ceb11d7262210c9ca9a30fa52feca5697aae62e70e17a12ac59262697
+    at_run_commit: f7f0131ceb11d7262210c9ca9a30fa52feca5697aae62e70e17a12ac59262697
+    locked_items: []
+  - path: config/simulator_config.yaml
+    recorded: 9b322b6e92d5a6d6b05e392fcd9abdb234450c331572d2fee41678f973ccfb71
+    at_run_commit: 9b322b6e92d5a6d6b05e392fcd9abdb234450c331572d2fee41678f973ccfb71
+    locked_items:
+    - CUSTOMER_PERSONA_v1
+    - HIDDEN_TRAIT_RULE_v1
+    - BEHAVIOR_RULE_v1
+    - TREATMENT_RESPONSE_v1
+  not_locked:
+  - item: SERVICE_v1
+    status: OUT_OF_SCOPE
+    scope_note: 서비스 정의는 Ecommerce_Service 소관이고 이 저장소가 봉인할 수 없다. C1 범위 밖이다
+  - item: EVENT_SCHEMA_v1
+    status: PENDING
+    scope_note: Lock 범위는 events 테이블에 한정된다 (결정 D-8). 나머지 6개 테이블은 미정의 상태다. 22컬럼·16타입·Nullable
+      매트릭스가 확정되었고 tests/test_schema.py 가 assertEqual 로 고정하나, 실제 Lock 기록은 M-09 가 수행한다
+  - item: ECONOMIC_RULE_v1
+    status: PENDING
+    scope_note: '경제 규칙 상수 6블록과 유도 규칙 2건(D-16 discount · D-3 shipping)이 config/economic_config.yaml
+      에 확정되었다. 단 AI 투자 비용이 가정 기반 추정치이고(is_estimate: true) 환불 미차감 가정 A-REFUND 가 남아
+      있다'
+  - item: CHURN_DEFINITION_v1
+    status: PARTIAL
+    scope_note: ★ 이탈 판정 **방식**(고정 윈도우 · 운영 상태와 모델 라벨의 분리 · label_window_days=42)은
+      Lock 한다. **임계값 28/42/60 은 Lock 하지 않는다** — data_spec §5.1 확정 절차 ①~④가 시뮬레이터를 요구하고
+      C1 에 없다 (결정 D-5). 해당 지표는 unconfirmed + params_used 로 나간다
+  - item: KPI_DEFINITION_v1
+    status: PARTIAL
+    scope_note: ★ **계산 계약**(이름·계산식·모집단·기간·분모)은 GATE 1 에서 Lock 하고 **역할 배정**(Primary/Guardrail/Secondary)은
+      GATE 2 다 (결정 D-4). 그래서 metrics[].role 이 전부 none 이다 — 배정하지 않은 것이지 빠뜨린 것이 아니다
+baseline_rule:
+  names:
+  - group: baseline_rule
+    file: src/decision/strategies.py
+    name: S1_RULE
+    kind: value
+    sha256: 3ef84eae6b82bdcab2bacdc201b52f4b7f5c3f444ddd7b323bd76f9a4fae0e71
+  - group: baseline_rule
+    file: src/decision/strategies.py
+    name: plan_S0
+    kind: source
+    sha256: 8530eab6e800b47417ec67125d5001fb1019309f74ad9b65dcb5e14f46d96f5e
+  - group: baseline_rule
+    file: src/decision/strategies.py
+    name: s1_eligibility
+    kind: source
+    sha256: b3453026c688026df698d7363db36ed72f5bfb5b5eb7c53d7b1a6e1d60194c07
+  - group: baseline_rule
+    file: src/decision/strategies.py
+    name: plan_S1
+    kind: source
+    sha256: 081b950fdc1272f1758508831addf9ecceb743796b8afbfa813f9df29cf6a272
+  - group: baseline_rule
+    file: src/decision/strategies.py
+    name: within_eligible
+    kind: source
+    sha256: 5926a404323849a1f8127228b425f7ee1ce272a9f5d2894f2dd6d67b1a284848
+  - group: baseline_rule
+    file: src/decision/strategies.py
+    name: _missing
+    kind: source
+    sha256: b56f75cf39a9db1893e855987cf382b24d35e977743db4d20760f3abc8e500bf
+  - group: baseline_rule
+    file: src/decision/strategies.py
+    name: _as_mapping
+    kind: source
+    sha256: 647257b9731ba0797acb46b67b0318a47be166990124b9ef72b7d48867de9eeb
+  - group: baseline_rule
+    file: src/decision/strategies.py
+    name: REQUIRED_SCORES["S1"]
+    kind: value
+    sha256: 0414e19ade307c5234bd49615d946eb9184f538ff8600b81f83ec9f7e2b3ead2
+  - group: baseline_rule
+    file: src/orchestration/run_sprint.py
+    name: ELIGIBLE_MIN_TENURE_DAYS
+    kind: value
+    sha256: 39fa9ec190eee7b6f4dff1100d6343e10918d044c75eac8f9e9a2596173f80c9
+  - group: baseline_rule
+    file: src/orchestration/run_sprint.py
+    name: ELIGIBLE_MIN_ORDERS
+    kind: value
+    sha256: 6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b
+  - group: baseline_rule
+    file: src/orchestration/run_sprint.py
+    name: ELIGIBLE_MIN_DAYS_SINCE_PURCHASE
+    kind: value
+    sha256: 8527a891e224136950ff32ca212b45bc93f69fbb801c3b1ebedac52775f99e61
+  - group: baseline_rule
+    file: src/orchestration/run_sprint.py
+    name: _timestamps
+    kind: source
+    sha256: 96adfa1414e480186390b676f579ea8f0c89433e6944b014ef8336a9f71284f7
+  - group: baseline_rule
+    file: src/orchestration/run_sprint.py
+    name: _kst_dates
+    kind: source
+    sha256: 51c2233b27dda57f7fa6fcf6fca79313c088452244b976d7ba6df13d88bcaba5
+  - group: baseline_rule
+    file: src/orchestration/run_sprint.py
+    name: eligibility
+    kind: source
+    sha256: 8db2f278dc0c03b34c04dc557a947d0d965ffe0496f31b6316148448777beb76
+  - group: baseline_rule
+    file: src/orchestration/run_sprint.py
+    name: s1_inputs
+    kind: source
+    sha256: d82fae780417dc1e29d8827a1e65d672be203f04c75edd278d8a646622d930cf
+  tag:
+    tag: gate2-s1-rule
+    commit: ce05a66e0a0f0959283194b18136d555775a835c
+    names:
+      S1_RULE: same
+      plan_S0: same
+      s1_eligibility: same
+      plan_S1: same
+      within_eligible: absent
+      _missing: same
+      _as_mapping: same
+      REQUIRED_SCORES["S1"]: absent
+      ELIGIBLE_MIN_TENURE_DAYS: absent
+      ELIGIBLE_MIN_ORDERS: absent
+      ELIGIBLE_MIN_DAYS_SINCE_PURCHASE: absent
+      _timestamps: absent
+      _kst_dates: absent
+      eligibility: absent
+      s1_inputs: absent
+budget_cap:
+  names:
+  - group: budget_cap
+    file: src/decision/strategies.py
+    name: planning_costs
+    kind: source
+    sha256: b188cd9e5d92027c674f7831e43de757d556eb54a76f08b80f6f853e71408bef
+  - group: budget_cap
+    file: src/orchestration/run_sprint.py
+    name: C_RULE_DEFINITION
+    kind: value
+    sha256: 9404c5a293612dd8914b0adea42d8869642f904e52f5a1b57768dd7821ae44c3
+  - group: budget_cap
+    file: src/orchestration/run_sprint.py
+    name: plan_costs
+    kind: source
+    sha256: d9289a83dc0fc2e5c820d8759cf85c906cb6f7146e13bb428fe005b93ca8b793
+  - group: budget_cap
+    file: src/orchestration/run_sprint.py
+    name: assignment_planned_cost
+    kind: source
+    sha256: 4322b320507908acb14b4cdc8708acb7497b200bcead6727c93f0c2edd0c9680
+  - group: budget_cap
+    file: src/orchestration/run_sprint.py
+    name: resolve_budget
+    kind: source
+    sha256: 719bda6526e9be5fa84e33029914260b70f1083e711017da0987c466e5ad3596
+  c_rule_krw: 55459670.0
+  c_rule_definition: C_rule = S1(상한 없음) 배정의 계획 비용 합 = Σ planning_costs(처치 단가 + 메시지)
+    × 배정 수. 쿠폰 전량 사용 가정의 상한이고 캠페인 고정비는 넣지 않는다. S2~S5 도 같은 계획 비용으로 차감한다
+  source: 'C_rule = S1(상한 없음) 배정의 계획 비용 합 (planning_costs: 처치 단가 + 메시지, 쿠폰 전량 사용 가정
+    상한)'
+  planning_costs_krw:
+    T1: 3030.0
+    T2: 3030.0
+    T3: 7030.0
+    T4: 60.0
+    T0: 0.0
+  planning_costs_source: strategies.planning_costs — 처치 단가 + 메시지 비용(쿠폰 전량 사용 가정의 상한)
+baseline_results:
+  S0:
+    n_assigned: 0
+    n_targeted: 0
+    treatment_counts: {}
+    planned_cost_krw: 0
+    budget_krw: null
+    measured_economics:
+      status: ok
+      input_observation: ok
+      values:
+        revenue: 5760184900
+        cogs: 4246089001.0
+        shipping_subsidy: 0
+        message_cost: 0
+        coupon_cost: 0
+        campaign_fixed_cost: 0
+        marketing_cost: 0.0
+        contribution_profit: 1514095899.0
+  S1:
+    n_assigned: 7889
+    n_targeted: 7889
+    treatment_counts:
+      T3: 7889
+    planned_cost_krw: 55459670.0
+    budget_krw: null
+    measured_economics:
+      status: ok
+      input_observation: ok
+      values:
+        revenue: 5822710200
+        cogs: 4294303726.0
+        shipping_subsidy: 0
+        message_cost: 236670
+        coupon_cost: 2989000
+        campaign_fixed_cost: 100000
+        marketing_cost: 3325670.0
+        contribution_profit: 1528069804.0
+  files:
+    run_meta.json: d5ef919a37550b8388167da78bf38abcb1393b091f7316cda841da4a84515c4c
+    strategy_comparison.json: bfd55da8584f005121b4c80f293e474a1bee4d22085b15febaa5ccf6a8914ea9
+    branch_invariance.json: abdb18983de495f8f989d13d53e23fec6770ea458ef1e7ff668a351d1a377d55
+branch_invariance:
+  status: ok
+  result: same
+  complete: true
+  run_id: SP-20261201-202413-2de9fbc0
+  branches:
+  - S0
+  - S1
+  - S2
+  - S3
+  - S4
+  - S5
+  - S6
+  missing_branches: {}
+  groups:
+    non_eligible:
+      n_customers: 23079
+      n_differing:
+        S0: 0
+        S1: 0
+        S2: 0
+        S3: 0
+        S4: 0
+        S5: 0
+        S6: 0
+    untreated_eligible:
+      n_customers: 6039
+      n_differing:
+        S0: 0
+        S1: 0
+        S2: 0
+        S3: 0
+        S4: 0
+        S5: 0
+        S6: 0
+checks:
+- id: B-1
+  title: 실행 환경 = GATE 1 봉인(FULL_FREEZE 또는 조건부 PARTIAL_FREEZE · simulator_commit ·
+    정본 해시 전부, 실행 커밋 기준)
+  met: true
+  evidence: 실행 커밋 ac9dbe3e3d7b · declaration='PARTIAL_FREEZE' · simulator_commit ab420d1df4cf=ab420d1df4cf
+    · 정본 5/5 일치(LOCKED 정본 1개) · LOCKED 아님 SERVICE_v1=OUT_OF_SCOPE, EVENT_SCHEMA_v1=PENDING,
+    ECONOMIC_RULE_v1=PENDING, CHURN_DEFINITION_v1=PARTIAL, KPI_DEFINITION_v1=PARTIAL
+- id: B-2
+  title: 실행 커밋 = 지정한 커밋
+  met: true
+  evidence: repo_commit='ac9dbe3e3d7b3475473d9931a830f56de29f718f' · gate1-sealed='ac9dbe3e3d7b3475473d9931a830f56de29f718f'
+- id: B-3
+  title: 깨끗한 시작(--require-clean · 커밋 전 변경 없음)
+  met: true
+  evidence: require_clean=True · repo_worktree_dirty=False
+- id: B-4
+  title: 실행 중 저장소 변경 없음
+  met: true
+  evidence: repo_changed_during_run=False
+- id: B-5
+  title: 저장소 상태 조회 실패 없음
+  met: true
+  evidence: null_reason=None
+- id: B-6
+  title: 규모 FR-05 — T0 ≥ 10,000 · T1~T4 합 ≥ 10,000
+  met: true
+  evidence: T0=12,978 · T1~T4 합=12,979
+- id: B-7
+  title: S0 · S1 분기 ok · 같은 실행의 결과 파일에 S0 · S1 상세 · 실측 경제 지표
+  met: true
+  evidence: strategy_S0='ok' · strategy_S1='ok'
+- id: B-8
+  title: C_rule = S1 계획 비용(결과 파일 · 배정 수 × 단가와 일치, --budget-krw 아님)
+  met: true
+  evidence: C_rule=55459670.0 · 결과 파일 S1=55459670.0 · 배정 수 × 단가=55459670.0 · 출처 C_rule=True
+- id: B-9
+  title: 분기 간 대조 = same, 분기 S0·S1·S2·S3·S4·S5·S6 전부 · 내용 검증 근거 = 실행 당시 근거(DR-234 반증
+    조건)
+  met: true
+  evidence: status='ok' · result='same' · complete=True · 빠진 분기=[] · run_id='SP-20261201-202413-2de9fbc0'
+    · 내용 검증 S0·S1·S2·S3·S4·S5·S6 = 실행 당시 다이제스트와 같다
+- id: B-10
+  title: 기록할 지문 = 실행 커밋의 지문 = 지금 저장소
+  met: true
+  evidence: 지문을 낼 수 없는 이름 [] · 실행 커밋과 다른 이름 []
+release_procedure: 봉인한 이름 · C_rule 을 바꾸려면 사용자 승인 뒤 기록 판을 올리고 Baseline(S0 · S1)부터 전
+  전략을 다시 실행한다. 이 파일을 손으로 고치는 것으로 대체되지 않는다(DR-170-gate2-lock G3).

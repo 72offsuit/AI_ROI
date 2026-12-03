@@ -16,13 +16,12 @@
       "order_dow 0·1 = 17.56%·17.17%, 9~16시 주문 64.9%"
     ],
     "used_for": [
-      "purchase_cycle",
-      "purchase_cycle σ",
-      "구매율 이질성",
-      "Pareto 집중도",
-      "brand_loyalty",
-      "이탈 정의",
-      "요일 패턴",
+      "구매 주기 근거",
+      "구매율 이질성 근거",
+      "지출 집중도(Pareto) 근거",
+      "상품 재주문 근거",
+      "이탈 정의 근거",
+      "요일 패턴 근거",
       "§4 F1·F2·F3·F5·F6·F10"
     ]
   },
@@ -44,15 +43,13 @@
       "표적 캠페인(가구×캠페인 6,589쌍) 중 쿠폰 사용 12.02%(Type A 16.6%, B 6.5%, C 5.9%); 표적 가구 1,559 중 1년간 1회 이상 사용 26.3%"
     ],
     "used_for": [
-      "구매율 이질성",
-      "base_order_value σ",
-      "Pareto 집중도",
-      "이탈 정의",
-      "생성 이탈률 가드레일",
-      "쿠폰 사용률 가드레일",
-      "coupon_sensitivity",
-      "P1·P5 구성비(간접)",
-      "§4 F3·F5·F6·F7·F12·F13"
+      "구매율 이질성 근거",
+      "객단가 이질성 근거",
+      "지출 집중도(Pareto) 근거",
+      "이탈 정의 근거",
+      "이탈 라벨 비율(외부 집계)",
+      "쿠폰 사용 실데이터",
+      "§4 F3·F5·F6·F7·F13"
     ]
   },
   {
@@ -67,10 +64,10 @@
       "42% of US online shoppers: 'just browsing / not ready to buy'"
     ],
     "used_for": [
-      "cart_abandonment_propensity",
-      "shipping_fee_sensitivity",
-      "search_propensity",
-      "퍼널"
+      "장바구니 이탈 근거",
+      "배송비 반응 근거",
+      "탐색 행동 근거",
+      "퍼널 근거"
     ]
   },
   {
@@ -84,8 +81,8 @@
       "global average 2.68%; mobile 2.86%, desktop 2.23%"
     ],
     "used_for": [
-      "base_purchase_probability",
-      "퍼널 방문→구매"
+      "방문→구매 전환 근거",
+      "퍼널 근거"
     ]
   },
   {
@@ -99,8 +96,7 @@
       "\"The average shopping cart abandonment rate globally is 77.38%\" (% of items left in carts)"
     ],
     "used_for": [
-      "퍼널 장바구니 담기율",
-      "cart_abandonment_propensity"
+      "장바구니 담기 · 이탈 근거"
     ]
   },
   {
@@ -113,7 +109,7 @@
       "Food & Beverage add-to-cart 5월 약 13%, 이후 약 11%(코로나 시기, 검색 요약으로 확인)"
     ],
     "used_for": [
-      "퍼널 장바구니 담기율"
+      "장바구니 담기율 근거"
     ]
   },
   {
@@ -127,7 +123,7 @@
       "\"rates average about 70% across ecommerce\" (Last updated July 29, 2026)"
     ],
     "used_for": [
-      "cart_abandonment_propensity",
+      "장바구니 이탈 근거",
       "§4 F9"
     ]
   },
@@ -178,11 +174,11 @@
     "year": 2005,
     "type": "academic",
     "quoted_figures": [
-      "CDNOW r=0.243, α=4.414 (clvkit 재현 페이지로 확인); a=0.793, b=2.426 (DR-S2-hidden-trait-dist 의 2차 인용, 원 표 미확인)"
+      "CDNOW r=0.243, α=4.414 (clvkit 재현 페이지로 확인); a=0.793, b=2.426 (내부 결정 기록의 2차 인용, 원 표 미확인)"
     ],
     "used_for": [
-      "구매율 이질성",
-      "분포족(Gamma·Beta)"
+      "구매율 이질성 근거",
+      "분포 모형 문헌"
     ]
   },
   {
@@ -195,7 +191,7 @@
       "CDNOW p=6.25, q=3.74, γ=15.44(2차) → 고객 평균 거래액 CV 약 0.76(DR 계산)"
     ],
     "used_for": [
-      "base_order_value σ"
+      "객단가 이질성 근거"
     ]
   },
   {
@@ -210,8 +206,7 @@
       "딜 성향은 영역 특수적"
     ],
     "used_for": [
-      "price_sensitivity",
-      "coupon_sensitivity"
+      "가격 · 쿠폰 반응 문헌(방향)"
     ]
   },
   {
@@ -226,7 +221,7 @@
       "판에 따라 58%·60%(2015 comScore 판) 보도도 있음"
     ],
     "used_for": [
-      "shipping_fee_sensitivity",
+      "배송비 반응 근거",
       "무료배송 임계 효과",
       "§4 F8"
     ]
@@ -242,7 +237,7 @@
       "502일간 여러 배송비 스케줄 실험"
     ],
     "used_for": [
-      "shipping_fee_sensitivity",
+      "배송비 반응 근거",
       "무료배송 임계 효과"
     ]
   },
@@ -257,7 +252,7 @@
       "소비자는 배송비에 highly responsive; 무료배송 프로모션은 매출을 올리나 일부 세그먼트 무반응으로 수익성은 낮음"
     ],
     "used_for": [
-      "shipping_fee_sensitivity",
+      "배송비 반응 근거",
       "무료배송 임계 효과"
     ]
   },
@@ -286,9 +281,8 @@
       "신규 고객의 약 30%만 이탈한 장기 고객 수준으로 성장"
     ],
     "used_for": [
-      "객단가 페르소나 격차",
-      "생성 이탈률 가드레일",
-      "P6"
+      "코호트별 객단가 · 주문 수 격차 근거",
+      "활성 고객 감소 맥락"
     ]
   },
   {
@@ -303,8 +297,8 @@
       "매출 상위 10% VIP 중 \"59.4%는 5개월 내 추가 구매가 없는 것\""
     ],
     "used_for": [
-      "repurchase_propensity",
-      "purchase_cycle(일반 이커머스 대조)"
+      "재구매 근거",
+      "구매 주기 근거(일반 이커머스 대조)"
     ]
   },
   {
@@ -319,9 +313,9 @@
       "주이용 채널 쿠팡 32.7%, 컬리 8.4%"
     ],
     "used_for": [
-      "구매 빈도",
-      "base_order_value",
-      "purchase_cycle",
+      "구매 빈도 근거",
+      "객단가 근거",
+      "구매 주기 근거",
       "§4 F3·F4"
     ]
   },
@@ -338,8 +332,8 @@
       "주로 구매하는 플랫폼 쿠팡 55.4%, 컬리 8.6%(보도)"
     ],
     "used_for": [
-      "구매 빈도",
-      "base_order_value",
+      "구매 빈도 근거",
+      "객단가 근거",
       "§4 F4"
     ]
   },
@@ -369,7 +363,7 @@
     ],
     "used_for": [
       "배송비·무료배송 임계값",
-      "P6(간접)"
+      "신규 고객 유입 맥락"
     ]
   },
   {
@@ -396,7 +390,7 @@
       "온라인 구입 빈도·1회 금액 결과값은 미확인(문항만 확인)"
     ],
     "used_for": [
-      "구성비(근거 없음 확인)",
+      "국내 세그먼트 자료(근거 없음 확인)",
       "시장 맥락"
     ]
   },
@@ -414,7 +408,7 @@
     ],
     "used_for": [
       "시장 맥락",
-      "P6(유입률 자릿수)"
+      "신규 고객 유입 맥락"
     ]
   },
   {
@@ -427,7 +421,7 @@
       "매출 2조3,671억원(+7.8%), 영업이익 131억원, 거래액 3조5,340억원(+13.5%)"
     ],
     "used_for": [
-      "P6(유입률 자릿수)",
+      "신규 고객 유입 맥락",
       "시장 맥락"
     ]
   },
@@ -456,7 +450,7 @@
       "컬리·오아시스 1인당 월 사용일수: 미확인"
     ],
     "used_for": [
-      "base_visit_frequency(근거 없음 확인)"
+      "앱 방문 빈도(근거 없음 확인)"
     ]
   },
   {
@@ -471,7 +465,7 @@
       "비교치 홈쇼핑·인터넷 쇼핑 업계 평균 28.8%(원출처 미기재)"
     ],
     "used_for": [
-      "repurchase_propensity",
+      "재구매 근거",
       "§4 F11"
     ]
   },
@@ -485,7 +479,7 @@
       "Agriculture and Food Services 구독해지율 0.28%, 전체 0.27%(발송당)"
     ],
     "used_for": [
-      "marketing_fatigue(근거 없음 확인)"
+      "반복 발송 반응(근거 없음 확인)"
     ]
   },
   {
@@ -498,7 +492,7 @@
       "주문 100건당 문의 19~46건, 14개 업종 중앙값 25건($10M GMV 구간, 2026년 3월)"
     ],
     "used_for": [
-      "cs_contact_propensity"
+      "고객 문의 빈도 근거"
     ]
   },
   {
@@ -553,9 +547,7 @@
       "구매 1.25% / 0.88% / 0.57% → +0.68 / +0.31%p; 1인당 지출 $1.423 / $1.077 / $0.653"
     ],
     "used_for": [
-      "처치 ATE 가드레일",
-      "Persuadable 상한",
-      "§4 F14"
+      "업리프트 · 리텐션 실험 근거"
     ]
   },
   {
@@ -569,7 +561,7 @@
       "\"There is reasonably strong evidence of some negative effects for the last 10–20% of the population\""
     ],
     "used_for": [
-      "Sleeping Dog 가드레일"
+      "처치 역효과 문헌"
     ]
   },
   {
@@ -584,8 +576,7 @@
       "arXiv 표의 상대 uplift 68.7/37.2 와 직접 계산 27.1/59.3 불일치 — 원인 미확인"
     ],
     "used_for": [
-      "처치 ATE 가드레일",
-      "Persuadable 상한"
+      "업리프트 · 리텐션 실험 근거"
     ]
   },
   {
@@ -600,9 +591,7 @@
       "처치 종류는 \"communication\"(SMS 여부 미확인)"
     ],
     "used_for": [
-      "처치 ATE 가드레일",
-      "Persuadable 상한",
-      "§4 F14"
+      "업리프트 · 리텐션 실험 근거"
     ]
   },
   {
@@ -616,8 +605,7 @@
       "response_att 통제 10.26% → 처치 11.01%, ATE +0.75%p(두 번 독립 집계 일치)"
     ],
     "used_for": [
-      "처치 ATE 가드레일",
-      "Persuadable 상한"
+      "업리프트 · 리텐션 실험 근거"
     ]
   },
   {
@@ -632,8 +620,7 @@
       "실험별 ATE·음의 효과 비율: 미확인(본문 접근 실패)"
     ],
     "used_for": [
-      "Sleeping Dog(질적)",
-      "처치 반응 이질성"
+      "처치 반응 이질성 문헌"
     ]
   },
   {
@@ -649,10 +636,9 @@
       "Fréchet 경계 Sleeping Dog ∈ [3.6%, 10.0%](계산)"
     ],
     "used_for": [
-      "처치 ATE 가드레일(역효과)",
-      "쿠폰 사용률 가드레일",
-      "Sleeping Dog 가드레일",
-      "생성 이탈률(통제군 참고)"
+      "업리프트 · 리텐션 실험 근거(역효과 포함)",
+      "인센티브 수락률 근거",
+      "통제군 이탈 참고"
     ]
   },
   {
@@ -667,8 +653,7 @@
       "부정 효과는 \"where customers targeted are already unhappy with the supplier\" 에서 많다"
     ],
     "used_for": [
-      "Sleeping Dog 가드레일",
-      "marketing_fatigue(손잡이 방향)"
+      "처치 역효과 문헌"
     ]
   },
   {
@@ -683,10 +668,9 @@
       "Sleeping Dogs / Lost Causes / Sure Things / Persuadables 정의"
     ],
     "used_for": [
-      "처치 ATE 가드레일",
-      "Sleeping Dog 가드레일",
-      "Persuadable 상한",
-      "생성 이탈률(통제군 참고)"
+      "업리프트 · 리텐션 실험 근거(역효과 포함)",
+      "처치 역효과 문헌",
+      "통제군 이탈 참고"
     ]
   },
   {
@@ -714,8 +698,7 @@
       "NCH 인용: \"coupon redemption rates in grocery retailing are only 0.6% in the US\""
     ],
     "used_for": [
-      "처치 ATE 가드레일",
-      "쿠폰 사용률 가드레일"
+      "업리프트 · 쿠폰 실험 근거"
     ]
   },
   {
@@ -730,7 +713,7 @@
       "효과는 직전 1년 무거래 고객에서 더 큼"
     ],
     "used_for": [
-      "쿠폰 사용률 가드레일",
+      "쿠폰 · 할인 오퍼 실험 문헌",
       "처치 효과 경로",
       "§4 F17"
     ]
@@ -746,7 +729,7 @@
       "쿠폰을 받고 쓰지 않은 고객이 sales lift 의 60%"
     ],
     "used_for": [
-      "쿠폰 사용률 가드레일",
+      "쿠폰 캠페인 문헌",
       "처치 효과 경로"
     ]
   },
@@ -762,7 +745,7 @@
       "Kahala 디지털 14% vs 인쇄 0.02%"
     ],
     "used_for": [
-      "쿠폰 사용률 가드레일"
+      "쿠폰 사용률 외부 값"
     ]
   },
   {
@@ -776,8 +759,7 @@
       "Push: campaigns 0.04%, automation 0.38%"
     ],
     "used_for": [
-      "쿠폰 사용률 가드레일",
-      "marketing_responsiveness(참고)"
+      "쿠폰 · 메시지 반응 벤치마크"
     ]
   },
   {
@@ -791,7 +773,7 @@
       "윈백 flow 단독 수치 없음"
     ],
     "used_for": [
-      "쿠폰 사용률 가드레일(참고)"
+      "이메일 반응 벤치마크"
     ]
   },
   {

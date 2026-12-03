@@ -297,6 +297,16 @@
       "why": "#163 (#279 · #297). GATE 1 실측 도구"
     },
     {
+      "pattern": "scripts/evaluate_ml004.py",
+      "owner": "team",
+      "why": "#218 · DR-226 H4. 동결된 hist_gb의 ML-004 단독 평가 진입점"
+    },
+    {
+      "pattern": "scripts/ai_vs_rule.py",
+      "owner": "team",
+      "why": "#220 · DR-226 H3. GATE 4 AI 대 규칙 증분이익 쌍 부트스트랩 구간 · 탐색 RCT Balance Check — 실행 결과만 읽는다"
+    },
+    {
       "pattern": "scripts/gate1_measure.py",
       "owner": "team",
       "why": "#163 (#297). GATE 1 실측 도구"

@@ -1,6 +1,6 @@
 {
  "generated_at": "2026-11-23T14:02:00+09:00",
- "scope": "관측 이벤트로 잰 F1~F11 · F13 만 담는다. 처치 효과 · 고객군별 값 · 숨은 값 · 생성 이탈률은 담지 않는다(#163). 통과 띠는 docs/research/data_grounding.md §4.",
+ "scope": "관측 이벤트로 잰 F1~F11 · F13 만 담는다. 처치 효과 · 고객군별 값 · 숨은 값 · 생성 이탈률은 담지 않는다(#163). 관측 통계 띠는 각 항목의 reference.band 에 있다. 가드레일 · 처치 효과 띠는 시뮬 팀 내부 문서에 있다(#338).",
  "source": {
   "simulator_version": "sim-0.9",
   "random_seed": "42",
@@ -12,7 +12,7 @@
   "end_exclusive": "2025-11-12"
  },
  "rules": {
-  "bands_from": "docs/research/data_grounding.md §4 (GATE 1 전 고정, 결과를 보고 바꾸지 않는다)",
+  "bands_from": "관측 통계 띠는 각 항목의 reference.band 에 있다(GATE 1 전 고정, 결과를 보고 바꾸지 않는다). 가드레일 띠는 시뮬 팀 내부 문서에 있다(#338)",
   "borderline": "띠 밖이지만 가까운 경계값의 ±20% 이내",
   "multi_part": "여러 값을 판정하는 항목은 모든 값이 계산돼야 판정한다(가장 나쁜 판정을 따른다)",
   "excluded": "AI 성능 지표(AUC·Qini 등)는 넣지 않는다"

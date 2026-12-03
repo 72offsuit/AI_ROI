@@ -212,6 +212,8 @@ ECONOMIC_FILE = "config/economic_config.yaml"
 SECOND_TEXT = "metrics:\n  - revenue\n"
 SECOND_FILE = "config/second_canonical.yaml"
 TEXTS = {ECONOMIC_FILE: ECONOMIC_TEXT, SECOND_FILE: SECOND_TEXT}
+#: 부분 봉인(12/01) — 측정 정본 자리의 합성 내용. 경제 설정은 위 합성본을 그대로 쓴다.
+PARTIAL_TEXTS = {**TEXTS, **{path: f"# {path} 합성\n" for path in g.GATE1_PARTIAL_HASHED if path not in TEXTS}}
 
 
 def gate1_text(declaration: str = "FULL_FREEZE", simulator_commit: str | None = SIMULATOR_COMMIT, *,
@@ -226,6 +228,25 @@ def gate1_text(declaration: str = "FULL_FREEZE", simulator_commit: str | None = 
     hashes = "".join(f"  {path}: {hashlib.sha256(TEXTS[path].encode('utf-8')).hexdigest()}\n" for path in hashed)
     return (f"declaration: {declaration}\nlocked_at: '2026-11-26T10:00:00.000+09:00'\nlocked_by: tester\n"
             f"simulator_commit: {sim}\n{items}canonical_files:\n{hashes}")
+
+
+def partial_gate1_text(*, statuses: Mapping[str, str] | None = None, hashed: tuple[str, ...] | None = None,
+                       declaration: str = "PARTIAL_FREEZE") -> str:
+    """합성 부분 봉인 기록 — #334 서명 기록과 같은 모양: 시뮬레이터 4종 LOCKED(정본 ``SECOND_FILE``), 측정 항목은 PENDING ·
+    PARTIAL, 기록 정본 = ``SECOND_FILE`` + ``GATE1_PARTIAL_HASHED``. ``statuses`` 로 항목 상태를, ``hashed`` 로 해시를 적을 정본을 바꾼다."""
+    from src.measurement.freeze import SIMULATOR_LOCK_ITEMS
+
+    status = {**{name: "LOCKED" for name in SIMULATOR_LOCK_ITEMS},
+              "ECONOMIC_RULE_v1": "PENDING", "KPI_DEFINITION_v1": "PARTIAL", **(statuses or {})}
+    items = "items:\n"
+    for name, state in status.items():
+        items += f"- item: {name}\n  status: {state}\n  owner_part: 합성\n  scope_note: 합성 {name}\n"
+        if state == "LOCKED":
+            items += f"  canonical_files:\n  - {SECOND_FILE}\n"
+    paths = (SECOND_FILE, *g.GATE1_PARTIAL_HASHED) if hashed is None else hashed
+    hashes = "".join(f"  {path}: {hashlib.sha256(PARTIAL_TEXTS[path].encode('utf-8')).hexdigest()}\n" for path in paths)
+    return (f"declaration: {declaration}\nlocked_at: '2026-11-30T20:56:03.654+09:00'\nlocked_by: tester\n"
+            f"simulator_commit: {SIMULATOR_COMMIT}\n{items}canonical_files:\n{hashes}")
 
 
 def measured(revenue: Any = 1_000.0, marketing: Any = 300.0, profit: Any = 200.0, *,
@@ -392,10 +413,53 @@ class RecordTests(unittest.TestCase):
         self.commit = _git(self.root, "rev-parse", "HEAD")
         self.write_run()
 
-    def test_b1_partial_gate1_is_refused(self) -> None:
+    def _partial(self, text: str, message: str, *, changed: Mapping[str, str] | None = None) -> None:
+        for path, body in {**PARTIAL_TEXTS, **(changed or {})}.items():
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_text(body, encoding="utf-8")
+        (self.root / "config" / "gate1_lock.yaml").write_text(text, encoding="utf-8")
+        _git(self.root, "add", ".")
+        self._commit(message)
+
+    def test_b1_partial_gate1_without_the_conditions_is_refused(self) -> None:
+        """12/01 전 B-1 은 PARTIAL_FREEZE 를 모두 거부했다. 지금도 조건(시뮬레이터 4종 LOCKED · 측정 정본 해시) 없는 부분 봉인은 거부한다."""
         (self.root / "config" / "gate1_lock.yaml").write_text(gate1_text("PARTIAL_FREEZE"), encoding="utf-8")
         self._commit("partial")
         self._refused("B-1", False)
+        evidence = self._b1_evidence()
+        self.assertIn("LOCKED 가 아닌 시뮬레이터 항목", evidence)
+        self.assertIn("기록에 해시가 없는 측정 정본", evidence)
+
+    def test_b1_partial_gate1_with_the_conditions_is_accepted_and_carried(self) -> None:
+        """DR-170-gate2-lock 「추가 결정(2026-12-01)」 — #334 와 같은 모양의 부분 봉인은 받고, LOCKED 아닌 항목을 기록에 옮긴다."""
+        self._partial(partial_gate1_text(), "partial with conditions")
+        self.assertEqual({}, self.unmet())
+        self.assertIn("LOCKED 아님 ECONOMIC_RULE_v1=PENDING, KPI_DEFINITION_v1=PARTIAL", self._b1_evidence())
+        payload = self.record()
+        self.assertEqual("PARTIAL_FREEZE", payload["gate1_lock"]["declaration"])
+        self.assertEqual([{"item": "ECONOMIC_RULE_v1", "status": "PENDING", "scope_note": "합성 ECONOMIC_RULE_v1"},
+                          {"item": "KPI_DEFINITION_v1", "status": "PARTIAL", "scope_note": "합성 KPI_DEFINITION_v1"}],
+                         payload["gate1_lock"]["not_locked"])
+        self.assertEqual("match", g.verify(self.root)["status"])
+
+    def test_b1_partial_gate1_conditions_each_refuse(self) -> None:
+        """조건 하나만 어긋나도 거부한다 — 시뮬레이터 항목 하나가 LOCKED 아님 · 측정 정본 해시 하나 없음 · 측정 정본이 실행
+        커밋에서 다름 · 모르는 선언."""
+        missing = g.GATE1_PARTIAL_HASHED[0]
+        cases = {
+            "시뮬레이터 항목 PENDING": (partial_gate1_text(statuses={"BEHAVIOR_RULE_v1": "PENDING"}), None,
+                                    "LOCKED 가 아닌 시뮬레이터 항목 ['BEHAVIOR_RULE_v1']"),
+            "측정 정본 해시 없음": (partial_gate1_text(hashed=(SECOND_FILE, *g.GATE1_PARTIAL_HASHED[1:])), None,
+                              f"기록에 해시가 없는 측정 정본 ['{missing}']"),
+            "측정 정본이 실행 커밋에서 다름": (partial_gate1_text(), {ECONOMIC_FILE: ECONOMIC_TEXT.replace("30", "40")},
+                                     f"실행 커밋에서 해시가 다른 정본 ['{ECONOMIC_FILE}']"),
+            "모르는 선언": (partial_gate1_text(declaration="NO_FREEZE"), None, "declaration='NO_FREEZE'"),
+        }
+        for label, (text, changed, needle) in cases.items():
+            with self.subTest(label=label):
+                self._partial(text, f"partial {label}", changed=changed)
+                self._refused("B-1", False)
+                self.assertIn(needle, self._b1_evidence())
 
     def test_b1_simulator_commit_must_be_the_sealed_one(self) -> None:
         """#213 — Baseline 이 GATE 1 봉인 환경(simulator_commit)에서 나왔는가."""
