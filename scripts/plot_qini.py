@@ -5,8 +5,10 @@
 - 탐색 무작위 실험 배정 파일(``run_meta.assignment_files.rct``)
 - Feature Store 의 ``labels_t1.parquet``(t1 뒤 42일 이탈 라벨 → 결과 = 1 − 이탈)
 
-곡선은 실행 루프가 Qini 를 기록할 때 쓰는 함수 ``src.decision.uplift.qini_curve`` 를 그대로 부른다. **그린 곡선의 Qini 가
-``uplift_eval.json`` 의 기록과 다르면 그리지 않고 종료 1** — 그림이 실행 기록과 다른 계산이 되지 않게 한다.
+곡선은 실행 루프가 Qini 를 기록할 때 쓰는 함수 ``src.decision.uplift.qini_curve`` 를 그대로 부른다. **다시 계산한 Qini 와
+``uplift_eval.json`` 의 기록이 둘 다 유한한 수가 아니거나, 서로 다르면 아무것도 쓰지 않고 종료 1** — 그림이 실행 기록과 다른
+계산이 되지 않게 한다. 그림(.png)과 곡선 좌표(.json)는 둘 다 임시 파일로 끝까지 만든 뒤에만 함께 바꾸고, 바꾸는 중에 하나라도
+실패하면 원래 쌍으로 되돌린다.
 
     python scripts/plot_qini.py <결과 폴더> --out docs/assets/qini_curve.png
 """
@@ -14,7 +16,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import numbers
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,6 +55,11 @@ def load_inputs(run_dir: Path, rct: Path | None, labels: Path | None):
     return meta["run_id"], treatment, outcome, cate, recorded
 
 
+def _finite(value) -> bool:
+    """bool 이 아닌 실수이고 NaN · ±inf 가 아니다."""
+    return isinstance(value, numbers.Real) and not isinstance(value, bool) and math.isfinite(value)
+
+
 def curves(treatment, outcome, cate, recorded):
     from src.decision.uplift import qini_curve
 
@@ -58,13 +69,65 @@ def curves(treatment, outcome, cate, recorded):
         ids = treatment[mask].index
         q = qini_curve(cate.loc[ids, f"cate_{arm}"].to_numpy(), (treatment[mask] == arm).astype(int).to_numpy(),
                        outcome[mask].to_numpy(), points=101)
-        if arm not in recorded or abs(q["qini"] - recorded[arm]) > TOLERANCE:
-            raise SystemExit(f"{arm}: 다시 계산한 Qini {q['qini']:.9f} ≠ 기록 {recorded.get(arm)} — 그리지 않는다")
-        out[arm] = {"qini": q["qini"], "recorded_qini": recorded[arm], "curve": q["curve"], "n": int(mask.sum())}
+        got, rec = q["qini"], recorded.get(arm)
+        if not _finite(got) or not _finite(rec):
+            raise SystemExit(f"{arm}: Qini 가 유한한 수가 아니다(다시 계산 {got!r} · 기록 {rec!r}) — 그리지 않는다")
+        if abs(got - rec) > TOLERANCE:
+            raise SystemExit(f"{arm}: 다시 계산한 Qini {got:.9f} ≠ 기록 {rec:.9f} — 그리지 않는다")
+        if not all(_finite(v) for point in q["curve"] for v in point):
+            raise SystemExit(f"{arm}: 곡선 좌표에 유한하지 않은 값이 있다 — 그리지 않는다")
+        out[arm] = {"qini": got, "recorded_qini": rec, "curve": q["curve"], "n": int(mask.sum())}
     return out
 
 
+def _temp_beside(dest: Path, suffix: str = ".tmp") -> Path:
+    fd, name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=suffix, dir=dest.parent)
+    os.close(fd)
+    return Path(name)
+
+
+def publish_pair(write_png, payload: dict, png: Path, coords: Path) -> None:
+    """그림과 좌표를 **둘 다** 바꾸거나 **둘 다** 그대로 둔다.
+
+    두 목적지가 디렉터리면 아무것도 쓰기 전에 멈춘다. 두 파일을 목적지 옆 임시 파일로 끝까지 쓴 뒤, 기존 파일을 옆으로 옮겨 두고
+    차례로 바꾼다. 바꾸는 중 실패하면 이미 바꾼 것을 지우고 옮겨 둔 원본을 되돌린다.
+    """
+    for dest in (png, coords):
+        if dest.is_dir():
+            raise SystemExit(f"{dest} 는 디렉터리다 — 아무것도 쓰지 않았다")
+    png.parent.mkdir(parents=True, exist_ok=True)
+    coords.parent.mkdir(parents=True, exist_ok=True)
+    temps: list[Path] = []
+    backups: list[tuple[Path, Path]] = []
+    replaced: list[Path] = []
+    try:
+        tmp_png, tmp_json = _temp_beside(png), _temp_beside(coords)
+        temps += [tmp_png, tmp_json]
+        write_png(tmp_png)
+        tmp_json.write_text(json.dumps(payload, ensure_ascii=False, indent=1, allow_nan=False), encoding="utf-8")
+        for dest in (png, coords):
+            if dest.exists():
+                bak = _temp_beside(dest, ".bak")
+                os.replace(dest, bak)
+                backups.append((bak, dest))
+        for tmp, dest in ((tmp_png, png), (tmp_json, coords)):
+            os.replace(tmp, dest)
+            replaced.append(dest)
+    except BaseException:
+        for dest in replaced:
+            dest.unlink(missing_ok=True)
+        for bak, dest in backups:
+            os.replace(bak, dest)
+        raise
+    finally:
+        for tmp in temps:
+            tmp.unlink(missing_ok=True)
+    for bak, _ in backups:
+        bak.unlink(missing_ok=True)
+
+
 def plot(result, run_id: str, path: Path) -> str:
+    """그림을 ``path`` 에 쓰고 쓴 글꼴 이름을 돌려준다(``publish_pair`` 가 임시 경로로 부른다)."""
     import matplotlib
 
     matplotlib.use("Agg")
@@ -93,8 +156,8 @@ def plot(result, run_id: str, path: Path) -> str:
     axes[0, 0].legend(loc="lower right", fontsize=9)
     fig.suptitle((f"Qini 곡선 — 최종 평가 무작위 실험 · {run_id}" if font else f"Qini curves — {run_id}"), fontsize=13)
     fig.tight_layout()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=160)
+    fig.savefig(path, dpi=160, format="png")
+    plt.close(fig)
     return font or "default (English labels)"
 
 
@@ -105,13 +168,20 @@ def main(argv=None) -> int:
     parser.add_argument("--rct", type=Path, help="배정 파일 경로(기본: run_meta 의 기록)")
     parser.add_argument("--labels", type=Path, help="labels_t1.parquet 경로(기본: run_meta 의 Feature Store)")
     args = parser.parse_args(argv)
+    if args.out.suffix.lower() != ".png":
+        parser.error("--out 은 .png 파일이어야 한다(같은 이름의 .json 에 좌표를 쓴다)")
     run_id, treatment, outcome, cate, recorded = load_inputs(args.run_dir, args.rct, args.labels)
     result = curves(treatment, outcome, cate, recorded)
-    font = plot(result, run_id, args.out)
-    args.out.with_suffix(".json").write_text(json.dumps({"run_id": run_id, "outcome": "retention = 1 − churn (t1 뒤 42일)",
-                                                         "population": "탐색 무작위 실험 — 처치별 (그 처치 + 대조군)",
-                                                         "function": "src.decision.uplift.qini_curve",
-                                                         "arms": result}, ensure_ascii=False, indent=1), encoding="utf-8")
+    payload = {"run_id": run_id, "outcome": "retention = 1 − churn (t1 뒤 42일)",
+               "population": "탐색 무작위 실험 — 처치별 (그 처치 + 대조군)",
+               "x": "처치별 평가 모집단(대조군 + 그 처치)을 예측 효과 내림차순으로 세운 상위 비율",
+               "y": "처치군 1인당 증분 결과(qini_curve 정의)",
+               "function": "src.decision.uplift.qini_curve",
+               "arms": result}
+    used = {}
+    publish_pair(lambda tmp: used.setdefault("font", plot(result, run_id, tmp)), payload,
+                 args.out, args.out.with_suffix(".json"))
+    font = used["font"]
     for arm in ARMS:
         print(f"{arm} Qini {result[arm]['qini']:.6f} = 기록 {result[arm]['recorded_qini']:.6f} · n {result[arm]['n']}")
     print(f"→ {args.out} (글꼴 {font})")

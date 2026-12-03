@@ -2,6 +2,8 @@
  "run_id": "SP-20261203-160853-f81e0e1d",
  "outcome": "retention = 1 − churn (t1 뒤 42일)",
  "population": "탐색 무작위 실험 — 처치별 (그 처치 + 대조군)",
+ "x": "처치별 평가 모집단(대조군 + 그 처치)을 예측 효과 내림차순으로 세운 상위 비율",
+ "y": "처치군 1인당 증분 결과(qini_curve 정의)",
  "function": "src.decision.uplift.qini_curve",
  "arms": {
   "T1": {
