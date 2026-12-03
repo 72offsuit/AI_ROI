@@ -6,6 +6,8 @@
 
 거르는 방식
 - 항목은 허용 목록(PUBLIC_IDS), 항목 · `source` · `rules` 의 최상위 키도 허용 목록으로 고른다.
+- `rules.bands_from` 은 보고서 값을 옮기지 않고 고정 문구(PUBLIC_BANDS_FROM)로 쓴다. 보고서 값은 가드레일 띠까지
+  담은 내부 문서 경로를 가리키지만, 공개판에 실리는 띠는 관측 통계 항목의 `reference.band` 뿐이다(#338).
 - 그 아래(`synthetic` · `reference` · `parts`)는 키 경로 허용 목록(ALLOWED_PATHS)에 있는 것만 받는다. 목록 밖
   경로가 하나라도 생기면 **파일을 쓰기 전에** 거부한다 — 사람이 보고 목록을 갱신한다.
 - 결과 전체(scope 문구 제외)에서 금지 문자열(Persona · 처치군 T1~T4 · 숨은 영역 · 로컬 경로)을 찾아 하나라도
@@ -32,7 +34,11 @@ PUBLIC_IDS = tuple(f"F{i}" for i in (*range(1, 12), 13))
 METRIC_KEYS = ("id", "name", "unit", "synthetic", "reference", "verdict", "dashboard_verdict", "parts", "note")
 SOURCE_KEYS = ("simulator_version", "random_seed", "n_customers", "n_events", "n_orders",
                "span_days", "start", "end_exclusive")
-RULE_KEYS = ("bands_from", "borderline", "multi_part", "excluded")
+RULE_KEYS = ("borderline", "multi_part", "excluded")  # 보고서에서 그대로 옮기는 규칙 문구
+# 관측 통계 띠는 이 파일에 실리고(사용자 결정 2026-12-01 공개 유지), 가드레일 띠는 실리지 않는다는 사실만 적는다.
+# 내부 문서 경로는 적지 않는다 — FORBIDDEN 검사 대상이라 '처치' 같은 금지어도 쓸 수 없다.
+PUBLIC_BANDS_FROM = ("관측 통계 띠는 각 항목의 reference.band 에 있다(GATE 1 전 고정, 결과를 보고 바꾸지 않는다). "
+                     "가드레일 띠는 시뮬 팀 내부 문서에 있다(#338)")
 PUBLISHABLE = ("pass", "borderline", "fail")
 DASHBOARD = {"pass": "consistent", "borderline": "deviates", "fail": "deviates"}  # realism_check.DASHBOARD_VERDICT
 CONFIRM_SEEDS = range(47, 52)  # 확인 seed 는 봉인 실측 전용이다 — 공개판 재료로 쓰지 않는다
@@ -40,7 +46,8 @@ FORBIDDEN = re.compile(
     r"persona|vip_loyal|price_sensitive|churn_progressing|new_customer|\bloyal\b|\bexplorer\b"
     r"|(?<![A-Za-z0-9])T[1-4](?![0-9])|treat|tau|hidden|ground_truth|sleeping|persuadable|uplift"
     r"|페르소나|고객군|처치|숨은|정답|업리프트|설득|슬리핑"
-    r"|/Users/|/home/|/private/|/tmp/|~/|results/|data/|[A-Za-z]:\\|Traceback|Error\b",
+    r"|/Users/|/home/|/private/|/tmp/|~/|results/|data/|[A-Za-z]:\\|Traceback|Error\b"
+    r"|simulator_generation",  # 시뮬 팀 내부 문서(#338)
     re.IGNORECASE,
 )
 # 공개판 키 경로 허용 목록. 목록 밖 경로가 생기면 쓰기 전에 거부한다 — 공개해도 되는 값인지 보고 갱신한다.
@@ -223,9 +230,10 @@ def make_public(report: dict) -> dict:
     public = {
         "generated_at": report.get("generated_at"),
         "scope": "관측 이벤트로 잰 F1~F11 · F13 만 담는다. 처치 효과 · 고객군별 값 · 숨은 값 · 생성 이탈률은 "
-                 "담지 않는다(#163). 통과 띠는 docs/research/data_grounding.md §4.",
+                 "담지 않는다(#163). 관측 통계 띠는 각 항목의 reference.band 에 있다. 가드레일 · 처치 효과 띠는 "
+                 "시뮬 팀 내부 문서에 있다(#338).",
         "source": {k: source[k] for k in SOURCE_KEYS if k in source},
-        "rules": {k: rules[k] for k in RULE_KEYS if k in rules},
+        "rules": {"bands_from": PUBLIC_BANDS_FROM, **{k: rules[k] for k in RULE_KEYS if k in rules}},
         "summary": {v: sum(1 for m in metrics if m["verdict"] == v) for v in PUBLISHABLE},
         "metrics": metrics,
     }
