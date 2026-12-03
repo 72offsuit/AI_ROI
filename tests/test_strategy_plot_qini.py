@@ -11,11 +11,16 @@ import os
 import sys
 import tempfile
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
 from unittest import mock
 
-import numpy as np
-import pandas as pd
+DEPS = all(find_spec(m) for m in ("numpy", "pandas"))
+REASON = "BLOCKED: numpy/pandas/scikit-learn 미설치"
+
+if DEPS:
+    import numpy as np
+    import pandas as pd
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "plot_qini.py"
@@ -56,6 +61,7 @@ def _recorded(treatment, outcome, cate):
     return out
 
 
+@unittest.skipUnless(DEPS, REASON)
 class QiniAgainstRecord(unittest.TestCase):
     def setUp(self):
         self.treatment, self.outcome, self.cate = _synthetic()
@@ -154,8 +160,12 @@ class PublishPair(unittest.TestCase):
 
 class OutPath(unittest.TestCase):
     def test_out_must_be_png(self):
-        with self.assertRaises(SystemExit):
+        import io
+        from contextlib import redirect_stderr
+
+        with redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
             pq.main(["unused-run-dir", "--out", "docs/assets/qini_curve.json"])
+        self.assertIn(".png", err.getvalue())
 
 
 if __name__ == "__main__":
