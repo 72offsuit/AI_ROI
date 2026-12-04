@@ -20,6 +20,7 @@ import {
   formatMetricValue,
 } from "../src/lib/format/metric.ts";
 import { outcomeName } from "../src/lib/format/sprint.ts";
+import { blockState, isLoadedRun, roiReason, sprintImageName } from "../src/lib/format/sprint-run.ts";
 
 let passed = 0;
 function ok(name, action) {
@@ -166,6 +167,61 @@ ok("unknown outcome -> shown as written, flagged", () => {
 ok("missing outcome -> null label, never 이탈률", () => {
   for (const n of [undefined, null, "", "  ", 0, {}]) {
     assert.deepEqual(outcomeName(n, 42), { label: null, kind: "missing" });
+  }
+});
+
+/* ── Loaded-model runs (DR-147-loaded-model-run-display) ────────────────────
+ * A `--load-models` run scores handed models: no `models` · `selection` · `ate`, but
+ * `fitted_evaluation` and the name of the training run. The screens once read only the
+ * training-run keys and drew such a run as rows of "계산 불가". These pin which block is
+ * drawn and that a block whose own status is not "ok" never reaches a number slot (DG-5). */
+
+ok("loaded run -> model_source or loaded_from says so", () => {
+  assert.equal(isLoadedRun({ model_source: "loaded (재학습 없음)" }), true);
+  assert.equal(isLoadedRun({ loaded_from: "models/SP-x" }), true);
+});
+ok("trained run / blank markers -> not a loaded run", () => {
+  for (const file of [{}, { model_source: null }, { model_source: "" }, { loaded_from: "  " }, { model_source: 0 }]) {
+    assert.equal(isLoadedRun(file), false);
+  }
+});
+ok("block with status ok -> drawn", () => {
+  assert.deepEqual(blockState({ status: "ok", roc_auc: 0.8 }), { kind: "ok" });
+});
+ok("block without a status key -> drawn (older blocks never had one)", () => {
+  assert.deepEqual(blockState({ name: "hist_gb", roc_auc: 0.8 }), { kind: "ok" });
+});
+ok("block with a non-ok status -> not drawn, reason kept", () => {
+  assert.deepEqual(blockState({ status: "not_run", reason: "불러온 모델", qini: 0.5 }), {
+    kind: "not_ok", status: "not_run", reason: "불러온 모델",
+  });
+  assert.deepEqual(blockState({ status: "failed" }), { kind: "not_ok", status: "failed", reason: null });
+  assert.deepEqual(blockState({ status: null, reason: "" }), { kind: "not_ok", status: "상태 미표기", reason: null });
+});
+ok("missing / non-object block -> absent, never an empty ok", () => {
+  for (const block of [undefined, null, 0, "ok", [], [{ status: "ok" }]]) {
+    assert.deepEqual(blockState(block), { kind: "absent" });
+  }
+});
+ok("undefined ROI -> the producer's status and case note, joined", () => {
+  assert.equal(
+    roiReason({ roi_status: "계산 불가 — 추가 마케팅비 ≤ 0", roi_case_note: "S1 보다 비용 절감 · 더 큰 이익 — ROI 는 정의상 계산 불가" }),
+    "계산 불가 — 추가 마케팅비 ≤ 0 · S1 보다 비용 절감 · 더 큰 이익 — ROI 는 정의상 계산 불가",
+  );
+  assert.equal(roiReason({ roi_status: "계산 불가 — 목업" }), "계산 불가 — 목업");
+});
+ok("ROI reason is never made up", () => {
+  for (const row of [{}, { roi_status: "ok" }, { roi_status: null, roi_case_note: "" }, { roi_status: 0 }]) {
+    assert.equal(roiReason(row), null);
+  }
+});
+ok("picture name -> bare *.png only", () => {
+  assert.equal(sprintImageName("shap_summary.png"), "shap_summary.png");
+  for (const name of [
+    undefined, null, "", "shap_summary.jpg", "../shap_summary.png", "a/b.png", "/etc/x.png",
+    ".hidden.png", "shap summary.png", "shap_summary.png/", "x.png.json", "C:\\x.png",
+  ]) {
+    assert.equal(sprintImageName(name), null);
   }
 });
 

@@ -89,6 +89,21 @@ grep -rn '?? 0\|\|\| 0\|Number(\|parseFloat(\|toFixed(\|toLocaleString(' src   #
 M-06 §4.16 이 추가한다. **그 전까지 `ok`·`unconfirmed` 셀은 `계약 준비 중` 으로 렌더된다** (`src/lib/format/metric.ts`).
 **`m.value` 를 직접 포맷해 이 자리를 메우지 않는다** — 그 순간 DG-3 을 어기고 `?? 0` 이 따라온다.
 
+### 스프린트 결과 — 불러온 모델 실행 (`--load-models`)
+
+최종 평가 실행처럼 **모델을 불러와 평가만 한 실행**은 `churn_eval` · `clv_eval` · `uplift_eval` 에 `models` · `selection` · `ate` 가 없고
+`fitted_evaluation` · `model_source` · `trained_run` 이 있다. 화면은 **그 실행이 실제로 쓴 블록을 그린다** — 없는 표는 비워 두지 않고
+"미실행 · 불러온 모델 실행" 과 사유를 적는다(DG-11 · DG-14). 규칙은 `src/lib/format/sprint-run.ts` 한 곳에 있고 `npm run check:state-map` 이 검사한다.
+
+| 규칙 | 내용 |
+|---|---|
+| **블록의 `status` 로 분기한다** | `fitted_evaluation` · `by_arm[]` · `shap_summary` · `test_report` 는 자기 `status` 를 가진다. `"ok"` 가 아니면 그 블록의 숫자를 그리지 않고 상태와 `reason` 을 보인다(DG-5) |
+| **다른 파일의 값을 옮길 때는 출처를 적는다** | `uplift_eval` 에 `ate` 가 없으면 **같은 실행**의 `ab_test.json` 대조군 대비 차이를 그대로 옮기고 열 이름 · 설명에 파일 이름을 적는다. 두 파일의 `primary_outcome` 이 같다고 적혀 있을 때만 옮긴다 |
+| **ROI 가 없으면 파일의 사유를 보인다** | `roi_status` · `roi_case_note` 를 칸과 표에 그대로 싣는다. 사유 없는 "계산 불가" 일곱 줄은 고장으로 읽힌다 |
+| **그림 파일은 그대로 싣는다** | `shap_summary.file` 이 `이름.png` 일 때만 `results/sprint-v0/latest/` 에서 읽어 `<img>` 로 싣는다(`loadSprintImage` — 경로 화이트리스트 · 2MB 상한 · PNG 서명 확인). 다시 그리거나 가공하지 않는다 |
+
+근거: `docs/decisions/DR-147-loaded-model-run-display.md`
+
 ---
 
 ## 3. 시각 규칙 — 전부 "좋은 디자인처럼 느껴지는" 것들
@@ -247,6 +262,8 @@ AIROI_RESULTS_DIR=$PWD/.fixtures/empty-sink/results AIROI_FIXTURE_MODE=1 npm run
 |---|---|
 | `AIROI_RESULTS_DIR` | 계약의 `results/` 가 가리킬 디렉터리. 기본값은 `dashboard/` 기준 `../results` |
 | `AIROI_FIXTURE_MODE` | 비어 있지 않고 `0` 이 아니면 **`표본 데이터 — 실측이 아닙니다` 배지**를 띄운다. ★ **표본을 실측처럼 보이게 하지 않는다** |
+| `AIROI_SPRINT_SOURCE` | `mock` 이면 스프린트 결과 화면이 `fixtures/sprint-v0/` 의 손으로 만든 파일을 읽는다(화면마다 `목업` 배지). 그 밖의 값 · 미설정은 `results/sprint-v0/latest/` |
+| `AIROI_SPRINT_MOCK_SET` | `mock` 일 때만 본다. `loaded` 면 `fixtures/sprint-v0-loaded/` — **불러온 모델 실행**(`--load-models`) 모양의 목업이다(`npm run dev:sprint-mock-loaded`). 값은 전부 지어낸 것이고 실제 실행에서 복사하지 않는다 |
 | `AIROI_DASHBOARD_HOST` | `dev`·`start` 의 바인딩 주소(`scripts/serve.mjs`). 비어 있으면 **`127.0.0.1`** — 로컬에서는 밖으로 열지 않는다. 컨테이너는 `0.0.0.0`(Dockerfile 이 설정). 포트는 3001 고정 (#207) |
 
 ---

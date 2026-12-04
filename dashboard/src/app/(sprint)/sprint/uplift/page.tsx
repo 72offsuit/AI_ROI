@@ -4,11 +4,19 @@
  *
  * The ATE is a difference in the file's `primary_outcome` (#299) — the note names it from the
  * file and says so when the file does not.
+ *
+ * A run that scored a loaded model (`--load-models`) writes no `ate` · `models`. It is drawn from
+ * `fitted_evaluation.by_arm`; the per-arm difference vs control is copied from the same run's
+ * `ab_test.json` and labelled as such; every table it cannot fill says why
+ * (DR-147-loaded-model-run-display).
  */
 import type { Metadata } from "next";
+import Link from "next/link";
 
 import { loadSprint, sprintSource } from "@/lib/artifacts/sprint";
 import { fmtDec, fmtInt, fmtInterval, fmtSigned, isNum, outcomeName } from "@/lib/format/sprint";
+import { blockState, isLoadedRun } from "@/lib/format/sprint-run";
+import { StateChip } from "@/components/StateChip";
 import { CurveChart, IntervalChart } from "@/components/sprint/charts";
 import { Section, SprintGate, SprintHeader, TableWrap, TD, TDR, TH, THR } from "@/components/sprint/SprintFrame";
 import { KindTag, Txt, Val } from "@/components/sprint/Value";
@@ -96,6 +104,21 @@ export default async function UpliftPage() {
   const ks = Array.from(new Set(models.flatMap((m) => Object.keys(m.uplift_at_k ?? {}))));
   const outcome = outcomeName(a.primary_outcome, a.outcome_window_days);
   const state = selectionState(a);
+  // 불러온 모델 실행(--load-models): ate · models 가 없고 fitted_evaluation.by_arm 이 있다.
+  const loaded = isLoadedRun(a);
+  const armCounts = Object.entries(a.arms ?? a.arm_counts ?? {});
+  const fitted = a.fitted_evaluation ?? null;
+  const fittedState = blockState(fitted);
+  const byArm = fittedState.kind === "ok" ? (fitted?.by_arm ?? []) : [];
+  const fittedKs = Array.from(new Set(byArm.flatMap((r) => Object.keys(r.uplift_at_k ?? {}))));
+  const testState = blockState(a.test_report);
+  // uplift_eval 에 ate 가 없을 때만 같은 실행의 ab_test.json 을 읽는다. 두 파일이 같은 결과(primary_outcome)를
+  // 비교했다고 적은 경우에만 그 값을 옮긴다 — 다르거나 적혀 있지 않으면 옮기지 않고 A/B 화면으로 안내한다.
+  const ab = ate.length === 0 ? await loadSprint("ab_test") : null;
+  const abRows =
+    ab !== null && ab.kind === "ok" && typeof a.primary_outcome === "string" && ab.artifact.primary_outcome === a.primary_outcome
+      ? (ab.artifact.arms ?? []).filter((r) => isNum(r.diff_vs_control) || Array.isArray(r.ci95))
+      : [];
 
   return (
     <div className="flex flex-col gap-lg">
@@ -114,7 +137,7 @@ export default async function UpliftPage() {
               <Val text={fmtInt(a.n)} />
             </dd>
           </div>
-          {Object.entries(a.arms ?? {}).map(([arm, n]) => (
+          {armCounts.map(([arm, n]) => (
             <div key={arm}>
               <dt className="text-caption text-text-secondary">{arm}</dt>
               <dd className="text-headline-sm text-text">
@@ -133,8 +156,70 @@ export default async function UpliftPage() {
             : `대조군(T0) 대비 ${outcome.label} 차이입니다.`
         } 구간이 0 을 포함하면 효과가 있다고 말할 수 없습니다.`}
       >
-        {ate.length === 0 ? (
-          <Val text={null} />
+        {ate.length === 0 && abRows.length > 0 ? (
+          <>
+            <p className="text-body-sm text-text">
+              이 실행의 uplift_eval.json 에는 ATE 가 없습니다{loaded ? "(불러온 모델 실행)" : ""}. 아래는 같은 실행의 A/B
+              결과 파일(ab_test.json)에 적힌 대조군 대비 차이와 95% 신뢰구간을 그대로 옮긴 것입니다. 검정 방법과 보정 p
+              값은{" "}
+              <Link href="/sprint/ab" className="text-primary underline" prefetch={false}>
+                A/B 화면
+              </Link>
+              에 있습니다.
+            </p>
+            <IntervalChart
+              ariaLabel="처치별 대조군 대비 차이와 95% 신뢰구간 (A/B 결과 파일)"
+              rows={abRows.map((r) => {
+                const lo = Array.isArray(r.ci95) && isNum(r.ci95[0]) ? r.ci95[0] : null;
+                const hi = Array.isArray(r.ci95) && isNum(r.ci95[1]) ? r.ci95[1] : null;
+                const v = fmtSigned(r.diff_vs_control);
+                const ci = fmtInterval(r.ci95, (x) => fmtSigned(x));
+                return {
+                  key: r.arm,
+                  label: r.arm,
+                  value: isNum(r.diff_vs_control) ? r.diff_vs_control : null,
+                  lo,
+                  hi,
+                  display: v === null ? null : `${v} ${ci === null ? "" : ci}`.trim(),
+                };
+              })}
+            />
+            <TableWrap label="대조군 대비 차이 표 (A/B 결과 파일)">
+              <thead>
+                <tr>
+                  <th className={TH}>처치</th>
+                  <th className={THR}>대조군 대비 차이 (ab_test.json)</th>
+                  <th className={THR}>95% CI</th>
+                </tr>
+              </thead>
+              <tbody>
+                {abRows.map((r) => (
+                  <tr key={r.arm}>
+                    <td className={TD}>{r.arm}</td>
+                    <td className={TDR}>
+                      <Val text={fmtSigned(r.diff_vs_control)} />
+                    </td>
+                    <td className={TDR}>
+                      <Val text={fmtInterval(r.ci95, (x) => fmtSigned(x))} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </TableWrap>
+          </>
+        ) : ate.length === 0 ? (
+          <div className="flex flex-col gap-xs">
+            <div>
+              <Val text={null} />
+            </div>
+            <p className="text-body-sm text-text">
+              이 결과 파일에 ATE 가 없습니다{loaded ? "(불러온 모델 실행)" : ""}. 처치군별 대조군 대비 차이는{" "}
+              <Link href="/sprint/ab" className="text-primary underline" prefetch={false}>
+                A/B 화면
+              </Link>
+              에서 확인합니다.
+            </p>
+          </div>
         ) : (
           <>
             <IntervalChart
@@ -215,7 +300,96 @@ export default async function UpliftPage() {
         ) : null}
       </Section>
 
+      {fittedState.kind === "absent" ? null : (
+        <Section
+          title="불러온 모델 평가 — 처치별 (이 실행의 데이터)"
+          note="학습 실행에서 확정한 방법을 이 실행의 데이터에 그대로 적용해 처치마다 낸 지표입니다(결과 파일의 fitted_evaluation.by_arm). 표본 수는 파일이 적은 처치별 평가 표본 수입니다. 이 실행에서 다시 학습하거나 고르지 않았습니다."
+        >
+          {fittedState.kind === "not_ok" ? (
+            <div className="flex flex-col gap-xs">
+              <div>
+                <StateChip
+                  state={fittedState.status === "not_run" ? "not_run" : "gap"}
+                  label={fittedState.status === "not_run" ? "미실행" : `계산 불가 · 상태 ${fittedState.status}`}
+                />
+              </div>
+              <p className="text-body-sm text-text">{fittedState.reason ?? "사유가 파일에 적혀 있지 않습니다."}</p>
+            </div>
+          ) : (
+            <>
+              <p className="text-body-sm text-text">
+                방법 · <Txt text={fitted?.method} /> · 전체 표본 수 <Val text={fmtInt(fitted?.n)} />
+              </p>
+              <TableWrap label="불러온 Uplift 모델의 처치별 지표 표">
+                <thead>
+                  <tr>
+                    <th className={TH}>처치</th>
+                    <th className={THR}>표본 수</th>
+                    <th className={THR}>Qini</th>
+                    <th className={THR}>AUUC</th>
+                    {fittedKs.map((k) => (
+                      <th key={k} className={THR}>
+                        uplift@{k}%
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {byArm.map((r) => {
+                    // 처치마다 자기 status 를 가진다 — ok 가 아니면 그 줄의 숫자를 그리지 않고 사유를 적는다(DG-5).
+                    const rowOk = typeof r.status !== "string" || r.status === "ok";
+                    return (
+                      <tr key={r.arm}>
+                        <td className={TD}>
+                          {r.arm}
+                          {rowOk ? null : (
+                            <span className="block text-text-secondary">
+                              {r.status === "not_run" ? "미실행" : `상태 ${r.status}`} —{" "}
+                              {typeof r.reason === "string" && r.reason.length > 0 ? r.reason : "사유 미표기"}
+                            </span>
+                          )}
+                        </td>
+                        <td className={TDR}>
+                          <Val text={rowOk ? fmtInt(r.n) : null} />
+                        </td>
+                        <td className={TDR}>
+                          <Val text={rowOk ? fmtDec(r.qini) : null} />
+                        </td>
+                        <td className={TDR}>
+                          <Val text={rowOk ? fmtDec(r.auuc) : null} />
+                        </td>
+                        {fittedKs.map((k) => (
+                          <td key={k} className={TDR}>
+                            <Val text={rowOk ? fmtDec(r.uplift_at_k?.[k]) : null} />
+                          </td>
+                        ))}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </TableWrap>
+            </>
+          )}
+        </Section>
+      )}
+
       <Section title="모델 비교 — Test (선택 뒤 보고만)">
+        {models.length === 0 ? (
+          <div className="flex flex-col gap-xs">
+            <div>
+              {testState.kind === "not_ok" && testState.status === "not_run" ? (
+                <StateChip state="not_run" label="미실행" />
+              ) : (
+                <Val text={null} />
+              )}
+            </div>
+            <p className="text-body-sm text-text">
+              {testState.kind === "not_ok"
+                ? (testState.reason ?? "사유가 파일에 적혀 있지 않습니다.")
+                : "이 결과 파일에 모델 비교(models)가 없습니다."}
+            </p>
+          </div>
+        ) : (
         <TableWrap label="Uplift 모델 지표 표">
           <thead>
             <tr>
@@ -252,6 +426,7 @@ export default async function UpliftPage() {
             ))}
           </tbody>
         </TableWrap>
+        )}
       </Section>
 
       <Section
@@ -259,7 +434,15 @@ export default async function UpliftPage() {
         note="가로축은 모델 점수 상위부터 처치한 고객 비율, 세로축은 누적 증분 반응입니다. 곡선이 안내선 위로 높을수록 처치할 고객을 잘 고릅니다. 빠진 점은 잇지 않습니다."
       >
         {models.every((m) => (m.qini_curve ?? []).length === 0) ? (
-          <Val text={null} />
+          <div className="flex flex-col gap-xs">
+            <div>
+              <Val text={null} />
+            </div>
+            <p className="text-body-sm text-text">
+              이 결과 파일에 Qini 곡선 좌표(qini_curve)가 없습니다.
+              {byArm.length > 0 ? " 처치별 Qini 값은 위 '불러온 모델 평가' 표에 있습니다." : ""}
+            </p>
+          </div>
         ) : (
           <CurveChart
             ariaLabel="모델별 Qini 곡선"
