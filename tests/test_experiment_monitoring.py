@@ -14,7 +14,8 @@ if DEPS:
     import pandas as pd
 
     from src.decision.monitoring import (LEVEL_ALERT, LEVEL_NA, LEVEL_STABLE, LEVEL_WARNING, alerts,
-                                         feature_drift, performance_trend, psi, psi_level)
+                                         feature_basis, feature_drift, performance_rule_checks,
+                                         performance_trend, psi, psi_level)
 
 
 @unittest.skipUnless(DEPS, REASON)
@@ -213,6 +214,130 @@ class TestThresholdBoundaries(unittest.TestCase):
         frame = pd.DataFrame({"psi": [0.3 - 0.2, 0.35 - 0.1, 0.099999]}, index=["warn", "alert", "calm"])
         self.assertEqual([("warn", LEVEL_WARNING), ("alert", LEVEL_ALERT)],
                          [(a["feature"], a["severity"]) for a in alerts(frame, None)])
+
+
+@unittest.skipUnless(DEPS, REASON)
+class TestMixedTypesAreDataErrors(unittest.TestCase):
+    """#361 2차 리뷰 — 기준과 현재의 자료형 종류가 다르면 ±∞ 가 범주 비교로 새어 경보 · 안정이 됐다.
+
+    수치형 · 범주형 판정은 ``feature_basis`` 한 곳에서 한다. 오류가 있어도 각 측의 근거는 남는다.
+    """
+
+    def test_numeric_infinity_against_strings_is_not_a_drift_alert(self) -> None:
+        # 리뷰 반례 ① 수치 [0, +∞] 대 문자열 ['0', '1'] 이 PSI 17.031 · 경보였고 nonfinite_ref 는 null 이었다.
+        ref = pd.DataFrame({"x": [0.0, np.inf] * 50})
+        cur = pd.DataFrame({"x": ["0", "1"] * 50})
+        self.assertTrue(math.isnan(psi(ref["x"], cur["x"])))
+        d = feature_drift(ref, cur)
+        self.assertEqual(LEVEL_NA, d.loc["x", "level"])
+        self.assertTrue(pd.isna(d.loc["x", "psi"]))
+        self.assertTrue(pd.isna(d.loc["x", "ks_stat"]))
+        self.assertIn("자료형 불일치", d.loc["x", "reason"])
+        self.assertIn("기준 50건 · 현재 0건", d.loc["x", "reason"])
+        self.assertEqual((0.5, 0.0), (d.loc["x", "nonfinite_ref"], d.loc["x", "nonfinite_cur"]))  # 각 측의 근거가 보인다
+        self.assertEqual("float64", d.loc["x", "dtype_ref"])
+        self.assertNotEqual(d.loc["x", "dtype_ref"], d.loc["x", "dtype_cur"])
+        self.assertTrue(pd.isna(d.loc["x", "kind"]))
+        self.assertEqual([], alerts(d, None))  # 일반 드리프트 경보를 만들지 않는다
+
+    def test_numeric_infinity_against_the_same_values_as_objects_is_not_stable(self) -> None:
+        # 리뷰 반례 ② 수치 [0, +∞] 와 값이 같은 object 열이 오류 사유를 달고도 PSI 0 · 안정이었다.
+        ref = pd.DataFrame({"x": [0.0, np.inf] * 50})
+        cur = pd.DataFrame({"x": pd.Series([0.0, np.inf] * 50, dtype=object)})
+        self.assertTrue(math.isnan(psi(ref["x"], cur["x"])))
+        d = feature_drift(ref, cur)
+        self.assertEqual(LEVEL_NA, d.loc["x", "level"])
+        self.assertTrue(pd.isna(d.loc["x", "psi"]))
+        self.assertEqual((0.5, 0.5), (d.loc["x", "nonfinite_ref"], d.loc["x", "nonfinite_cur"]))  # object 안의 ∞ 도 센다
+        self.assertEqual(("float64", "object"), (d.loc["x", "dtype_ref"], d.loc["x", "dtype_cur"]))
+        self.assertIn("기준 50건 · 현재 50건", d.loc["x", "reason"])
+
+    def test_both_numeric_control_keeps_the_evidence(self) -> None:
+        d = feature_drift(pd.DataFrame({"x": [0.0, np.inf] * 50}), pd.DataFrame({"x": [0.0, 1.0] * 50}))
+        self.assertEqual((LEVEL_NA, 0.5, 0.0, "numeric"),
+                         (d.loc["x", "level"], d.loc["x", "nonfinite_ref"], d.loc["x", "nonfinite_cur"], d.loc["x", "kind"]))
+
+    def test_type_mismatch_alone_is_a_data_error(self) -> None:
+        cases = ((pd.Series([0.0, 1.0] * 50), pd.Series(["0", "1"] * 50)),          # 수치 ↔ 문자열
+                 (pd.Series(["0", "1"] * 50), pd.Series([0.0, 1.0] * 50)),          # 문자열 ↔ 수치
+                 (pd.Series([0.0, 1.0] * 50), pd.Series([0.0, 1.0] * 50, dtype=object)),  # 수치 ↔ 같은 값 object
+                 (pd.Series([0.0, 1.0] * 50), pd.Series([False, True] * 50)),       # 수치 ↔ 참거짓
+                 (pd.Series([True, False] * 50), pd.Series(["True", "False"] * 50)))
+        for ref, cur in cases:
+            with self.subTest(ref=str(ref.dtype), cur=str(cur.dtype)):
+                self.assertTrue(math.isnan(psi(ref, cur)))
+                d = feature_drift(pd.DataFrame({"x": ref}), pd.DataFrame({"x": cur}))
+                self.assertEqual(LEVEL_NA, d.loc["x", "level"])
+                self.assertIn("자료형 불일치", d.loc["x", "reason"])
+                self.assertEqual((0.0, 0.0), (d.loc["x", "nonfinite_ref"], d.loc["x", "nonfinite_cur"]))
+
+    def test_same_kind_columns_are_still_compared(self) -> None:
+        text = feature_drift(pd.DataFrame({"x": ["a", "b"] * 50}), pd.DataFrame({"x": ["a"] * 80 + ["b"] * 20}))
+        self.assertAlmostEqual(0.3 * math.log(0.8 / 0.5) - 0.3 * math.log(0.2 / 0.5), text.loc["x", "psi"], places=9)
+        self.assertEqual((LEVEL_ALERT, "categorical"), (text.loc["x", "level"], text.loc["x", "kind"]))
+        flags = feature_drift(pd.DataFrame({"x": [True, False] * 50}), pd.DataFrame({"x": [True, False] * 50}))
+        self.assertEqual((0.0, LEVEL_STABLE, "boolean"), (flags.loc["x", "psi"], flags.loc["x", "level"], flags.loc["x", "kind"]))
+        mixed_ints = feature_drift(pd.DataFrame({"x": [0, 1] * 50}), pd.DataFrame({"x": [0.0, 1.0] * 50}))
+        self.assertEqual((0.0, "numeric"), (mixed_ints.loc["x", "psi"], mixed_ints.loc["x", "kind"]))  # 정수 ↔ 실수는 같은 종류다
+
+    def test_infinity_inside_object_columns_on_both_sides(self) -> None:
+        ref = pd.DataFrame({"x": pd.Series(["a", np.inf] * 50, dtype=object)})
+        cur = pd.DataFrame({"x": pd.Series(["a", "b"] * 50, dtype=object)})
+        d = feature_drift(ref, cur)
+        self.assertEqual((LEVEL_NA, 0.5, 0.0), (d.loc["x", "level"], d.loc["x", "nonfinite_ref"], d.loc["x", "nonfinite_cur"]))
+        words = pd.DataFrame({"x": pd.Series(["inf", "-inf"] * 50, dtype=object)})  # 문자열 'inf' 는 무한대가 아니다
+        self.assertEqual(0.0, feature_drift(words, words).loc["x", "nonfinite_ref"])
+
+    def test_one_judgement_for_psi_ks_and_the_table(self) -> None:
+        basis = feature_basis(pd.Series([0.0, np.inf]), pd.Series(["0", "1"]))
+        self.assertEqual((None, "numeric", "categorical", 1, 0),
+                         (basis["kind"], basis["kind_ref"], basis["kind_cur"], basis["nonfinite_ref"], basis["nonfinite_cur"]))
+        self.assertIn("데이터 오류", basis["error"])
+        self.assertIsNone(feature_basis(pd.Series([0.0, 1.0]), pd.Series([1, 2]))["error"])
+
+
+@unittest.skipUnless(DEPS, REASON)
+class TestRuleEvaluationIsVisible(unittest.TestCase):
+    """#361 2차 리뷰 — PR-AUC · Brier 규칙을 평가하지 못했는데 아무 표시가 없었다."""
+
+    @staticmethod
+    def _trend(**columns):
+        base = {"roc_auc": [0.86, 0.845], "pr_auc": [0.85, 0.85], "brier": [0.15, 0.15]}
+        return pd.DataFrame({**base, **columns}, index=["t1", "t2"])
+
+    def test_missing_pr_auc_and_brier_are_reported_per_metric(self) -> None:
+        trend = self._trend(pr_auc=[0.85, None], brier=[0.15, None])
+        found = alerts(None, trend, {"roc_auc_floor": 0.78})
+        self.assertEqual([("performance_not_evaluable", "t2", "pr_auc", ["pr_auc_drop"]),
+                          ("performance_not_evaluable", "t2", "brier", ["brier_rise"])],
+                         [(a["type"], a["time"], a["metric"], a["rules"]) for a in found])
+        self.assertTrue(all("이 시점 값 결손" in a["message"] and a["reference_time"] == "t1" for a in found))
+        checks = {(c["rule"], c["time"]): c for c in performance_rule_checks(trend, {"roc_auc_floor": 0.78})}
+        self.assertEqual(5, len(checks))  # 하한 2 + 변화 규칙 3
+        # 평가한 규칙은 그대로 평가돼 있다.
+        self.assertEqual(("evaluated", False), (checks[("roc_auc_drop", "t2")]["status"], checks[("roc_auc_drop", "t2")]["fired"]))
+        self.assertEqual(("evaluated", False), (checks[("roc_auc_floor", "t1")]["status"], checks[("roc_auc_floor", "t2")]["fired"]))
+        self.assertEqual(("not_evaluable", None), (checks[("pr_auc_drop", "t2")]["status"], checks[("pr_auc_drop", "t2")]["fired"]))
+        self.assertEqual("not_evaluable", checks[("brier_rise", "t2")]["status"])
+
+    def test_control_with_values_restored_fires_both_rules(self) -> None:
+        # 리뷰 대조군: 두 값만 0.78 · 0.18 로 되돌리면 두 경보가 난다.
+        found = alerts(None, self._trend(pr_auc=[0.85, 0.78], brier=[0.15, 0.18]), {"roc_auc_floor": 0.78})
+        self.assertEqual([("performance", "pr_auc"), ("performance", "brier")], [(a["type"], a["metric"]) for a in found])
+
+    def test_missing_reference_value_names_the_side(self) -> None:
+        found = alerts(None, self._trend(pr_auc=[None, 0.78]))
+        self.assertEqual([("performance_not_evaluable", "pr_auc")], [(a["type"], a["metric"]) for a in found])
+        self.assertIn("기준 시점 값 결손", found[0]["message"])
+        both = alerts(None, self._trend(brier=[None, None]))
+        self.assertIn("두 시점 값 결손", both[0]["message"])
+
+    def test_missing_roc_auc_names_every_rule_it_blocks(self) -> None:
+        found = alerts(None, self._trend(roc_auc=[0.86, None]), {"roc_auc_floor": 0.78})
+        self.assertEqual([("performance_not_evaluable", "t2", "roc_auc", ["roc_auc_floor", "roc_auc_drop"])],
+                         [(a["type"], a["time"], a["metric"], a["rules"]) for a in found])
+        first = alerts(None, self._trend(roc_auc=[None, 0.845]), {"roc_auc_floor": 0.78})
+        self.assertEqual([("t1", ["roc_auc_floor"]), ("t2", ["roc_auc_drop"])], [(a["time"], a["rules"]) for a in first])
 
 
 if __name__ == "__main__":

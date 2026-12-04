@@ -30,8 +30,13 @@
   - ``--out`` 이 읽은 기록(입력 JSON · manifest)과 같은 파일이면 쓰기 전에 거부한다. 이미 있는 파일은 이 CLI 가 쓴
     보고서일 때만 다시 쓴다.
 
-상태는 세 층이다 — ``drift_status``(가장 최근 기간) · ``drift_aggregate_status``(두 기간) ·
-``performance_over_time_status``, 그리고 이 셋과 모집단 대조를 합친 최상위 ``status``. 하나라도 비면 ``ok`` 가 아니다.
+  - 기준일은 한 함수(``checked_time``)로 검증한다 — Feature 표 대조 · 성능 시점 · 관찰 비교가 함께 쓴다. 기록이
+    없거나 읽을 수 없는 기준일(``None`` · ``NaT`` · 빈 문자열 · 해석 불가)은 「없는 것」으로 본다: 그 기준일의 표는
+    쓰지 않고 그 시점의 성능 행은 집계와 경보에서 뺀다(사유를 남긴다). 읽을 수 있는데 서로 다르면 멈춘다.
+
+상태는 층으로 나눈다 — ``drift_status``(가장 최근 기간) · ``drift_aggregate_status``(두 기간) ·
+``performance_over_time_status``(MON-002 필수 지표의 충족) · ``alert_rule_evaluation``(MON-003 규칙을 평가했는지),
+그리고 이들과 모집단 대조를 합친 최상위 ``status``. 하나라도 비면 ``ok`` 가 아니다.
 """
 
 from __future__ import annotations
@@ -57,6 +62,8 @@ PERIODS = (("t_prior", "t1"), ("t1", "t2"))
 STATUS_OK, STATUS_PARTIAL, STATUS_NOT_RUN = "ok", "partial", "not_run"
 #: MON-002 가 시점마다 요구하는 것 — 하나라도 비면 그 시점은 ``partial`` 이다(분모 0 으로 정의되지 않는 값은 제외).
 REQUIRED_PERFORMANCE_FIELDS = ("time", "roc_auc", "precision", "recall")
+#: MON-002 필수는 아니지만 MON-003 경보 규칙(PR-AUC 하락 · Brier 상승)이 쓰는 지표.
+ALERT_RULE_FIELDS = ("pr_auc", "brier")
 LINKAGE_BASIS = "run_meta.persistence.features.tables 의 status · file_sha256 · rows"
 
 NOTES = (
@@ -118,23 +125,42 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _same_time(a: Any, b: Any) -> bool:
+def checked_time(value: Any) -> tuple[Any, str | None]:
+    """기준일 검증의 **한 곳** → (정규화한 시각 또는 None, 문제 또는 None).
+
+    Feature 표 대조 · 성능 시점 · 관찰 비교가 모두 이 함수를 쓴다(#361 2차 리뷰 — 성능 시점만 ``None`` 여부만 봤다).
+    쓸 수 있는 기준일은 ISO 8601 문자열뿐이다. ``None`` · 빈 문자열 · ``"NaT"`` · 해석할 수 없는 값 · 문자열이 아닌
+    값은 쓰지 않는다. 시간대가 달라도 같은 순간이면 같은 시각으로 정규화한다.
+    """
+    import pandas as pd
+
     from src.decision.features.sprint_table import to_index_time
 
-    return to_index_time(a) == to_index_time(b)
+    if value is None:
+        return None, "기록이 없다"
+    if not isinstance(value, str) or not value.strip():
+        return None, f"읽을 수 없다({value!r})"
+    try:
+        stamp = to_index_time(value)
+    except (TypeError, ValueError) as error:
+        return None, f"읽을 수 없다({value!r} — {error})"
+    if pd.isna(stamp):
+        return None, f"읽을 수 없다({value!r})"
+    return stamp, None
+
+
+def _same_time(a: Any, b: Any) -> bool:
+    """둘 다 읽을 수 있고 같은 순간인가. 하나라도 읽을 수 없으면 같다고 보지 않는다."""
+    (first, first_problem), (second, second_problem) = checked_time(a), checked_time(b)
+    return first_problem is None and second_problem is None and first == second
 
 
 def _time_problem(reference: Any, current: Any, *, require_order: bool) -> str | None:
     """두 기준일을 비교할 수 없는 이유. 없으면 None."""
-    from src.decision.features.sprint_table import to_index_time
-
-    if reference is None or current is None:
-        return "기준일 기록이 없다(" + " · ".join(
-            side for side, value in (("기준", reference), ("현재", current)) if value is None) + ")"
-    try:
-        ref, cur = to_index_time(reference), to_index_time(current)
-    except (TypeError, ValueError) as error:
-        return f"기준일을 읽을 수 없다({error})"
+    (ref, ref_problem), (cur, cur_problem) = checked_time(reference), checked_time(current)
+    problems = [f"{side} 기준일 — {problem}" for side, problem in (("기준", ref_problem), ("현재", cur_problem)) if problem]
+    if problems:
+        return "기준일 기록이 없거나 읽을 수 없다(" + " · ".join(problems) + ")"
     if require_order and not ref < cur:
         return f"기준일 순서가 기준 < 현재가 아니다({reference} · {current})"
     return None
@@ -159,15 +185,23 @@ def _performance_row(label: str, time: Any, train_time: Any, scheme: str, model:
         "source": source, "population": population,
         "n": None, "n_pos": None, "prevalence": None, "roc_auc": None, "pr_auc": None, "brier": None,
         "threshold": None, "precision": None, "recall": None,
-        "status": STATUS_OK, "reason": None, "missing": [], "undefined": [],
+        "status": STATUS_OK, "reason": None, "missing": [], "invalid": [], "undefined": [],
+        "missing_for_alert_rules": [],
     }
     reasons: list[str] = []
+    _, time_problem = checked_time(time)
     if time is None:
         reasons.append(f"{time_source} 에 이 시점의 기준일 기록이 없다")
+    elif time_problem:
+        # 값은 있는데 기준일로 쓸 수 없다 — 결손(missing)과 구분해 적는다. 이 시점은 집계 · 경보에서 뺀다.
+        row["invalid"] = ["time"]
+        reasons.append(f"{time_source} 의 기준일을 {time_problem} — 이 시점을 집계와 경보에서 뺀다")
     if block is not None and not isinstance(block, Mapping):
         raise _stop(f"{source} 가 객체가 아니다({type(block).__name__})")
     if block is None:
-        row.update(status=STATUS_NOT_RUN, missing=list(REQUIRED_PERFORMANCE_FIELDS[1:]) + ([] if time else ["time"]),
+        row.update(status=STATUS_NOT_RUN,
+                   missing=list(REQUIRED_PERFORMANCE_FIELDS[1:]) + (["time"] if time is None else []),
+                   missing_for_alert_rules=list(ALERT_RULE_FIELDS),
                    reason=" · ".join([missing_reason or f"{source} 기록이 없다", *reasons]))
         return row
 
@@ -213,15 +247,20 @@ def _performance_row(label: str, time: Any, train_time: Any, scheme: str, model:
         row["prevalence"] = row["n_pos"] / row["n"]
 
     row["missing"] = [key for key in REQUIRED_PERFORMANCE_FIELDS if row[key] is None and key not in row["undefined"]]
+    row["missing_for_alert_rules"] = [key for key in ALERT_RULE_FIELDS if row[key] is None]
     if row["roc_auc"] is None:
         row["status"] = STATUS_NOT_RUN
         reasons.insert(0, missing_reason or f"{source}.roc_auc 기록이 없다")
-    elif row["missing"]:
+    elif row["missing"] or row["invalid"]:
         row["status"] = STATUS_PARTIAL
         absent = [key for key in row["missing"] if key != "time"]
         if absent:
             reasons.append(f"MON-002 필수 근거가 비었다({' · '.join(absent)}) — "
                            + ("혼동행렬 기록이 없다" if set(absent) <= {"precision", "recall"} else "기록 없음"))
+    if row["roc_auc"] is not None and row["missing_for_alert_rules"]:
+        # MON-002 필수 지표는 아니다 — 행의 상태는 그대로 두고, 그 규칙을 평가하지 못한다는 사실만 적는다.
+        reasons.append(f"경보 규칙이 쓰는 지표가 비었다({' · '.join(row['missing_for_alert_rules'])}) — "
+                       "그 규칙은 평가하지 못한다(alert_rule_evaluation)")
     if row["undefined"]:
         reasons.append(f"정의되지 않는 값({' · '.join(row['undefined'])} — 분모 0)")
     row["reason"] = " · ".join(reasons) or None
@@ -240,7 +279,7 @@ def performance_rows(churn_eval: Mapping[str, Any], run_meta: Mapping[str, Any])
     if isinstance(holdout, Mapping) and holdout.get("name") not in (None, best):
         raise _stop(f"temporal_holdout 의 모델({holdout.get('name')!r})이 고른 모델({best!r})과 다르다")
     holdout_stage = stages.get("churn_temporal_holdout") or {}
-    return [
+    rows = [
         _performance_row(
             "t1", timeline.get("t1"), prior.get("index_time"), "temporal_validation", str(best), validation,
             "n_valid", f"churn_eval.models[{best}].temporal_validation",
@@ -253,11 +292,22 @@ def performance_rows(churn_eval: Mapping[str, Any], run_meta: Mapping[str, Any])
             f"시간 홀드아웃 기록이 없다({holdout_stage.get('status', STATUS_NOT_RUN)} — "
             f"{holdout_stage.get('reason') or '단계 기록 없음'})", "run_meta.timeline.t2"),
     ]
+    (first, first_problem), (second, second_problem) = checked_time(rows[0]["time"]), checked_time(rows[1]["time"])
+    if first_problem is None and second_problem is None and not first < second:
+        # 두 기준일을 읽을 수는 있는데 순서가 틀렸다 — 뒤 시점을 추이에서 뺀다.
+        later = rows[1]
+        later["invalid"] = ["time"]
+        if later["status"] == STATUS_OK:
+            later["status"] = STATUS_PARTIAL
+        later["reason"] = " · ".join(filter(None, [
+            later["reason"], f"기준일 순서가 t1 < t2 가 아니다({rows[0]['time']} · {later['time']}) — "
+                             "이 시점을 집계와 경보에서 뺀다"]))
+    return rows
 
 
 def _evaluable(row: Mapping[str, Any]) -> bool:
-    """추이 비교에 쓸 수 있는 시점 — ROC-AUC 와 기준일이 둘 다 기록돼 있다."""
-    return row["roc_auc"] is not None and row["time"] is not None
+    """추이 비교에 쓸 수 있는 시점 — ROC-AUC 가 기록돼 있고 기준일을 읽을 수 있다(``checked_time``)."""
+    return row["roc_auc"] is not None and row["time"] is not None and "time" not in row["invalid"]
 
 
 def _trend_frame(rows: list[dict[str, Any]]):
@@ -425,7 +475,8 @@ def build_report(churn_eval: Mapping[str, Any], run_meta: Mapping[str, Any],
 
     ``unavailable`` 은 쓰지 않은 표의 사유(표 이름 → 사유)다 — 그 표가 걸린 기간의 ``not_run`` 사유에 싣는다.
     """
-    from src.decision.monitoring import DEFAULT_THRESHOLDS, LEVEL_NA, alerts
+    from src.decision.monitoring import (CHECK_EVALUATED, DEFAULT_THRESHOLDS, LEVEL_NA, alerts,
+                                         performance_rule_checks)
 
     thresholds = {**DEFAULT_THRESHOLDS, "roc_auc_floor": ROC_AUC_FLOOR}
     times = dict(table_times or {})
@@ -448,7 +499,20 @@ def build_report(churn_eval: Mapping[str, Any], run_meta: Mapping[str, Any],
 
     rows = performance_rows(churn_eval, run_meta)
     evaluable = [r for r in rows if _evaluable(r)]
-    performance_alerts = alerts(None, _trend_frame(rows), thresholds)
+    trend = _trend_frame(rows)
+    performance_alerts = alerts(None, trend, thresholds)
+    # MON-003 — 규칙을 평가했는지는 MON-002 필수 지표의 충족과 따로 본다(같은 규칙 구현에서 나온 목록).
+    rule_checks = performance_rule_checks(trend, thresholds)
+    skipped = [c for c in rule_checks if c["status"] != CHECK_EVALUATED]
+    drift_rules = [{"period": p["period"], "status": p["status"],
+                    "n_features_evaluated": p["n_features"] - len(p["features_not_evaluable"]),
+                    "n_features_not_evaluable": len(p["features_not_evaluable"])} for p in periods]
+    rules_evaluated = sum(c["status"] == CHECK_EVALUATED for c in rule_checks) + sum(
+        d["n_features_evaluated"] for d in drift_rules)
+    if not skipped and len(evaluable) >= 2 and all(d["status"] == STATUS_OK for d in drift_rules):
+        rule_status = STATUS_OK
+    else:
+        rule_status = STATUS_PARTIAL if rules_evaluated else STATUS_NOT_RUN
     if len(evaluable) < 2:
         performance_alerts.append({
             "type": "performance_trend_insufficient", "severity": LEVEL_NA, "metric": "roc_auc",
@@ -478,13 +542,14 @@ def build_report(churn_eval: Mapping[str, Any], run_meta: Mapping[str, Any],
     population_check["t_prior"].update(churn_eval_n_eligible=recorded, matches_churn_eval=matches)
     population_check["status"] = "mismatch" if matches is False else ("unverified" if matches is None else STATUS_OK)
 
-    parts = [drift_aggregate, performance_status, STATUS_PARTIAL if matches is False else STATUS_OK]
+    parts = [drift_aggregate, performance_status, rule_status, STATUS_PARTIAL if matches is False else STATUS_OK]
     if drift_aggregate == STATUS_NOT_RUN and performance_status == STATUS_NOT_RUN:
         status = STATUS_NOT_RUN
     else:
         status = STATUS_OK if all(p == STATUS_OK for p in parts) else STATUS_PARTIAL
     status_reasons = [f"드리프트 {p['period']}: {p['status']} — {p['reason']}" for p in periods if p["status"] != STATUS_OK]
     status_reasons += [f"성능 {r['label']}: {r['status']} — {r['reason']}" for r in rows if r["status"] != STATUS_OK]
+    status_reasons += [f"경보 규칙 {c['rule']}({c['time']}): 평가하지 못했다 — {c['reason']}" for c in skipped]
     if matches is False:
         status_reasons.append(f"모집단: t_prior 명부 {population_check['t_prior']['n_roster']}명이 churn_eval 의 "
                               f"Eligible {recorded}명과 다르다")
@@ -509,10 +574,20 @@ def build_report(churn_eval: Mapping[str, Any], run_meta: Mapping[str, Any],
         "performance_over_time": rows,
         "performance_over_time_status": {
             "status": performance_status,
+            "scope": "MON-002 필수 지표(기준일 · ROC-AUC · Precision · Recall)의 충족 — 경보 규칙을 평가했는지는 "
+                     "alert_rule_evaluation 이 따로 말한다",
             "n_points": len(evaluable),
             "n_complete": sum(r["status"] == STATUS_OK for r in rows),
             "required": list(REQUIRED_PERFORMANCE_FIELDS),
             "basis": "실행 루프가 기록한 값을 읽었다 — 재학습 · 재평가 없음. Precision · Recall 은 기록된 혼동행렬에서 계산",
+        },
+        "alert_rule_evaluation": {
+            "status": rule_status,
+            "scope": "MON-003 규칙을 실제로 평가했는가 — 평가하지 못한 규칙은 「경보 없음」이 아니다",
+            "performance": rule_checks,
+            "performance_not_evaluable": [{"rule": c["rule"], "metric": c["metric"], "time": c["time"],
+                                           "reason": c["reason"]} for c in skipped],
+            "drift": drift_rules,
         },
         "alerts": [a for p in periods for a in p["alerts"]] + performance_alerts,
         "population_check": population_check,
@@ -545,16 +620,15 @@ def _cross_world(tables: Mapping[str, Any], times: Mapping[str, Any], observe: M
     reason = observe.get("reason")
     own_t2, seen, seen_roster = times.get("t2"), observe.get("index_time"), observe.get("roster_index_time")
     if not reason:
-        try:
-            if own_t2 is None or seen is None or seen_roster is None:
-                reason = (f"기준일 기록이 없어 「t2」 비교인지 확인할 수 없다(이 실행 t2 {own_t2!r} · 관찰 Feature {seen!r} · "
-                          f"관찰 명부 {seen_roster!r})")
-            elif not _same_time(seen, seen_roster):
-                reason = f"관찰 Feature 의 기준일({seen})과 관찰 명부의 기준일({seen_roster})이 다르다"
-            elif not _same_time(seen, own_t2):
-                reason = f"관찰 실행의 t2 기준일({seen})이 이 실행의 t2({own_t2})와 다르다 — 「t2」 비교가 아니다"
-        except (TypeError, ValueError) as error:
-            reason = f"기준일을 읽을 수 없다({error})"
+        unreadable = [f"{side} — {problem}" for side, value in (("이 실행 t2", own_t2), ("관찰 Feature", seen),
+                                                                ("관찰 명부", seen_roster))
+                      for problem in [checked_time(value)[1]] if problem]
+        if unreadable:
+            reason = f"기준일 기록이 없거나 읽을 수 없어 「t2」 비교인지 확인할 수 없다({' · '.join(unreadable)})"
+        elif not _same_time(seen, seen_roster):
+            reason = f"관찰 Feature 의 기준일({seen})과 관찰 명부의 기준일({seen_roster})이 다르다"
+        elif not _same_time(seen, own_t2):
+            reason = f"관찰 실행의 t2 기준일({seen})이 이 실행의 t2({own_t2})와 다르다 — 「t2」 비교가 아니다"
     observed_features, observed_roster = observe.get("features_t2"), observe.get("roster_t2")
     for name, origin in (("학습 입력(이 실행 t1) → 다른 세계 적용 입력(t2)", "t1"), ("같은 기준일 t2 — 이 실행 → 다른 세계", "t2")):
         own = tables.get(f"observed_tiers_{origin}")
@@ -610,7 +684,10 @@ def linked_tables(run_meta: Mapping[str, Any], records: Mapping[str, Any],
     """Store 의 표가 **그 실행이 남긴 지문**과 같은지 본다 → (쓸 표, 쓰지 않는 표의 사유, 대조 기록).
 
     지문 · 행 수가 다르거나 실행 기록은 저장했다는데 Store 에 없으면 멈춘다(다른 실행의 Store 다). 실행 기록에
-    저장 기록(ok · SHA-256)이 없는 표는 같은 실행이라고 확인할 수 없으므로 쓰지 않는다.
+    온전한 저장 기록이 없는 표는 같은 실행이라고 확인할 수 없으므로 쓰지 않는다. 온전한 기록 = 생산자
+    (``run_sprint.persist_features``)가 저장에 성공하면 **항상** 남기는 세 칸 — ``status == "ok"`` · ``file_sha256`` ·
+    ``rows``. 하나라도 빠진 기록은 그 계약의 기록이 아니다(#361 2차 리뷰 — ``rows`` 가 빠져도 ``matched`` 였다).
+    대조한 칸은 ``checked`` 에 칸마다 적는다.
     """
     persisted = (run_meta.get("persistence") or {}).get("features")
     recorded = persisted.get("tables") if isinstance(persisted, Mapping) else None
@@ -620,29 +697,36 @@ def linked_tables(run_meta: Mapping[str, Any], records: Mapping[str, Any],
     linkage: dict[str, Any] = {}
     for name in wanted:
         link, record = recorded.get(name), records.get(name)
-        linked = (isinstance(link, Mapping) and link.get("status") == STATUS_OK
-                  and isinstance(link.get("file_sha256"), str) and link.get("file_sha256"))
+        has_sha = isinstance(link, Mapping) and isinstance(link.get("file_sha256"), str) and bool(link.get("file_sha256"))
+        has_rows = (isinstance(link, Mapping) and isinstance(link.get("rows"), int)
+                    and not isinstance(link.get("rows"), bool) and link.get("rows") >= 0)
+        linked = isinstance(link, Mapping) and link.get("status") == STATUS_OK and has_sha and has_rows
         if record is None:
             if linked:
                 raise _stop(f"실행 기록은 {name} 을 저장했다고 적었는데 Feature Store 에 없다 — 그 실행의 Store 가 아니다")
-            reason = (f"실행 기록의 {name} 저장 상태가 {link.get('status')!r} 다({link.get('reason')})"
+            reason = (f"실행 기록의 {name} 저장 기록이 온전하지 않다(상태 {link.get('status')!r} — {link.get('reason')})"
                       if isinstance(link, Mapping) else f"실행 기록과 Feature Store 어디에도 {name} 이 없다")
             unavailable[name] = reason
             linkage[name] = {"status": "absent", "reason": reason}
             continue
         if not linked:
-            reason = (f"실행 기록({LINKAGE_BASIS})에 {name} 의 저장 기록(ok · SHA-256)이 없다 — "
-                      "같은 실행의 표인지 확인할 수 없어 쓰지 않는다")
+            absent = ([] if not isinstance(link, Mapping) else
+                      [field for field, present in (("status == ok", link.get("status") == STATUS_OK),
+                                                    ("file_sha256", has_sha), ("rows", has_rows)) if not present])
+            reason = (f"실행 기록({LINKAGE_BASIS})에 {name} 의 온전한 저장 기록(ok · SHA-256 · 행 수)이 없다"
+                      + (f"(빠지거나 잘못된 칸: {' · '.join(absent)})" if absent else "")
+                      + " — 같은 실행의 표인지 확인할 수 없어 쓰지 않는다")
             unavailable[name] = reason
             linkage[name] = {"status": "unlinked", "reason": reason}
             continue
         if link["file_sha256"] != record.get("file_sha256"):
             raise _stop(f"{name}: Feature Store 의 SHA-256({record.get('file_sha256')})이 실행 기록의 "
                         f"SHA-256({link['file_sha256']})과 다르다 — 다른 실행의 Store 다")
-        if link.get("rows") is not None and link.get("rows") != record.get("rows"):
-            raise _stop(f"{name}: Feature Store 의 행 수({record.get('rows')})가 실행 기록({link.get('rows')})과 다르다")
+        if link["rows"] != record.get("rows"):
+            raise _stop(f"{name}: Feature Store 의 행 수({record.get('rows')})가 실행 기록({link['rows']})과 다르다")
         usable.append(name)
-        linkage[name] = {"status": "matched", "file_sha256": link["file_sha256"], "rows": record.get("rows")}
+        linkage[name] = {"status": "matched", "file_sha256": link["file_sha256"], "rows": link["rows"],
+                         "checked": {"status": "ok", "file_sha256": "equal", "rows": "equal"}}
     return usable, unavailable, linkage
 
 
@@ -695,8 +779,6 @@ def write_report(out: Path, payload: Mapping[str, Any]) -> Path:
 
 def run(results_dir: Path, store_dir: Path, out: Path, observe_store: Path | None = None,
         observe_results: Path | None = None) -> Path:
-    from src.decision.features.sprint_table import to_index_time
-
     results_dir, store_dir, out = Path(results_dir), Path(store_dir), Path(out)
     observe_store = None if observe_store is None else Path(observe_store)
     observe_results = None if observe_results is None else Path(observe_results)
@@ -724,26 +806,28 @@ def run(results_dir: Path, store_dir: Path, out: Path, observe_store: Path | Non
                 "t1": timeline.get("t1"), "t2": timeline.get("t2")}
     where = {"t_prior": "churn_eval.prior_origin.index_time", "t1": "run_meta.timeline.t1", "t2": "run_meta.timeline.t2"}
     times: dict[str, Any] = {}
+    stamps: dict[str, Any] = {}
     for origin in ORIGINS:
+        # 실행 기록의 기준일 — 성능 시점과 같은 검증(checked_time). 없거나 읽을 수 없으면 그 기준일의 표를 쓰지 않는다.
+        stamp, problem = checked_time(expected[origin])
         for name in (f"features_{origin}", f"observed_tiers_{origin}"):
             if name not in usable:
                 continue
             cutoff = records[name].get("feature_cutoff_time")
-            if expected[origin] is None:
+            if problem:
                 usable.remove(name)
-                unavailable[name] = (f"실행 기록({where[origin]})에 {origin} 기준일이 없다 — 표의 기준 시각({cutoff})을 "
+                unavailable[name] = (f"실행 기록({where[origin]})의 {origin} 기준일 — {problem}. 표의 기준 시각({cutoff})을 "
                                      "대조할 수 없어 쓰지 않는다")
                 linkage[name] = {**linkage[name], "status": "time_unverified", "reason": unavailable[name]}
                 continue
-            try:
-                same = cutoff is not None and _same_time(cutoff, expected[origin])
-            except (TypeError, ValueError) as error:
-                raise _stop(f"{name} 의 기준 시각을 읽을 수 없다({error})") from None
-            if not same:
+            cutoff_stamp, cutoff_problem = checked_time(cutoff)
+            if cutoff_problem:
+                raise _stop(f"{name} 의 기준 시각을 {cutoff_problem} — Feature Store 의 기록이 깨졌다")
+            if cutoff_stamp != stamp:
                 raise _stop(f"{name} 의 기준 시각 {cutoff} 이 실행 기록({where[origin]}) {expected[origin]} 과 다르다")
-        if expected[origin] is not None:
-            times[origin] = expected[origin]
-    ordered = [to_index_time(times[o]) for o in ORIGINS if o in times]
+        if problem is None:
+            times[origin], stamps[origin] = expected[origin], stamp
+    ordered = [stamps[o] for o in ORIGINS if o in stamps]
     if ordered != sorted(ordered) or len(set(ordered)) != len(ordered):
         raise _stop(f"기준일 순서가 t_prior < t1 < t2 가 아니다: {times}")
 

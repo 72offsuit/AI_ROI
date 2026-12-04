@@ -487,7 +487,7 @@ class ReviewStatusLayers(unittest.TestCase):
         missing = mr.build_report(_churn_eval(), _run_meta(), _tables(), table_times={"t_prior": TIMES["t_prior"],
                                                                                    "t1": TIMES["t1"]})
         self.assertEqual([p["status"] for p in missing["drift_periods"]], ["ok", "not_run"])
-        self.assertIn("기준일 기록이 없다", missing["drift_periods"][1]["reason"])
+        self.assertIn("현재 기준일 — 기록이 없다", missing["drift_periods"][1]["reason"])
         ids = pd.Index(["A", "B"], name="customer_id")
         frame = pd.DataFrame({"x": [0.0, 1.0]}, index=ids)
         for reference, current in ((TIMES["t2"], TIMES["t1"]), (TIMES["t1"], TIMES["t1"])):
@@ -570,6 +570,141 @@ class ReviewObservationDates(unittest.TestCase):
     def test_same_instant_in_another_notation_is_the_same_date(self):
         block = self._report(index_time="2025-12-20T15:00:00+00:00")["observations"]["cross_world"]
         self.assertEqual([c["status"] for c in block["comparisons"]], ["ok", "ok"])
+
+
+@unittest.skipUnless(DEPS, REASON)
+class SecondReviewRuleEvaluation(unittest.TestCase):
+    """#361 2차 리뷰 — MON-002 필수 지표의 충족과 MON-003 규칙의 평가 여부를 따로 보인다."""
+
+    def _report(self, edit=None, **kwargs):
+        body = _churn_eval(**kwargs)
+        if edit:
+            edit(body)
+        return mr.build_report(body, _run_meta(), _tables(), table_times=TIMES,
+                               generated_at="2026-12-05T00:00:00+09:00")
+
+    def test_complete_run_evaluates_every_rule(self):
+        evaluation = self._report()["alert_rule_evaluation"]
+        self.assertEqual(evaluation["status"], "ok")
+        self.assertEqual([(c["rule"], c["time"].split()[0], c["status"], c["fired"]) for c in evaluation["performance"]],
+                         [("roc_auc_floor", "t1", "evaluated", False), ("roc_auc_floor", "t2", "evaluated", False),
+                          ("roc_auc_drop", "t2", "evaluated", False), ("pr_auc_drop", "t2", "evaluated", False),
+                          ("brier_rise", "t2", "evaluated", False)])
+        self.assertEqual(evaluation["performance_not_evaluable"], [])
+        self.assertEqual([(d["period"], d["status"], d["n_features_evaluated"], d["n_features_not_evaluable"])
+                          for d in evaluation["drift"]], [("t_prior → t1", "ok", 4, 0), ("t1 → t2", "ok", 4, 0)])
+
+    def test_missing_pr_auc_and_brier_is_not_ok(self):
+        # 리뷰 반례: t2 의 pr_auc · brier 만 null 이면 상태가 ok 이고 결손 목록과 성능 경보가 비어 있었다.
+        report = self._report(lambda body: body["temporal_holdout"].update(pr_auc=None, brier=None))
+        self.assertEqual(report["status"], "partial")
+        flagged = [(a["metric"], a.get("rules")) for a in report["alerts"] if a["type"] == "performance_not_evaluable"]
+        self.assertEqual(flagged, [("pr_auc", ["pr_auc_drop"]), ("brier", ["brier_rise"])])
+        row = report["performance_over_time"][1]
+        self.assertEqual((row["status"], row["missing"], row["missing_for_alert_rules"]), ("ok", [], ["pr_auc", "brier"]))
+        self.assertIn("그 규칙은 평가하지 못한다", row["reason"])
+        # MON-002 필수 지표(기준일 · ROC-AUC · Precision · Recall)는 다 있다 — 그 층은 ok 로 남는다.
+        self.assertEqual(report["performance_over_time_status"]["status"], "ok")
+        self.assertIn("MON-002", report["performance_over_time_status"]["scope"])
+        # MON-003 — 두 규칙은 평가하지 못했고, 평가한 규칙은 그대로다.
+        evaluation = report["alert_rule_evaluation"]
+        self.assertEqual(evaluation["status"], "partial")
+        self.assertEqual([(c["rule"], c["metric"], c["reason"]) for c in evaluation["performance_not_evaluable"]],
+                         [("pr_auc_drop", "pr_auc", "이 시점 값 결손"), ("brier_rise", "brier", "이 시점 값 결손")])
+        checks = {c["rule"] + "@" + c["time"].split()[0]: c for c in evaluation["performance"]}
+        self.assertEqual((checks["roc_auc_drop@t2"]["status"], checks["roc_auc_drop@t2"]["fired"]), ("evaluated", False))
+        self.assertEqual((checks["roc_auc_floor@t1"]["status"], checks["roc_auc_floor@t2"]["status"]), ("evaluated", "evaluated"))
+        self.assertEqual(sum("경보 규칙" in reason for reason in report["status_reasons"]), 2)
+
+    def test_control_with_values_restored_fires_both_alerts(self):
+        # 리뷰 대조군: 같은 입력에서 두 값만 0.78 · 0.18 로 되돌리면 두 경보가 난다.
+        report = self._report(lambda body: body["temporal_holdout"].update(pr_auc=0.78, brier=0.18))
+        fired = [(a["type"], a["metric"]) for a in report["alerts"] if a["type"].startswith("performance")]
+        self.assertEqual(fired, [("performance", "pr_auc"), ("performance", "brier")])
+        self.assertEqual((report["alert_rule_evaluation"]["status"], report["status"]), ("ok", "ok"))
+        self.assertEqual([c["fired"] for c in report["alert_rule_evaluation"]["performance"]],
+                         [False, False, False, True, True])
+
+    def test_missing_reference_metric_blocks_the_rule_too(self):
+        report = self._report(lambda body: body["models"][1]["temporal_validation"].update(brier=None))
+        self.assertEqual(report["performance_over_time"][0]["missing_for_alert_rules"], ["brier"])
+        self.assertEqual([(c["rule"], c["reason"]) for c in report["alert_rule_evaluation"]["performance_not_evaluable"]],
+                         [("brier_rise", "기준 시점 값 결손")])
+        self.assertEqual(report["status"], "partial")
+
+    def test_not_evaluable_drift_features_show_in_the_rule_layer(self):
+        tables = _tables()
+        tables["features_t2"] = tables["features_t2"].assign(stable=["값"] * len(tables["features_t2"]))
+        report = mr.build_report(_churn_eval(), _run_meta(), tables, table_times=TIMES)
+        self.assertEqual([(d["status"], d["n_features_not_evaluable"]) for d in report["alert_rule_evaluation"]["drift"]],
+                         [("ok", 0), ("partial", 1)])
+        self.assertEqual(report["alert_rule_evaluation"]["status"], "partial")
+
+
+@unittest.skipUnless(DEPS, REASON)
+class SecondReviewPerformanceDates(unittest.TestCase):
+    """#361 2차 리뷰 — 성능 시점의 기준일도 Feature 쪽과 같은 함수로 검증한다(연결 기록이 없을 때도)."""
+
+    def _report(self, t2, auc2=0.70, tables=None):
+        meta = _run_meta()
+        meta["timeline"]["t2"] = t2
+        # 연결 기록이 없는 실행처럼 표가 하나도 없는 입력
+        none = {name: None for name in _tables()} if tables is None else tables
+        return mr.build_report(_churn_eval(auc1=0.86, auc2=auc2), meta, none, table_times={})
+
+    def test_unreadable_date_is_not_a_time_point(self):
+        # 리뷰 반례: 연결 기록이 없는 입력에 timeline.t2="NaT" · ROC-AUC 0.70 이면 유효 시점 2건 · ok 이고 「t2 NaT」 하한 경보가 났다.
+        for bad in ("NaT", "", "   ", "언젠가", 0, 1766242800, True, float("nan")):
+            with self.subTest(t2=bad):
+                report = self._report(bad)
+                kinds = [a["type"] for a in report["alerts"]]
+                self.assertNotIn("performance_floor", kinds)
+                self.assertNotIn("performance", kinds)
+                self.assertEqual(report["performance_over_time_status"]["n_points"], 1)
+                self.assertEqual(report["performance_over_time_status"]["status"], "partial")
+                row = report["performance_over_time"][1]
+                self.assertEqual((row["status"], row["invalid"], row["missing"]), ("partial", ["time"], []))
+                self.assertIn("집계와 경보에서 뺀다", row["reason"])
+                self.assertEqual(row["roc_auc"], 0.70)  # 값은 싣되 시점으로 세지 않는다
+                self.assertIn("performance_trend_insufficient", kinds)
+                self.assertIn("performance_not_evaluable", kinds)
+                self.assertEqual(report["alert_rule_evaluation"]["status"], "partial")
+                json.dumps(mr._jsonable(report), allow_nan=False)
+
+    def test_missing_date_is_missing_not_invalid(self):
+        row = self._report(None)["performance_over_time"][1]
+        self.assertEqual((row["status"], row["missing"], row["invalid"]), ("partial", ["time"], []))
+
+    def test_valid_date_in_another_timezone_is_a_time_point(self):
+        report = self._report("2025-12-20T15:00:00+00:00")  # = 2025-12-21T00:00+09:00
+        self.assertEqual(report["performance_over_time_status"]["n_points"], 2)
+        self.assertEqual(report["performance_over_time"][1]["invalid"], [])
+        fired = sorted(a["type"] for a in report["alerts"] if a["type"].startswith("performance"))
+        self.assertEqual(fired, ["performance", "performance_floor"])  # 0.86 → 0.70: 하락 0.16 · 하한 미만
+
+    def test_dates_out_of_order_drop_the_later_point(self):
+        report = self._report("2025-11-08T00:00:00+09:00")  # t1(11-09)보다 앞
+        row = report["performance_over_time"][1]
+        self.assertEqual((row["status"], row["invalid"]), ("partial", ["time"]))
+        self.assertIn("순서", row["reason"])
+        self.assertEqual(report["performance_over_time_status"]["n_points"], 1)
+        self.assertNotIn("performance_floor", [a["type"] for a in report["alerts"]])
+        same = self._report(TIMES["t1"])  # 같은 기준일도 뒤 시점이 아니다
+        self.assertEqual(same["performance_over_time"][1]["invalid"], ["time"])
+
+    def test_one_validator_for_every_date(self):
+        for bad in ("NaT", "", None, 0, "언젠가"):
+            self.assertIsNotNone(mr.checked_time(bad)[1], bad)
+            self.assertFalse(mr._same_time(bad, bad))  # 읽을 수 없는 값끼리는 같다고 보지 않는다
+        stamp, problem = mr.checked_time("2025-12-20T15:00:00+00:00")
+        self.assertIsNone(problem)
+        self.assertEqual(stamp, mr.checked_time(TIMES["t2"])[0])
+        ids = pd.Index(["A", "B"], name="customer_id")
+        frame = pd.DataFrame({"x": [0.0, 1.0]}, index=ids)
+        period = mr.drift_period(frame, frame, ids, ids, name="p", reference_time=TIMES["t1"], current_time="NaT",
+                                 thresholds=DEFAULT_THRESHOLDS)
+        self.assertEqual(period["status"], "not_run")
+        self.assertIn("읽을 수 없다", period["reason"])
 
 
 def _observed_churn_eval(**fitted):
@@ -995,6 +1130,91 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(block["observed_index_time"], "2025-12-28T00:00:00+09:00")
         for key in ("status", "alerts", "threshold_exceeded", "drift_aggregate_status"):
             self.assertEqual(body[key], base[key], key)
+
+
+    # ── #361 2차 리뷰 ─────────────────────────────────────────────────────────────
+
+    def test_feature_whose_type_changed_is_not_evaluable_through_the_cli(self):
+        # 리뷰 반례: 수치 [0, +∞] 기준 · 문자열 ['0', '1'] 현재를 정상 저장 경로로 쓰면 t1 → t2 가 ok, PSI 17.031 · 경보였다.
+        tables = _tables()
+        n = len(tables["features_t1"])
+        tables["features_t_prior"] = tables["features_t_prior"].assign(mixed=[0.0, 1.0] * (n // 2))
+        tables["features_t1"] = tables["features_t1"].assign(mixed=[0.0, float("inf")] * (n // 2))
+        tables["features_t2"] = tables["features_t2"].assign(mixed=["0", "1"] * (n // 2))
+        results, store = self.root / "results" / "SP-MIXED", self.root / "processed" / "SP-MIXED"
+        self._write_run(results, store, run_id="SP-MIXED", tables=tables)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(mr.main(["--results", str(results), "--feature-store", str(store), "--out", str(self.out)]), 0)
+        body = json.loads(self.out.read_text(encoding="utf-8"))
+        first, second = body["drift_periods"]
+        for period in (first, second):
+            self.assertEqual((period["status"], period["features_not_evaluable"]), ("partial", ["mixed"]))
+            self.assertIsNone(period["features"]["mixed"]["psi"])
+            self.assertEqual(period["features"]["mixed"]["level"], LEVEL_NA)
+            self.assertNotIn("mixed", period["threshold_exceeded"])
+        record = second["features"]["mixed"]
+        self.assertIn("자료형 불일치", record["reason"])
+        self.assertEqual((record["nonfinite_ref"], record["nonfinite_cur"], record["dtype_ref"]), (0.5, 0.0, "float64"))
+        self.assertNotEqual(record["dtype_cur"], "float64")
+        self.assertEqual((first["features"]["mixed"]["nonfinite_ref"], first["features"]["mixed"]["nonfinite_cur"]), (0.0, 0.5))
+        about_mixed = [(a["type"], a["period"]) for a in body["alerts"] if a.get("feature") == "mixed"]
+        self.assertEqual(about_mixed, [("drift_not_evaluable", "t_prior → t1"), ("drift_not_evaluable", "t1 → t2")])
+        self.assertEqual((body["status"], body["alert_rule_evaluation"]["status"]), ("partial", "partial"))
+        self.assertIn("shifted", second["threshold_exceeded"])  # 다른 Feature 는 그대로 잰다
+
+    def test_unreadable_run_date_without_linkage_is_not_a_time_point(self):
+        # 리뷰 반례: 연결 기록이 없고 timeline.t2="NaT" · ROC-AUC 0.70 이면 「t2 NaT」 하한 경보가 났다.
+        body = _churn_eval(auc1=0.86, auc2=0.70)
+        (self.results / "churn_eval.json").write_text(json.dumps(body), encoding="utf-8")
+        for bad in ("NaT", ""):
+            with self.subTest(t2=bad):
+                self._edit_meta(lambda meta: (meta.pop("persistence", None), meta["timeline"].update(t2=bad)))
+                report = self._report()
+                kinds = [a["type"] for a in report["alerts"]]
+                self.assertNotIn("performance_floor", kinds)
+                self.assertNotIn("performance", kinds)
+                self.assertEqual(report["performance_over_time_status"]["n_points"], 1)
+                self.assertEqual(report["performance_over_time"][1]["invalid"], ["time"])
+                self.assertEqual(report["status"], "partial")
+
+    def test_unreadable_run_date_with_linkage_holds_that_origin_back(self):
+        # 같은 잘못된 기준일을 Feature 쪽도 같은 함수로 본다 — 멈추지 않고 그 기준일의 표를 쓰지 않는다.
+        self._edit_meta(lambda meta: meta["timeline"].update(t2="NaT"))
+        report = self._report()
+        first, second = report["drift_periods"]
+        self.assertEqual((first["status"], second["status"]), ("ok", "not_run"))
+        self.assertIn("읽을 수 없다", second["reason"])
+        self.assertEqual(report["inputs"]["linkage"]["tables"]["features_t2"]["status"], "time_unverified")
+        self.assertEqual(report["performance_over_time"][1]["invalid"], ["time"])
+        self.assertEqual(report["performance_over_time_status"]["n_points"], 1)
+
+    def test_run_date_in_another_timezone_matches_the_store(self):
+        self._edit_meta(lambda meta: meta["timeline"].update(t2="2025-12-20T15:00:00+00:00"))
+        report = self._report()
+        self.assertEqual((report["status"], report["performance_over_time_status"]["n_points"]), ("ok", 2))
+
+    def test_run_record_without_rows_is_not_a_complete_link(self):
+        # 리뷰: 지문은 맞고 실행 쪽 rows 만 빠진 Store 가 matched 였다 — 행 수를 대조했다는 뜻으로 읽힌다.
+        original = (self.results / "run_meta.json").read_text(encoding="utf-8")
+        for bad in ("absent", None, "2000", True, -1, 2000.0):
+            with self.subTest(rows=bad):
+                (self.results / "run_meta.json").write_text(original, encoding="utf-8")
+
+                def edit(meta, bad=bad):
+                    record = meta["persistence"]["features"]["tables"]["observed_tiers_t1"]
+                    record.pop("rows") if bad == "absent" else record.update(rows=bad)
+                self._edit_meta(edit)
+                report = self._report()
+                link = report["inputs"]["linkage"]["tables"]["observed_tiers_t1"]
+                self.assertEqual(link["status"], "unlinked")
+                self.assertIn("rows", link["reason"])
+                self.assertEqual([p["status"] for p in report["drift_periods"]], ["not_run", "not_run"])
+                self.assertEqual(report["status"], "partial")
+
+    def test_matched_link_says_which_fields_were_compared(self):
+        for link in self._report()["inputs"]["linkage"]["tables"].values():
+            self.assertEqual(link["checked"], {"status": "ok", "file_sha256": "equal", "rows": "equal"})
+            self.assertIsInstance(link["rows"], int)
 
 
 if __name__ == "__main__":

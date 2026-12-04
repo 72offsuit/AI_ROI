@@ -14,6 +14,9 @@ PSI 규칙:
     비율은 ``nonfinite_ref`` · ``nonfinite_cur`` 로 따로 싣는다.
   - 기준에 유한값이 하나도 없으면(전부 결손) 값 구간이 하나뿐이라 PSI 는 결손률 변화만 반영한다 — 값은 그대로
     내고 ``note`` 에 그 사실을 적는다.
+  - **수치형 · 범주형 판정은 한 곳(``feature_basis``)에서 한다**(#361 2차 리뷰). 기준과 현재의 자료형 종류가
+    다르면(수치 ↔ 문자열 등) 그것도 데이터 오류다 — PSI · KS 를 내지 않고 ``계산 불가`` 로 둔다. ±∞ 는 수치 열뿐
+    아니라 object 열 안의 실수 값에서도 센다. 오류가 있어도 각 측의 근거(``nonfinite_*`` · ``dtype_*``)는 싣는다.
 
 등급(업계 관행 — 근거 문헌 없음, 스프린트 가정): PSI < 0.1 안정 · 0.1 ≤ PSI < 0.25 주의 · ≥ 0.25 경보.
 값을 낼 수 없으면 ``계산 불가`` 다(통과가 아니다).
@@ -57,15 +60,52 @@ def below(value: float, threshold: float) -> bool:
     return not reaches(value, threshold)
 
 
-def _is_plain_numeric(dtype: Any) -> bool:
-    return pd.api.types.is_numeric_dtype(dtype) and not pd.api.types.is_bool_dtype(dtype)
+KIND_NUMERIC, KIND_BOOLEAN, KIND_CATEGORICAL = "numeric", "boolean", "categorical"
+
+
+def _kind(dtype: Any) -> str:
+    """열의 종류 — 수치(정수 · 실수) · 참거짓 · 범주(그 밖 전부: object · 문자열 · category)."""
+    if pd.api.types.is_bool_dtype(dtype):
+        return KIND_BOOLEAN
+    if pd.api.types.is_numeric_dtype(dtype):
+        return KIND_NUMERIC
+    return KIND_CATEGORICAL
 
 
 def _nonfinite_count(series: pd.Series) -> int:
-    """±∞ 의 개수. NaN(결손)은 세지 않는다. 수치 열이 아니면 0."""
-    if not _is_plain_numeric(series.dtype):
+    """±∞ 의 개수. NaN(결손)과 문자열(``'inf'``)은 세지 않는다.
+
+    수치 열은 값으로 센다. 그 밖의 열(object 등)은 **실수 객체인 원소**만 본다 — 자료형이 object 로 바뀌어도
+    그 안의 무한대는 무한대다.
+    """
+    kind = _kind(series.dtype)
+    if kind == KIND_NUMERIC:
+        return int(np.isinf(series.astype(float).to_numpy()).sum())
+    if kind == KIND_BOOLEAN:
         return 0
-    return int(np.isinf(series.astype(float).to_numpy()).sum())
+    return sum(1 for v in series.to_numpy(dtype=object) if isinstance(v, (float, np.floating)) and math.isinf(v))
+
+
+def feature_basis(expected, actual) -> dict[str, Any]:
+    """한 Feature 의 기준 · 현재를 비교할 수 있는가 — 종류 판정과 데이터 오류 확인의 **한 곳**.
+
+    ``psi`` · KS · ``feature_drift`` 가 모두 이 판정을 쓴다(판정이 두 벌이면 한쪽만 오류를 본다 — #361 2차 리뷰).
+    ``error`` 가 있으면 PSI · KS 를 내지 않는다: 자료형 종류 불일치(수치 ↔ 범주 ↔ 참거짓), 어느 한쪽의 ±∞.
+    """
+    e, a = pd.Series(expected), pd.Series(actual)
+    kind_ref, kind_cur = _kind(e.dtype), _kind(a.dtype)
+    inf_ref, inf_cur = _nonfinite_count(e), _nonfinite_count(a)
+    problems = []
+    if kind_ref != kind_cur:
+        problems.append(f"자료형 불일치 — 기준 {e.dtype}({kind_ref}) · 현재 {a.dtype}({kind_cur})")
+    if inf_ref or inf_cur:
+        problems.append(f"비유한 값(±∞) — 기준 {inf_ref}건 · 현재 {inf_cur}건")
+    return {
+        "kind": kind_ref if kind_ref == kind_cur else None, "kind_ref": kind_ref, "kind_cur": kind_cur,
+        "dtype_ref": str(e.dtype), "dtype_cur": str(a.dtype),
+        "nonfinite_ref": inf_ref, "nonfinite_cur": inf_cur,
+        "error": (" · ".join(problems) + ": 데이터 오류라 PSI · KS 를 내지 않는다") if problems else None,
+    }
 
 
 def _proportions(codes: np.ndarray, n_bins: int) -> np.ndarray:
@@ -106,16 +146,18 @@ def _categorical_codes(expected: pd.Series, actual: pd.Series) -> tuple[np.ndarr
 
 
 def psi(expected, actual, bins: int = 10) -> float:
-    """Population Stability Index. 어느 한쪽 표본이 비어 있거나 ±∞ 가 있으면 ``nan``(계산 불가)."""
+    """Population Stability Index. 표본이 비었거나 데이터 오류(자료형 종류 불일치 · ±∞)면 ``nan``(계산 불가)."""
     e = pd.Series(expected)
     a = pd.Series(actual)
+    return _psi(e, a, bins, feature_basis(e, a))
+
+
+def _psi(e: pd.Series, a: pd.Series, bins: int, basis: Mapping[str, Any]) -> float:
     if len(e) == 0 or len(a) == 0:
         return math.nan
-    numeric = pd.api.types.is_numeric_dtype(e.dtype) and pd.api.types.is_numeric_dtype(a.dtype) \
-        and not pd.api.types.is_bool_dtype(e.dtype)
-    if numeric and (_nonfinite_count(e) or _nonfinite_count(a)):
-        return math.nan  # ±∞ 는 데이터 오류 — 구간에 넣어 값을 만들지 않는다
-    if numeric:
+    if basis["error"]:
+        return math.nan  # 데이터 오류 — 구간에 넣어 값을 만들지 않는다
+    if basis["kind"] == KIND_NUMERIC:
         ec, ac, n = _numeric_codes(e.astype(float).to_numpy(), a.astype(float).to_numpy(), bins)
     else:
         ec, ac, n = _categorical_codes(e, a)
@@ -134,15 +176,14 @@ def psi_level(value: float | None, warning: float = PSI_WARNING, alert: float = 
     return LEVEL_STABLE
 
 
-def _ks(e: pd.Series, a: pd.Series) -> tuple[float | None, float | None]:
+def _ks(e: pd.Series, a: pd.Series, basis: Mapping[str, Any]) -> tuple[float | None, float | None]:
+    """KS — 두 쪽 모두 수치이고 데이터 오류가 없을 때만. PSI 와 같은 판정(``feature_basis``)을 쓴다."""
     try:
         from scipy.stats import ks_2samp
     except ImportError:  # scipy 없으면 KS 는 계산 불가 — PSI 만 낸다
         return None, None
-    if not (pd.api.types.is_numeric_dtype(e.dtype) and pd.api.types.is_numeric_dtype(a.dtype)):
+    if basis["error"] or basis["kind"] != KIND_NUMERIC:
         return None, None
-    if _nonfinite_count(e) or _nonfinite_count(a):
-        return None, None  # PSI 와 같은 규칙 — ±∞ 가 있으면 내지 않는다
     e, a = e.dropna().astype(float), a.dropna().astype(float)
     if len(e) == 0 or len(a) == 0:
         return None, None
@@ -155,8 +196,9 @@ def feature_drift(X_ref: pd.DataFrame, X_cur: pd.DataFrame, bins: int = 10, *,
                   warning: float = PSI_WARNING, alert: float = PSI_ALERT) -> pd.DataFrame:
     """Feature 별 PSI·KS·결손률·등급. 한쪽에만 있는 열은 ``계산 불가`` 행으로 남긴다(빠뜨리지 않는다).
 
-    ±∞ 가 있는 Feature 는 PSI · KS 를 내지 않는다(``계산 불가``, 사유에 건수). ``nonfinite_*`` 는 ±∞ 비율,
-    ``missing_*`` 는 NaN 비율이다. ``note`` 는 값은 냈지만 읽을 때 알아야 할 것(기준에 유한값 없음)이다.
+    데이터 오류(자료형 종류 불일치 · ±∞)가 있는 Feature 는 PSI · KS 를 내지 않는다(``계산 불가``, 사유에 근거).
+    ``nonfinite_*`` 는 ±∞ 비율, ``missing_*`` 는 NaN 비율, ``dtype_*`` · ``kind`` 는 판정에 쓴 자료형이다 — 오류가
+    있어도 각 측의 근거는 싣는다. ``note`` 는 값은 냈지만 읽을 때 알아야 할 것(기준에 유한값 없음)이다.
     """
     cols = list(columns) if columns is not None else list(dict.fromkeys([*X_ref.columns, *X_cur.columns]))
     rows: list[dict[str, Any]] = []
@@ -165,20 +207,20 @@ def feature_drift(X_ref: pd.DataFrame, X_cur: pd.DataFrame, bins: int = 10, *,
         if col not in X_ref.columns or col not in X_cur.columns:
             side = "ref" if col not in X_ref.columns else "cur"
             row.update(psi=None, level=LEVEL_NA, reason=f"열 없음({side})", ks_stat=None, ks_pvalue=None,
-                       missing_ref=None, missing_cur=None, nonfinite_ref=None, nonfinite_cur=None, note=None)
+                       missing_ref=None, missing_cur=None, nonfinite_ref=None, nonfinite_cur=None, note=None,
+                       kind=None, dtype_ref=None, dtype_cur=None)
             rows.append(row)
             continue
         e, a = X_ref[col], X_cur[col]
-        value = psi(e, a, bins)
-        ks_stat, ks_p = _ks(e, a)
-        inf_ref, inf_cur = _nonfinite_count(e), _nonfinite_count(a)
-        numeric = _is_plain_numeric(e.dtype) and _is_plain_numeric(a.dtype)
+        basis = feature_basis(e, a)
+        value = _psi(e, a, bins, basis)
+        ks_stat, ks_p = _ks(e, a, basis)
         reason = note = None
-        if inf_ref or inf_cur:
-            reason = f"비유한 값(±∞) — 기준 {inf_ref}건 · 현재 {inf_cur}건: 데이터 오류라 PSI · KS 를 내지 않는다"
+        if basis["error"]:
+            reason = basis["error"]
         elif math.isnan(value):
             reason = "표본 없음"
-        elif numeric and len(e) and int(e.notna().sum()) == 0:
+        elif basis["kind"] == KIND_NUMERIC and len(e) and int(e.notna().sum()) == 0:
             note = ("기준 · 현재 모두 유한값이 없다 — 비교할 값 분포가 없다(결손률만 같다)" if int(a.notna().sum()) == 0
                     else "기준에 유한값이 없다 — 값 구간이 하나뿐이라 PSI 는 결손률 변화만 반영한다")
         row.update(
@@ -188,14 +230,14 @@ def feature_drift(X_ref: pd.DataFrame, X_cur: pd.DataFrame, bins: int = 10, *,
             ks_stat=ks_stat, ks_pvalue=ks_p,
             missing_ref=float(e.isna().mean()) if len(e) else None,
             missing_cur=float(a.isna().mean()) if len(a) else None,
-            nonfinite_ref=(inf_ref / len(e) if len(e) else None) if numeric else None,
-            nonfinite_cur=(inf_cur / len(a) if len(a) else None) if numeric else None,
-            note=note,
+            nonfinite_ref=basis["nonfinite_ref"] / len(e) if len(e) else None,
+            nonfinite_cur=basis["nonfinite_cur"] / len(a) if len(a) else None,
+            note=note, kind=basis["kind"], dtype_ref=basis["dtype_ref"], dtype_cur=basis["dtype_cur"],
         )
         rows.append(row)
     frame = pd.DataFrame(rows, columns=["feature", "psi", "level", "reason", "ks_stat", "ks_pvalue",
                                         "missing_ref", "missing_cur", "nonfinite_ref", "nonfinite_cur", "note",
-                                        "n_ref", "n_cur"])
+                                        "kind", "dtype_ref", "dtype_cur", "n_ref", "n_cur"])
     return frame.set_index("feature")
 
 
@@ -258,11 +300,59 @@ def _finite(v: Any) -> float | None:
     return None if math.isnan(f) else f
 
 
+#: (지표, 임계 이름, 나빠지는 방향) — 첫 시점 대비 변화 규칙. 규칙 이름 = 임계 이름.
+PERFORMANCE_RULES = (("roc_auc", "roc_auc_drop", -1), ("pr_auc", "pr_auc_drop", -1), ("brier", "brier_rise", +1))
+CHECK_EVALUATED, CHECK_NOT_EVALUABLE = "evaluated", "not_evaluable"
+
+
+def performance_rule_checks(trend: pd.DataFrame | None,
+                            thresholds: Mapping[str, float] | None = None) -> list[dict[str, Any]]:
+    """MON-003 성능 규칙을 **평가했는지** — 규칙 · 시점마다 한 줄. ``alerts`` 가 이 목록에서 경보를 만든다.
+
+    ``status`` 는 ``evaluated``(``fired`` 가 참 · 거짓) 또는 ``not_evaluable``(``reason`` 에 어느 쪽 값이 없는지).
+    하한(``roc_auc_floor``)은 임계에 있을 때만, 모든 시점에 대해 낸다. 변화 규칙은 첫 시점 대비 그 뒤 시점마다 낸다.
+    """
+    th = {**DEFAULT_THRESHOLDS, **(thresholds or {})}
+    checks: list[dict[str, Any]] = []
+    if trend is None or not len(trend):
+        return checks
+    floor = th.get("roc_auc_floor")
+    if floor is not None:
+        for t, row in trend.iterrows():
+            cur = _finite(row.get("roc_auc"))
+            checks.append({
+                "rule": "roc_auc_floor", "metric": "roc_auc", "time": str(t), "reference_time": None,
+                "threshold": float(floor), "value": cur, "reference_value": None, "change": None,
+                "status": CHECK_EVALUATED if cur is not None else CHECK_NOT_EVALUABLE,
+                "fired": below(cur, floor) if cur is not None else None,
+                "reason": None if cur is not None else "이 시점 값 결손"})
+    ref_time, ref = trend.index[0], trend.iloc[0]
+    for t, row in trend.iloc[1:].iterrows():
+        for metric, key, sign in PERFORMANCE_RULES:
+            base, cur = _finite(ref.get(metric)), _finite(row.get(metric))
+            ready = base is not None and cur is not None
+            if ready:
+                reason = None
+            else:
+                reason = ("두 시점 값 결손" if base is None and cur is None
+                          else "기준 시점 값 결손" if base is None else "이 시점 값 결손")
+            checks.append({
+                "rule": key, "metric": metric, "time": str(t), "reference_time": str(ref_time),
+                "threshold": th[key], "value": cur, "reference_value": base,
+                "change": cur - base if ready else None,
+                "status": CHECK_EVALUATED if ready else CHECK_NOT_EVALUABLE,
+                "fired": reaches((cur - base) * sign, th[key]) if ready else None,  # 양수 = 나빠짐
+                "reason": reason})
+    return checks
+
+
 def alerts(drift_df: pd.DataFrame | None, trend: pd.DataFrame | None,
            thresholds: Mapping[str, float] | None = None) -> list[dict[str, Any]]:
     """경보 목록 (MON-003). 드리프트: Feature PSI 가 주의/경보 기준 이상. 성능: **첫 시점 대비**
     ROC-AUC·PR-AUC 하락폭 또는 Brier 상승폭이 기준 이상. 값이 없는 시점은 비교하지 않는다
-    (경보 없음 ≠ 정상 — 계산 불가 시점은 ``performance_not_evaluable`` 경보로 남긴다).
+    (경보 없음 ≠ 정상 — 계산 불가 시점은 ``performance_not_evaluable`` 경보로 남긴다). 평가하지 못한 규칙은
+    지표마다 남긴다(ROC-AUC 뿐 아니라 PR-AUC · Brier 도 — #361 2차 리뷰). 규칙의 평가 여부 자체는
+    ``performance_rule_checks`` 가 낸다 — 이 함수는 그 목록에서 경보를 만든다(규칙은 한 벌).
 
     ``thresholds`` 에 ``roc_auc_floor`` 가 있으면 **어느 시점이든**(첫 시점 포함) ROC-AUC 가 그 값 미만일 때
     ``performance_floor`` 경보를 낸다(DR-222-monitoring-report — SRS ML-004 의 0.78). 기본 임계에는 없다.
@@ -281,35 +371,32 @@ def alerts(drift_df: pd.DataFrame | None, trend: pd.DataFrame | None,
                 "threshold": th["psi_alert"] if severe else th["psi_warning"],
                 "message": f"{feature} PSI {value:.3f} ≥ {th['psi_alert'] if severe else th['psi_warning']}",
             })
-    floor = th.get("roc_auc_floor")
-    if floor is not None and trend is not None and len(trend):
-        for t, row in trend.iterrows():
-            cur = _finite(row.get("roc_auc"))
-            if cur is not None and below(cur, floor):
-                out.append({"type": "performance_floor", "time": str(t), "metric": "roc_auc", "value": cur,
-                            "threshold": float(floor), "severity": LEVEL_ALERT,
-                            "message": f"{t} roc_auc {cur:.3f} < 하한 {floor}"})
-    if trend is not None and len(trend):
-        ref_time = trend.index[0]
-        ref = trend.iloc[0]
-        rules = (("roc_auc", "roc_auc_drop", -1), ("pr_auc", "pr_auc_drop", -1), ("brier", "brier_rise", +1))
-        for t, row in trend.iloc[1:].iterrows():
-            for metric, key, sign in rules:
-                base, cur = _finite(ref.get(metric)), _finite(row.get(metric))
-                if base is None or cur is None:
-                    if metric == "roc_auc":
-                        out.append({"type": "performance_not_evaluable", "time": str(t), "metric": metric,
-                                    "reference_time": str(ref_time), "severity": LEVEL_NA,
-                                    "message": f"{t} {metric} 비교 불가 — 값 결손"})
-                    continue
-                delta = (cur - base) * sign  # 양수 = 나빠짐
-                if reaches(delta, th[key]):
-                    out.append({
-                        "type": "performance", "time": str(t), "metric": metric, "value": cur,
-                        "reference_time": str(ref_time), "reference_value": base,
-                        "change": cur - base, "threshold": th[key], "severity": LEVEL_ALERT,
-                        "message": f"{metric} {base:.3f} → {cur:.3f} (기준 {th[key]})",
-                    })
+    pending: dict[tuple[str, str], dict[str, Any]] = {}
+    for check in performance_rule_checks(trend, th):
+        t, metric = check["time"], check["metric"]
+        if check["status"] != CHECK_EVALUATED:
+            # 평가하지 못한 규칙 — 시점 · 지표마다 한 건, 걸린 규칙 이름을 모은다.
+            alert = pending.get((t, metric))
+            if alert is None:
+                alert = pending[(t, metric)] = {
+                    "type": "performance_not_evaluable", "time": t, "metric": metric,
+                    "reference_time": check["reference_time"], "severity": LEVEL_NA, "rules": [],
+                    "message": f"{t} {metric} 비교 불가 — {check['reason']}"}
+                out.append(alert)
+            alert["rules"].append(check["rule"])
+            if check["reference_time"] is not None:
+                alert["reference_time"] = check["reference_time"]
+        elif check["fired"] and check["rule"] == "roc_auc_floor":
+            out.append({"type": "performance_floor", "time": t, "metric": metric, "value": check["value"],
+                        "threshold": check["threshold"], "severity": LEVEL_ALERT,
+                        "message": f"{t} roc_auc {check['value']:.3f} < 하한 {check['threshold']}"})
+        elif check["fired"]:
+            out.append({
+                "type": "performance", "time": t, "metric": metric, "value": check["value"],
+                "reference_time": check["reference_time"], "reference_value": check["reference_value"],
+                "change": check["change"], "threshold": check["threshold"], "severity": LEVEL_ALERT,
+                "message": f"{metric} {check['reference_value']:.3f} → {check['value']:.3f} (기준 {check['threshold']})",
+            })
     return out
 
 
