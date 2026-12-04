@@ -307,6 +307,11 @@
       "why": "README · 과제 산출물 문서에 넣는 그림 · 그림 좌표(예: scripts/plot_qini.py 의 출력)"
     },
     {
+      "pattern": "scripts/dl_reference_comparison.py",
+      "owner": "team",
+      "why": "#218. 개발 세계 검증 구간의 LSTM 대 ML 참고 비교(비공식) — 한 개발 실행의 명부 · 라벨 · 공개 이벤트만 읽고 불러온 모델 실행은 거부한다"
+    },
+    {
       "pattern": "scripts/plot_qini.py",
       "owner": "team",
       "why": "과제 산출물 Uplift 분석 문서의 Qini 곡선 — 실행 결과 폴더만 읽고, 다시 계산한 Qini 가 기록과 다르면 그리지 않는다"
