@@ -210,6 +210,9 @@ def alerts(drift_df: pd.DataFrame | None, trend: pd.DataFrame | None,
     """경보 목록 (MON-003). 드리프트: Feature PSI 가 주의/경보 기준 이상. 성능: **첫 시점 대비**
     ROC-AUC·PR-AUC 하락폭 또는 Brier 상승폭이 기준 이상. 값이 없는 시점은 비교하지 않는다
     (경보 없음 ≠ 정상 — 계산 불가 시점은 ``performance_not_evaluable`` 경보로 남긴다).
+
+    ``thresholds`` 에 ``roc_auc_floor`` 가 있으면 **어느 시점이든**(첫 시점 포함) ROC-AUC 가 그 값 미만일 때
+    ``performance_floor`` 경보를 낸다(DR-222-monitoring-report — SRS ML-004 의 0.78). 기본 임계에는 없다.
     """
     th = {**DEFAULT_THRESHOLDS, **(thresholds or {})}
     out: list[dict[str, Any]] = []
@@ -225,6 +228,14 @@ def alerts(drift_df: pd.DataFrame | None, trend: pd.DataFrame | None,
                 "threshold": th["psi_alert"] if severe else th["psi_warning"],
                 "message": f"{feature} PSI {value:.3f} ≥ {th['psi_alert'] if severe else th['psi_warning']}",
             })
+    floor = th.get("roc_auc_floor")
+    if floor is not None and trend is not None and len(trend):
+        for t, row in trend.iterrows():
+            cur = _finite(row.get("roc_auc"))
+            if cur is not None and cur < floor:
+                out.append({"type": "performance_floor", "time": str(t), "metric": "roc_auc", "value": cur,
+                            "threshold": float(floor), "severity": LEVEL_ALERT,
+                            "message": f"{t} roc_auc {cur:.3f} < 하한 {floor}"})
     if trend is not None and len(trend):
         ref_time = trend.index[0]
         ref = trend.iloc[0]
