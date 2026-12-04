@@ -104,6 +104,21 @@ M-06 §4.16 이 추가한다. **그 전까지 `ok`·`unconfirmed` 셀은 `계약
 
 근거: `docs/decisions/DR-147-loaded-model-run-display.md`
 
+### 스프린트 결과 — 고객 대조 화면 (`/sprint/customers`)
+
+실행이 쓴 고객별 파일에서 **고객 두 명**을 찾아 나란히 보인다(예측 분류 Persuadables 한 명 · Sleeping Dogs 한 명). 규칙은
+`src/lib/format/sprint-customers.ts` 한 곳에 있고 `npm run check:state-map` 이 검사한다.
+
+| 규칙 | 내용 |
+|---|---|
+| **누구를 보일지는 파일 순서가 정한다** | ① 주소(`?a=` · `?b=`)가 고객을 지정했으면 그 고객 ② 아니면 `churn_eval.shap_local.rows` 의 순서로 처음 나오는 해당 분류 고객 ③ 그 목록에 없으면 고객 파일의 순서로 처음 나오는 해당 분류 고객. **점수를 비교해 고르지 않는다** — 그것은 계산(DG-3)이자 결과를 본 뒤의 선별이다. 규칙 문장을 화면에 적는다 |
+| **JSON 이 이름을 적은 파일만 읽는다** | 고객 파일은 `segments.json` 의 `segments_file.file`, CATE 파일은 `uplift_eval.json` 의 `cate_file.file`. 이름은 `dataFileName()`(맨 이름 · 확장자)과 `resolveArtifactPath()`(`results/` 화이트리스트)를 둘 다 지난다. CATE 는 `t0` 가 `segments.index_time` 과 같은 행만 |
+| **보일 행만 읽는다** | 5만 줄 파일을 줄 단위로 흘려 읽고 필요한 고객의 줄만 해석한다(`src/lib/artifacts/sprint-customers.ts`). 집계 · 정렬 · 검색 화면을 만들지 않는다 — 고객 목록 · 검색 상자는 범위 밖이다 |
+| **빈 칸은 결손이다** | CSV 의 빈 칸은 `csvNum()` 가 `null` 로 돌려 「계산 불가」로 그린다. 문자열을 숫자로 바꾸는 흔한 방법은 빈 칸을 0 으로 만든다(DG-9) |
+| **예측이라고 적는다** | 4분면 · 고객군은 예측 분류이고 개인별 실제 처치 효과는 관찰되지 않는다 — 카드 위에 상시 표시한다(DG-14). 두 고객은 예시이고 분류의 평균이 아니다 |
+
+근거: `docs/decisions/DR-147-customer-contrast.md`
+
 ---
 
 ## 3. 시각 규칙 — 전부 "좋은 디자인처럼 느껴지는" 것들
@@ -263,7 +278,7 @@ AIROI_RESULTS_DIR=$PWD/.fixtures/empty-sink/results AIROI_FIXTURE_MODE=1 npm run
 | `AIROI_RESULTS_DIR` | 계약의 `results/` 가 가리킬 디렉터리. 기본값은 `dashboard/` 기준 `../results` |
 | `AIROI_FIXTURE_MODE` | 비어 있지 않고 `0` 이 아니면 **`표본 데이터 — 실측이 아닙니다` 배지**를 띄운다. ★ **표본을 실측처럼 보이게 하지 않는다** |
 | `AIROI_SPRINT_SOURCE` | `mock` 이면 스프린트 결과 화면이 `fixtures/sprint-v0/` 의 손으로 만든 파일을 읽는다(화면마다 `목업` 배지). 그 밖의 값 · 미설정은 `results/sprint-v0/latest/` |
-| `AIROI_SPRINT_MOCK_SET` | `mock` 일 때만 본다. `loaded` 면 `fixtures/sprint-v0-loaded/` — **불러온 모델 실행**(`--load-models`) 모양의 목업이다(`npm run dev:sprint-mock-loaded`). 값은 전부 지어낸 것이고 실제 실행에서 복사하지 않는다 |
+| `AIROI_SPRINT_MOCK_SET` | `mock` 일 때만 본다. `loaded` 면 `fixtures/sprint-v0-loaded/` — **불러온 모델 실행**(`--load-models`) 모양의 목업이다(`npm run dev:sprint-mock-loaded`). 값은 전부 지어낸 것이고 실제 실행에서 복사하지 않는다. 두 목업 모두 고객 대조 화면용 고객 행(`customers.json`)을 함께 갖는다 |
 | `AIROI_DASHBOARD_HOST` | `dev`·`start` 의 바인딩 주소(`scripts/serve.mjs`). 비어 있으면 **`127.0.0.1`** — 로컬에서는 밖으로 열지 않는다. 컨테이너는 `0.0.0.0`(Dockerfile 이 설정). 포트는 3001 고정 (#207) |
 
 ---

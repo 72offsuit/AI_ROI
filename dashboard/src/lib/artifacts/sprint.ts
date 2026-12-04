@@ -79,10 +79,15 @@ const MOCK_LOADED: Partial<Record<SprintFileName, unknown>> = {
   ab_test: loadedAb,
 };
 
+/** Name of the hand-made set `mock` reads — also used by the customer rows loader (sprint-customers.ts). */
+export function sprintMockSetName(): "default" | "loaded" {
+  const flag = process.env.AIROI_SPRINT_MOCK_SET;
+  return typeof flag === "string" && flag.trim() === "loaded" ? "loaded" : "default";
+}
+
 /** Which hand-made set `mock` reads. Chosen explicitly, like the source itself — never inferred. */
 function mockSet(): { dir: string; files: Partial<Record<SprintFileName, unknown>> } {
-  const flag = process.env.AIROI_SPRINT_MOCK_SET;
-  return typeof flag === "string" && flag.trim() === "loaded"
+  return sprintMockSetName() === "loaded"
     ? { dir: "dashboard/fixtures/sprint-v0-loaded", files: MOCK_LOADED }
     : { dir: "dashboard/fixtures/sprint-v0", files: MOCK };
 }

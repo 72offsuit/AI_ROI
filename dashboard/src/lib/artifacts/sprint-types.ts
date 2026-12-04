@@ -146,6 +146,44 @@ export interface ChurnEval extends SprintHeader, LoadedModelInfo {
     method?: string | null;
     n_sample?: number | null;
   } | null;
+  /**
+   * Per-customer explanations the run chose to keep (`rows` is in the run's own order). Read by the
+   * customer contrast screen only — which customers are in it is the run's decision, not the screen's.
+   */
+  shap_local?: ShapLocal | null;
+}
+
+export interface ShapLocalRow {
+  customer_id?: string | null;
+  churn_proba?: number | null;
+  top?: {
+    feature?: string | null;
+    shap?: number | null;
+    value?: number | null;
+    direction?: string | null;
+  }[] | null;
+}
+
+export interface ShapLocal {
+  status?: string | null;
+  reason?: string | null;
+  /** Which customers the rows were drawn from, e.g. "candidates". */
+  population?: string | null;
+  n_pool?: number | null;
+  n?: number | null;
+  top_features?: number | null;
+  model?: string | null;
+  shap_unit?: string | null;
+  rows?: ShapLocalRow[] | null;
+}
+
+/** A data file the run wrote next to a JSON file and named in it (`file` is a bare file name). */
+export interface DataFileRef {
+  status?: string | null;
+  reason?: string | null;
+  file?: string | null;
+  columns?: string[] | null;
+  note?: string | null;
 }
 
 export interface ClvEval extends SprintHeader, LoadedModelInfo {
@@ -174,6 +212,8 @@ export interface ClvEval extends SprintHeader, LoadedModelInfo {
 }
 
 export interface UpliftEval extends SprintHeader {
+  /** The per-customer CATE file (`cate.jsonl`) — `customer_id` · `t0` · `cate_T1`~`cate_T4`, null = 계산 불가. */
+  cate_file?: DataFileRef | null;
   /** Outcome the ATE is a difference in, e.g. "retention" (#299). Display name: `outcomeName`. */
   primary_outcome?: string | null;
   /** Label window of that outcome in days (#299). */
@@ -240,6 +280,10 @@ export interface UpliftEval extends SprintHeader {
 }
 
 export interface Segments extends SprintHeader {
+  /** The moment the customers were scored — the `t0` of the matching rows in `cate.jsonl`. */
+  index_time?: string | null;
+  /** The per-customer file (`segments_6plus.csv`) — one row per scored customer, in customer-id order. */
+  segments_file?: DataFileRef | null;
   segments?: {
     id: string;
     name?: string | null;

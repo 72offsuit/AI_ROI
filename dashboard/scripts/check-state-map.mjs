@@ -21,6 +21,19 @@ import {
 } from "../src/lib/format/metric.ts";
 import { outcomeName } from "../src/lib/format/sprint.ts";
 import { blockState, isLoadedRun, roiReason, sprintImageName } from "../src/lib/format/sprint-run.ts";
+import {
+  QUADRANT_PERSUADABLE,
+  QUADRANT_SLEEPING_DOG,
+  armGloss,
+  csvNum,
+  customerIdParam,
+  dataFileName,
+  directionLabel,
+  parseCsvLine,
+  pickCustomer,
+  quadrantGloss,
+  segmentGloss,
+} from "../src/lib/format/sprint-customers.ts";
 
 let passed = 0;
 function ok(name, action) {
@@ -223,6 +236,114 @@ ok("picture name -> bare *.png only", () => {
   ]) {
     assert.equal(sprintImageName(name), null);
   }
+});
+
+/* ── Customer contrast screen (DR-147-customer-contrast) ────────────────────
+ * Two customers of one run, side by side. WHO is shown follows file order — never a score —
+ * and a blank CSV cell is an absence, never 0. These pin both. */
+
+ok("pick: the address names the customer -> that customer, whatever its class", () => {
+  assert.deepEqual(
+    pickCustomer({
+      param: { kind: "ok", id: "C9" }, quadrant: QUADRANT_PERSUADABLE,
+      explainedOrder: ["C1"], quadrantOf: () => QUADRANT_PERSUADABLE, firstInFile: "C0",
+    }),
+    { kind: "chosen", id: "C9", rule: "url" },
+  );
+});
+ok("pick: first explained customer of the class, in the list's order — not the 'best' one", () => {
+  const classes = { C5: "Lost Causes", C2: QUADRANT_PERSUADABLE, C8: QUADRANT_PERSUADABLE };
+  assert.deepEqual(
+    pickCustomer({
+      param: { kind: "absent" }, quadrant: QUADRANT_PERSUADABLE,
+      explainedOrder: ["C5", "C2", "C8"], quadrantOf: (id) => classes[id], firstInFile: "C0",
+    }),
+    { kind: "chosen", id: "C2", rule: "explained-first" },
+  );
+});
+ok("pick: class absent from the explained list -> first of the class in the customer file", () => {
+  assert.deepEqual(
+    pickCustomer({
+      param: { kind: "absent" }, quadrant: QUADRANT_SLEEPING_DOG,
+      explainedOrder: ["C5", "C2"], quadrantOf: () => QUADRANT_PERSUADABLE, firstInFile: "C7",
+    }),
+    { kind: "chosen", id: "C7", rule: "file-first" },
+  );
+});
+ok("pick: an explained customer missing from the customer file is not picked", () => {
+  assert.deepEqual(
+    pickCustomer({
+      param: { kind: "absent" }, quadrant: QUADRANT_PERSUADABLE,
+      explainedOrder: ["C5"], quadrantOf: () => undefined, firstInFile: undefined,
+    }),
+    { kind: "none" },
+  );
+});
+ok("pick: a malformed address is reported, not replaced by the default customer", () => {
+  assert.deepEqual(
+    pickCustomer({
+      param: { kind: "invalid", raw: "../x" }, quadrant: QUADRANT_PERSUADABLE,
+      explainedOrder: ["C2"], quadrantOf: () => QUADRANT_PERSUADABLE, firstInFile: "C0",
+    }),
+    { kind: "invalid-param", raw: "../x" },
+  );
+});
+ok("customer id in the address -> id-shaped values only", () => {
+  assert.deepEqual(customerIdParam("C00000015"), { kind: "ok", id: "C00000015" });
+  for (const v of [undefined, null, ""]) assert.deepEqual(customerIdParam(v), { kind: "absent" });
+  for (const v of ["../etc", "C 1", "a,b", "x".repeat(33), "고객"]) assert.equal(customerIdParam(v).kind, "invalid");
+  assert.equal(customerIdParam(["C1", "C2"]).kind, "invalid");
+  assert.equal(customerIdParam("y".repeat(200)).raw.length, 41);
+});
+ok("blank CSV cell -> absent, never 0", () => {
+  for (const cell of ["", " ", "nan", "NaN", "inf", "-inf", "1,234", "0x10", "+1", ".5", "1.", "1e", "T2", "None", "null"]) {
+    assert.equal(csvNum(cell), null);
+  }
+  for (const cell of [undefined, null, 0, 1.5, [], {}]) assert.equal(csvNum(cell), null);
+});
+ok("CSV number cell -> the number as written; 0 stays 0", () => {
+  assert.equal(csvNum("0"), 0);
+  assert.equal(csvNum("0.8458740216499424"), 0.8458740216499424);
+  assert.equal(csvNum("-11073.452898612464"), -11073.452898612464);
+  assert.equal(csvNum("-1e-05"), -0.00001);
+  assert.equal(csvNum("5E+3"), 5000);
+});
+ok("CSV line -> fields; quotes and empty cells kept", () => {
+  assert.deepEqual(parseCsvLine("C1,NEW,,0.5,"), ["C1", "NEW", "", "0.5", ""]);
+  assert.deepEqual(parseCsvLine('C1,"a,b","say ""hi""",x'), ["C1", "a,b", 'say "hi"', "x"]);
+  assert.deepEqual(parseCsvLine(""), [""]);
+  assert.deepEqual(parseCsvLine('""'), [""]);
+});
+ok("malformed CSV line -> null, not a guessed split", () => {
+  for (const line of ['C1,"unclosed', 'C1,"a"b,c', 'C1,a"b,c']) assert.equal(parseCsvLine(line), null);
+});
+ok("data file name -> bare name with the expected extension only", () => {
+  assert.equal(dataFileName("segments_6plus.csv", "csv"), "segments_6plus.csv");
+  assert.equal(dataFileName("cate.jsonl", "jsonl"), "cate.jsonl");
+  for (const name of [
+    undefined, null, "", "cate.jsonl/", "../cate.jsonl", "a/b.csv", "/etc/passwd", ".hidden.csv",
+    "segments 6plus.csv", "x.csv.json", "C:\\x.csv",
+  ]) {
+    assert.equal(dataFileName(name, "csv"), null);
+  }
+  assert.equal(dataFileName("cate.jsonl", "csv"), null);
+  assert.equal(dataFileName("segments_6plus.csv", "jsonl"), null);
+});
+ok("glosses -> listed codes only; an unlisted code is never guessed", () => {
+  assert.equal(quadrantGloss("Persuadables"), "쿠폰을 받아야 살 것으로 예측된 고객");
+  assert.equal(quadrantGloss("Sleeping Dogs"), "역효과가 예측된 고객");
+  assert.equal(segmentGloss("SLEEPING_DOG"), "역효과 예측 고객");
+  assert.equal(armGloss("T3"), "7,000원 쿠폰");
+  for (const code of [undefined, null, "", "toString", "constructor", "T9", "persuadables", 0]) {
+    assert.equal(quadrantGloss(code), null);
+    assert.equal(segmentGloss(code), null);
+    assert.equal(armGloss(code), null);
+  }
+});
+ok("SHAP direction -> words for the two known values only", () => {
+  assert.equal(directionLabel("raises_risk"), "이탈 위험을 높임");
+  assert.equal(directionLabel("lowers_risk"), "이탈 위험을 낮춤");
+  for (const d of [undefined, null, "", "up", 1]) assert.equal(directionLabel(d), null);
 });
 
 console.log(`\n${passed} assertions passed.`);
