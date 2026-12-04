@@ -22,6 +22,12 @@ docs/data_spec.pdf
 # ── OS
 .DS_Store
 
+# ── docker compose 의 로컬 설정 (#231)
+# `docker compose` 는 저장소 루트의 .env 를 자동으로 읽는다(AIROI_CUSTOMERS · AIROI_DASHBOARD_PORT 등).
+# 사람마다 다른 값이고 다른 비밀값이 섞일 수 있어 커밋하지 않는다. .dockerignore 에도 같은 줄이 있다.
+.env
+.env.*
+
 # ── BATHOS 웨이브 산출물
 # .agent-team/ 은 의사결정 기록이므로 커밋한다 (docs/GIT_WORKFLOW.md §10).
 # 예외: 목업 캔버스는 Claude Design 에디터 런타임이 통째로 들어간 생성물이다.
