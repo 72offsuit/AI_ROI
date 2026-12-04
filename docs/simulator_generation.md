@@ -113,7 +113,7 @@ cs_contact   가입 이후 매일 ~ Bernoulli(cs_contact_propensity_i / 30 × s_
              기호 ↔ config 키(behavior.aux_events, 값은 config 가 정본 · #225 정정):
                s_search = search_scale_pct · w_search_intent = search_intent_weight_pct
                s_review = review_scale_pct · 「1~5일」 = review_window_days [lo, hi) × 24시간
-               s_cs = cs_scale_pct · 「/30」 은 키가 아니라 코드 상수(engine.py:214)
+               s_cs = cs_scale_pct · 「/30」 은 키가 아니라 코드 상수 — 백분율 환산(/100)과 합친 상수 3000 하나로 나눈다(_internal/engine.py:214)
              위 「④ 부수 행동」 원문 두 줄은 옮길 당시 그대로 둔다(내부 문서 · 원문 보존). 구현 위치는 §9.7
 ```
 
@@ -673,7 +673,7 @@ Hidden Trait 16종만 보면 정량 근거 7 · 방향 근거 5 · 근거 없음
 | `search` | `s_search` · `w_intent`(`w_search_intent`) | 세션 시작 때 한 번. 확률 = 검색 성향 Trait × 배율, 구매 의도 세션이면 × 의도 가중(상한 100%). 검색이 구매를 일으키지 않는다 — 검색 세션의 전환 배수는 실현 검증 항목이다 | `engine.py:318` · `:324-337` | `behavior.aux_events.search_scale_pct` · `search_intent_weight_pct` |
 | `return_visit` | (모수 없음) | 구매 뒤 첫 방문 세션을 `session_start` 대신 이 이벤트로 연다(이중 계산 방지) | `engine.py:302-309` | — (DR-256-return-visit-definition) |
 | `review` | `s_review` · 「구매 후 1~5일 내」 | 구매마다 Bernoulli(리뷰 성향 Trait × 배율), 당첨이면 주문의 한 상품을 기록 창과 함께 대기에 넣는다(주문당 최대 1건). 창 [lo, hi) × 24시간 안의 첫 방문 세션 시작 때 낸다. 그 안에 방문이 없으면 버린다 | `engine.py:356-369` · `:340-353` · `:319` | `behavior.aux_events.review_scale_pct` · `review_window_days` |
-| `cs_contact` | `s_cs` · 「/30 일 단위」 | 가입 이후 매일 Bernoulli(CS 문의 성향 Trait ÷ 30 × 배율), 세션 밖. 방문 · 이탈 진행과 무관하다. ÷ 30 은 config 키가 아니라 코드 상수다 | `engine.py:161` · `:209-217` | `behavior.aux_events.cs_scale_pct` |
+| `cs_contact` | `s_cs` · 「/30 일 단위」 | 가입 이후 매일 Bernoulli(CS 문의 성향 Trait ÷ 30 × 배율), 세션 밖. 방문 · 이탈 진행과 무관하다. ÷ 30 은 config 키가 아니라 코드 상수다 — 코드는 백분율 환산(÷ 100)과 합친 3000 하나로 나눈다(`_internal/engine.py:214`) | `engine.py:161` · `:209-217` | `behavior.aux_events.cs_scale_pct` |
 
 네 이벤트 모두 전용 스트림(`search` · `review` · `cs`)을 써서 다른 추첨의 자리를 밀지 않는다. 결정: DR-198-aux-events(배율 값 · 실측 근거 포함).
 
