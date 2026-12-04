@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import math
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -105,7 +106,7 @@ class PerformanceRows(unittest.TestCase):
         body["temporal_holdout"]["n_test"] += 1
         with self.assertRaises(SystemExit) as caught:
             mr.performance_rows(body, _run_meta())
-        self.assertIn("혼동행렬 합", str(caught.exception))
+        self.assertIn("표본 수 기록이 서로 다르다", str(caught.exception))
         body = _churn_eval()
         body["temporal_holdout"]["report"]["positives"] += 3
         with self.assertRaises(SystemExit):
@@ -123,6 +124,8 @@ class PerformanceRows(unittest.TestCase):
         row = mr.performance_rows(body, _run_meta())[1]
         self.assertIsNone(row["precision"])  # 0 으로 채우지 않는다
         self.assertEqual(row["recall"], 0.0)
+        # 분모 0 은 「결손」이 아니라 「미정」이다 — 기록은 온전하므로 그 시점은 ok 다.
+        self.assertEqual((row["undefined"], row["missing"], row["status"]), (["precision"], [], "ok"))
 
     def test_missing_holdout_is_not_run_not_empty_success(self):
         body = _churn_eval()
@@ -219,7 +222,7 @@ class DriftRules(unittest.TestCase):
             self.assertEqual(period["features"]["stable"]["level"], LEVEL_STABLE)
         check = self.report["population_check"]
         self.assertEqual(check["t1"], {"index_time": TIMES["t1"], "n_feature_rows": 2500, "n_roster": 2000,
-                                       "n_roster_in_features": 2000})
+                                       "n_roster_in_features": 2000, "n_roster_missing_from_features": 0})
         self.assertIs(check["t_prior"]["matches_churn_eval"], True)
 
     def test_population_mismatch_with_recorded_eligible_is_visible(self):
@@ -236,8 +239,8 @@ class DriftRules(unittest.TestCase):
         roster = pd.DataFrame({"value_tier": "V1_LOW"}, index=ids)
         ref = pd.DataFrame({"x": [0.0] * 50 + [1.0] * 50}, index=ids)
         cur = pd.DataFrame({"x": [0.0] * 80 + [1.0] * 20}, index=ids)
-        period = mr.drift_period(ref, cur, roster.index, roster.index, name="p", reference_time=None,
-                                 current_time=None, thresholds=DEFAULT_THRESHOLDS)
+        period = mr.drift_period(ref, cur, roster.index, roster.index, name="p", reference_time=TIMES["t1"],
+                                 current_time=TIMES["t2"], thresholds=DEFAULT_THRESHOLDS)
         expected = 0.3 * math.log(0.8 / 0.5) + (-0.3) * math.log(0.2 / 0.5)
         self.assertAlmostEqual(period["features"]["x"]["psi"], expected, places=9)
         self.assertEqual(period["features"]["x"]["level"], LEVEL_ALERT)
@@ -250,7 +253,7 @@ class DriftRules(unittest.TestCase):
         cur = pd.DataFrame({"gone": np.linspace(5, 6, 200),  # 기준 범위 밖 — 기준 구간은 전부 빈다
                             "missing_more": [np.nan] * 100 + list(np.linspace(0, 1, 100)),
                             "all_missing": np.nan}, index=ids)
-        period = mr.drift_period(ref, cur, ids, ids, name="p", reference_time=None, current_time=None,
+        period = mr.drift_period(ref, cur, ids, ids, name="p", reference_time=TIMES["t1"], current_time=TIMES["t2"],
                                  thresholds=DEFAULT_THRESHOLDS)
         for name in ("gone", "missing_more", "all_missing"):
             self.assertTrue(math.isfinite(period["features"][name]["psi"]), name)
@@ -282,8 +285,8 @@ class CrossWorldObservation(unittest.TestCase):
         other = _tables(seed=11)
         frame = other["features_t2"].copy()
         frame["stable"] = frame["stable"] + shift
-        return {"run_id": "SP-OTHER", "index_time": TIMES["t2"], "features_t2": frame,
-                "roster_t2": other["observed_tiers_t2"].index, "reason": None}
+        return {"run_id": "SP-OTHER", "index_time": TIMES["t2"], "roster_index_time": TIMES["t2"],
+                "features_t2": frame, "roster_t2": other["observed_tiers_t2"].index, "reason": None}
 
     def test_observation_is_kept_out_of_top_level_alerts(self):
         base = mr.build_report(_churn_eval(), _run_meta(), _tables(), table_times=TIMES)
@@ -308,6 +311,265 @@ class CrossWorldObservation(unittest.TestCase):
         block = mr.build_report(_churn_eval(), _run_meta(), _tables(), table_times=TIMES,
                                 observe=observe)["observations"]["cross_world"]
         self.assertEqual([c["status"] for c in block["comparisons"]], ["not_run", "not_run"])
+
+
+@unittest.skipUnless(DEPS, REASON)
+class ReviewRecordValidation(unittest.TestCase):
+    """#361 리뷰 — 깨진 성능 기록은 값으로 옮기지 않고, 결손과 잘못된 값을 구분한다."""
+
+    def _rows(self, edit, meta=None):
+        body = _churn_eval()
+        edit(body)
+        return mr.performance_rows(body, meta or _run_meta())
+
+    def test_out_of_range_values_stop(self):
+        for key, bad in (("roc_auc", 1.2), ("roc_auc", -0.01), ("pr_auc", 1.0001), ("brier", -0.1), ("brier", 1.5)):
+            with self.subTest(key=key, bad=bad), self.assertRaises(SystemExit) as caught:
+                self._rows(lambda body: body["temporal_holdout"].update({key: bad}))
+            self.assertIn(f"temporal_holdout.{key}", str(caught.exception))
+            self.assertIn("범위", str(caught.exception))
+        with self.assertRaises(SystemExit):
+            self._rows(lambda body: body["temporal_holdout"]["report"].update(threshold=1.5))
+        with self.assertRaises(SystemExit):
+            self._rows(lambda body: body["models"][1]["temporal_validation"].update(roc_auc=1.2))
+
+    def test_boundary_values_are_accepted(self):
+        rows = self._rows(lambda body: body["temporal_holdout"].update(roc_auc=1.0, pr_auc=0.0, brier=0.0))
+        self.assertEqual((rows[1]["roc_auc"], rows[1]["pr_auc"], rows[1]["brier"], rows[1]["status"]), (1.0, 0.0, 0.0, "ok"))
+
+    def test_every_recorded_sample_count_must_agree(self):
+        # 리뷰 반례: 바깥 n_test=200 · 혼동행렬 합 200 에 report.n=201.
+        with self.assertRaises(SystemExit) as caught:
+            self._rows(lambda body: body["temporal_holdout"]["report"].update(n=201))
+        self.assertIn("표본 수 기록이 서로 다르다", str(caught.exception))
+        self.assertIn("report.n", str(caught.exception))
+        for bad in (0, -5, 12.5):
+            with self.subTest(n=bad), self.assertRaises(SystemExit):
+                self._rows(lambda body: body["temporal_holdout"].update(n_test=bad))
+
+    def test_missing_metric_does_not_skip_the_other_checks(self):
+        # 리뷰 반례: ROC-AUC 가 null 이면 같은 블록의 Brier=+∞ 검사를 건너뛰었다.
+        for edit in (lambda b: b["temporal_holdout"].update(roc_auc=None, brier=float("inf")),
+                     lambda b: b["temporal_holdout"].update(roc_auc=None, pr_auc="0.8"),
+                     lambda b: (b["temporal_holdout"].update(roc_auc=None), b["temporal_holdout"]["report"].update(n=201))):
+            with self.assertRaises(SystemExit):
+                self._rows(edit)
+
+    def test_impossible_counts_stop(self):
+        zero = {"tp": 0, "fp": 0, "fn": 0, "tn": 0}
+        for edit in (lambda b: b["temporal_holdout"]["report"].update(confusion_matrix=zero),
+                     lambda b: b["temporal_holdout"]["report"].update(confusion_matrix=[60, 20, 15, 105]),
+                     lambda b: b["temporal_holdout"]["report"]["confusion_matrix"].update(tp=-1),
+                     lambda b: b["temporal_holdout"]["report"]["confusion_matrix"].update(fn=None),
+                     lambda b: b["temporal_holdout"].update(report="없음"),
+                     lambda b: b.update(temporal_holdout="없음")):
+            with self.assertRaises(SystemExit):
+                self._rows(edit)
+        without_cm = {"n": 200, "positives": 201, "threshold": 0.35}
+        with self.assertRaises(SystemExit) as caught:
+            self._rows(lambda b: b["temporal_holdout"].update(report=without_cm))
+        self.assertIn("양성 수", str(caught.exception))
+
+    def test_missing_confusion_matrix_is_partial_not_ok(self):
+        # 리뷰 반례: 두 AUC 가 있으면 Precision · Recall 이 둘 다 비어도 성능 상태가 ok 였다.
+        def drop(body):
+            del body["temporal_holdout"]["report"]["confusion_matrix"]
+        row = self._rows(drop)[1]
+        self.assertEqual((row["status"], row["missing"]), ("partial", ["precision", "recall"]))
+        self.assertIn("혼동행렬", row["reason"])
+        self.assertEqual((row["roc_auc"], row["n"], row["n_pos"]), (0.845, 200, 75))  # 있는 값은 그대로 싣는다
+        body = _churn_eval()
+        drop(body)
+        report = mr.build_report(body, _run_meta(), _tables(), table_times=TIMES)
+        self.assertEqual(report["performance_over_time_status"]["status"], "partial")
+        self.assertEqual((report["performance_over_time_status"]["n_points"],
+                          report["performance_over_time_status"]["n_complete"]), (2, 1))
+        self.assertEqual(report["status"], "partial")
+        self.assertTrue(any("성능 t2" in reason for reason in report["status_reasons"]))
+
+    def test_missing_roc_auc_is_not_run_and_named(self):
+        row = self._rows(lambda body: body["temporal_holdout"].update(roc_auc=None))[1]
+        self.assertEqual(row["status"], "not_run")
+        self.assertIn("roc_auc", row["missing"])
+        self.assertEqual(row["brier"], 0.15)  # 유효한 다른 기록은 버리지 않는다
+
+    def test_performance_row_without_a_date_is_not_a_time_point(self):
+        # 리뷰 반례: run_meta.timeline.t2 를 지워도 날짜 없는 두 번째 행을 정상 처리했다.
+        meta = _run_meta()
+        del meta["timeline"]["t2"]
+        row = mr.performance_rows(_churn_eval(), meta)[1]
+        self.assertEqual((row["status"], row["missing"], row["time"]), ("partial", ["time"], None))
+        self.assertIn("run_meta.timeline.t2", row["reason"])
+        report = mr.build_report(_churn_eval(auc1=0.86, auc2=0.70), meta, _tables(), table_times=TIMES)
+        self.assertEqual(report["performance_over_time_status"]["n_points"], 1)
+        kinds = [a["type"] for a in report["alerts"]]
+        self.assertIn("performance_trend_insufficient", kinds)
+        self.assertIn("performance_not_evaluable", kinds)
+        # 날짜 없는 값으로 하락 · 하한 경보를 내지 않는다(어느 시점인지 모른다).
+        self.assertNotIn("performance", kinds)
+        self.assertNotIn("performance_floor", kinds)
+        self.assertEqual(report["status"], "partial")
+
+
+@unittest.skipUnless(DEPS, REASON)
+class ReviewStatusLayers(unittest.TestCase):
+    """#361 리뷰 — 한 기간이 비거나 비교할 것이 없는데 전체가 ok 가 되지 않는다."""
+
+    def test_complete_report_is_ok_on_every_layer(self):
+        report = mr.build_report(_churn_eval(), _run_meta(), _tables(), table_times=TIMES)
+        self.assertEqual(report["status"], "ok")
+        self.assertEqual(report["status_reasons"], [])
+        self.assertEqual(report["drift_status"]["status"], "ok")
+        self.assertEqual(report["drift_aggregate_status"],
+                         {"status": "ok", "periods": {"t_prior → t1": "ok", "t1 → t2": "ok"}})
+        self.assertEqual(report["performance_over_time_status"]["status"], "ok")
+        self.assertEqual(report["population_check"]["status"], "ok")
+
+    def test_first_period_not_run_is_visible_in_the_aggregate(self):
+        # 리뷰 반례: t_prior 명부만 없애면 첫 기간은 not_run 인데 보고서 전체가 ok 였다.
+        tables = _tables()
+        tables["observed_tiers_t_prior"] = None
+        report = mr.build_report(_churn_eval(), _run_meta(), tables, table_times=TIMES)
+        self.assertEqual(report["drift_status"]["status"], "ok")  # 최신 기간은 계산됐다
+        self.assertEqual(report["drift_aggregate_status"],
+                         {"status": "partial", "periods": {"t_prior → t1": "not_run", "t1 → t2": "ok"}})
+        self.assertEqual(report["status"], "partial")
+        self.assertTrue(any("t_prior → t1" in reason for reason in report["status_reasons"]))
+
+    def test_no_drift_at_all_is_not_run_in_the_aggregate(self):
+        tables = {name: (None if name.startswith("observed_tiers_") else frame) for name, frame in _tables().items()}
+        report = mr.build_report(_churn_eval(), _run_meta(), tables, table_times=TIMES)
+        self.assertEqual(report["drift_aggregate_status"]["status"], "not_run")
+        self.assertEqual(report["status"], "partial")  # 성능 추이는 있다
+        body = _churn_eval()
+        body["temporal_holdout"] = None
+        body["models"][1]["temporal_validation"] = None
+        self.assertEqual(mr.build_report(body, _run_meta(), tables, table_times=TIMES)["status"], "not_run")
+
+    def test_zero_comparable_columns_is_not_run_not_empty_ok(self):
+        # 리뷰 반례: 같은 버전에서 비교할 열이 0개인 입력이 ok 와 빈 경보였다.
+        tables = _tables()
+        tables["features_t2"] = tables["features_t2"].add_prefix("renamed_")
+        report = mr.build_report(_churn_eval(), _run_meta(), tables, table_times=TIMES)
+        latest = report["drift_periods"][1]
+        self.assertEqual(latest["status"], "not_run")
+        self.assertIn("공통 열 0개", latest["reason"])
+        self.assertEqual(len(latest["columns_only_on_one_side"]), 9)  # 기준 4개 + 이름이 바뀐 5개(별칭 열 포함)
+        self.assertEqual((report["drift_status"]["status"], report["status"]), ("not_run", "partial"))
+        self.assertEqual(report["features"], {})
+
+    def test_schema_difference_is_partial(self):
+        tables = _tables()
+        tables["features_t2"] = tables["features_t2"].drop(columns=["stable"]).assign(brand_new=1.0)
+        latest = mr.build_report(_churn_eval(), _run_meta(), tables, table_times=TIMES)["drift_periods"][1]
+        self.assertEqual(latest["status"], "partial")
+        self.assertEqual(latest["columns_only_on_one_side"], ["brand_new", "stable"])
+        self.assertNotIn("stable", latest["features"])
+        self.assertIn("shifted", latest["threshold_exceeded"])  # 잴 수 있는 열은 잰다
+
+    def test_roster_customers_missing_from_features_is_partial(self):
+        tables = _tables()
+        tables["features_t2"] = tables["features_t2"].iloc[50:]  # 명부 고객 50명의 Feature 가 없다
+        report = mr.build_report(_churn_eval(), _run_meta(), tables, table_times=TIMES)
+        latest = report["drift_periods"][1]
+        self.assertEqual((latest["status"], latest["n_current"], latest["n_current_roster"],
+                          latest["n_current_roster_missing"]), ("partial", 1950, 2000, 50))
+        self.assertIn("50명", latest["reason"])
+        self.assertEqual(report["population_check"]["t2"]["n_roster_missing_from_features"], 50)
+        self.assertEqual(report["status"], "partial")
+
+    def test_population_mismatch_makes_the_report_partial(self):
+        report = mr.build_report(_churn_eval(n_eligible=1999), _run_meta(), _tables(), table_times=TIMES)
+        self.assertEqual((report["population_check"]["status"], report["status"]), ("mismatch", "partial"))
+        self.assertTrue(any("모집단" in reason for reason in report["status_reasons"]))
+
+    def test_missing_or_reversed_dates_are_not_run(self):
+        missing = mr.build_report(_churn_eval(), _run_meta(), _tables(), table_times={"t_prior": TIMES["t_prior"],
+                                                                                   "t1": TIMES["t1"]})
+        self.assertEqual([p["status"] for p in missing["drift_periods"]], ["ok", "not_run"])
+        self.assertIn("기준일 기록이 없다", missing["drift_periods"][1]["reason"])
+        ids = pd.Index(["A", "B"], name="customer_id")
+        frame = pd.DataFrame({"x": [0.0, 1.0]}, index=ids)
+        for reference, current in ((TIMES["t2"], TIMES["t1"]), (TIMES["t1"], TIMES["t1"])):
+            period = mr.drift_period(frame, frame, ids, ids, name="p", reference_time=reference, current_time=current,
+                                     thresholds=DEFAULT_THRESHOLDS)
+            self.assertEqual(period["status"], "not_run")
+            self.assertIn("순서", period["reason"])
+
+    def test_non_finite_feature_is_reported_not_stable(self):
+        tables = _tables()
+        tables["features_t1"] = tables["features_t1"].copy()
+        tables["features_t1"].iloc[0, tables["features_t1"].columns.get_loc("stable")] = float("inf")
+        report = mr.build_report(_churn_eval(), _run_meta(), tables, table_times=TIMES)
+        for period in report["drift_periods"]:  # t1 은 첫 기간의 현재이자 둘째 기간의 기준이다
+            self.assertEqual(period["features"]["stable"]["level"], LEVEL_NA)
+            self.assertIsNone(period["features"]["stable"]["psi"])
+            self.assertEqual(period["features_not_evaluable"], ["stable"])
+            self.assertEqual(period["status"], "partial")
+            self.assertNotIn("stable", period["threshold_exceeded"])
+        flagged = [a for a in report["alerts"] if a["type"] == "drift_not_evaluable"]
+        self.assertEqual([(a["feature"], a["period"], a["severity"]) for a in flagged],
+                         [("stable", "t_prior → t1", LEVEL_NA), ("stable", "t1 → t2", LEVEL_NA)])
+        self.assertIn("±∞", flagged[0]["message"])
+        self.assertEqual(report["status"], "partial")
+        json.dumps(mr._jsonable(report), allow_nan=False)
+
+    def test_feature_without_reference_values_is_listed(self):
+        tables = _tables()
+        for origin, values in (("t_prior", np.nan), ("t1", np.nan), ("t2", 1.0)):
+            tables[f"features_{origin}"] = tables[f"features_{origin}"].assign(first_seen_later=values)
+        first, second = mr.build_report(_churn_eval(), _run_meta(), tables, table_times=TIMES)["drift_periods"]
+        self.assertEqual(first["features_without_reference_values"], ["first_seen_later"])
+        self.assertEqual((first["features"]["first_seen_later"]["psi"], first["status"]), (0.0, "ok"))
+        self.assertEqual(second["features"]["first_seen_later"]["level"], LEVEL_ALERT)  # 값은 기존 규칙대로 낸다
+        self.assertIn("결손률 변화만", second["features"]["first_seen_later"]["note"])
+
+    def test_threshold_boundary_reaches_the_report(self):
+        fired = lambda **kw: [(a["type"], a["metric"]) for a in mr.build_report(
+            _churn_eval(**kw), _run_meta(), _tables(), table_times=TIMES)["alerts"] if a["type"].startswith("performance")]
+        self.assertEqual(fired(auc1=0.85, auc2=0.80), [("performance", "roc_auc")])  # 저장값의 차는 0.0499…93
+        self.assertEqual(fired(auc1=0.85, auc2=0.800001), [])
+        self.assertEqual(fired(auc1=0.78, auc2=0.7799), [("performance_floor", "roc_auc")])
+
+
+@unittest.skipUnless(DEPS, REASON)
+class ReviewObservationDates(unittest.TestCase):
+    """#361 리뷰 — 「같은 기준일 t2」 관찰은 기준일이 같을 때만. 실패는 관찰 블록에만 남는다."""
+
+    def _report(self, **observe):
+        other = _tables(seed=11)
+        block = {"run_id": "SP-OTHER", "index_time": TIMES["t2"], "roster_index_time": TIMES["t2"],
+                 "features_t2": other["features_t2"], "roster_t2": other["observed_tiers_t2"].index, "reason": None,
+                 **observe}
+        return mr.build_report(_churn_eval(), _run_meta(), _tables(), table_times=TIMES, observe=block,
+                               generated_at="2026-12-05T00:00:00+09:00")
+
+    def test_same_date_is_compared(self):
+        block = self._report()["observations"]["cross_world"]
+        self.assertEqual([c["status"] for c in block["comparisons"]], ["ok", "ok"])
+        self.assertIn("run_meta 와는 대조하지 않았다", block["verification"])
+
+    def test_other_date_is_not_run_inside_the_observation_only(self):
+        base = mr.build_report(_churn_eval(), _run_meta(), _tables(), table_times=TIMES,
+                               generated_at="2026-12-05T00:00:00+09:00")
+        cases = ({"index_time": "2025-12-22T00:00:00+09:00", "roster_index_time": "2025-12-22T00:00:00+09:00"},
+                 {"roster_index_time": TIMES["t1"]}, {"roster_index_time": None}, {"index_time": None},
+                 {"index_time": "언젠가"})
+        for observe in cases:
+            with self.subTest(observe=observe):
+                report = self._report(**observe)
+                block = report["observations"]["cross_world"]
+                self.assertEqual([c["status"] for c in block["comparisons"]], ["not_run", "not_run"])
+                self.assertTrue(all(c["reason"] and c["features"] == {} for c in block["comparisons"]))
+                for key in ("status", "status_reasons", "alerts", "drift_aggregate_status", "threshold_exceeded",
+                            "performance_over_time", "performance_over_time_status"):
+                    self.assertEqual(report[key], base[key], key)  # 최상위에는 닿지 않는다
+        self.assertIn("「t2」 비교가 아니다", self._report(**cases[0])["observations"]["cross_world"]["comparisons"][1]["reason"])
+        self.assertIn("관찰 명부", self._report(**cases[1])["observations"]["cross_world"]["comparisons"][0]["reason"])
+
+    def test_same_instant_in_another_notation_is_the_same_date(self):
+        block = self._report(index_time="2025-12-20T15:00:00+00:00")["observations"]["cross_world"]
+        self.assertEqual([c["status"] for c in block["comparisons"]], ["ok", "ok"])
 
 
 def _observed_churn_eval(**fitted):
@@ -387,8 +649,8 @@ class RecordedPerformanceObservation(unittest.TestCase):
 
     def test_both_observations_live_side_by_side(self):
         other = _tables(seed=11)
-        observe = {"run_id": "SP-OTHER", "index_time": TIMES["t2"], "features_t2": other["features_t2"],
-                   "roster_t2": other["observed_tiers_t2"].index, "reason": None}
+        observe = {"run_id": "SP-OTHER", "index_time": TIMES["t2"], "roster_index_time": TIMES["t2"],
+                   "features_t2": other["features_t2"], "roster_t2": other["observed_tiers_t2"].index, "reason": None}
         report = mr.build_report(_churn_eval(), _run_meta(), _tables(), table_times=TIMES, observe=observe,
                                  observed_performance=self._block())
         self.assertEqual(set(report["observations"]), {"cross_world", "cross_world_recorded_performance"})
@@ -407,20 +669,43 @@ class EndToEnd(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def _write_run(self, results, store, *, run_id=RUN_ID, seed=7, times=TIMES, versions=None):
+    def _write_store(self, store, *, seed=7, times=TIMES, versions=None, tables=None):
+        """Feature Store 를 쓰고, 실행 루프가 run_meta 에 남기는 꼴의 저장 기록을 돌려준다."""
         from src.decision.feature_store import write_table
 
-        results.mkdir(parents=True)
-        (results / "churn_eval.json").write_text(json.dumps(_churn_eval(run_id=run_id)), encoding="utf-8")
-        (results / "run_meta.json").write_text(json.dumps(_run_meta(run_id)), encoding="utf-8")
-        for name, frame in _tables(seed=seed).items():
+        persisted = {}
+        for name, frame in (tables or _tables(seed=seed)).items():
             origin = name.split("_", 1)[1] if name.startswith("features_") else name[len("observed_tiers_"):]
             feature = name.startswith("features_")
             version = (versions or {}).get(origin, "features-test") if feature else None
-            write_table(store, name, frame, feature_version=version, cutoff_time=times[origin],
-                        kind="feature" if feature else "tier")
+            record = write_table(store, name, frame, feature_version=version, cutoff_time=times[origin],
+                                 kind="feature" if feature else "tier")
+            persisted[name] = {"status": "ok", "file": str(store / record["file"]), "rows": record["rows"],
+                               "file_sha256": record["file_sha256"]}
         # 라벨 표가 있어도 읽지 않는다 — 읽으면 지문이 틀려 멈춘다.
         (store / "labels_t1.parquet").write_bytes(b"not a parquet file")
+        return {"root": str(store), "feature_version": "features-test", "tables": persisted}
+
+    def _write_run(self, results, store, *, run_id=RUN_ID, seed=7, times=TIMES, versions=None, tables=None):
+        results.mkdir(parents=True)
+        meta = _run_meta(run_id)
+        meta["persistence"] = {"features": self._write_store(store, seed=seed, times=times, versions=versions,
+                                                              tables=tables)}
+        if versions:
+            meta["persistence"]["features"].pop("feature_version")  # 버전이 섞인 Store 는 표끼리의 대조로 걸린다
+        (results / "churn_eval.json").write_text(json.dumps(_churn_eval(run_id=run_id)), encoding="utf-8")
+        (results / "run_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    def _edit_meta(self, edit):
+        path = self.results / "run_meta.json"
+        meta = json.loads(path.read_text(encoding="utf-8"))
+        edit(meta)
+        path.write_text(json.dumps(meta), encoding="utf-8")
+
+    def _report(self, *extra):
+        code, _ = self._main(*extra)
+        self.assertEqual(code, 0)
+        return json.loads(self.out.read_text(encoding="utf-8"))
 
     def _main(self, *extra):
         with redirect_stdout(io.StringIO()) as out:
@@ -451,9 +736,7 @@ class EndToEnd(unittest.TestCase):
         self.assertFalse(self.out.exists())
 
     def test_index_time_must_match_the_run_record(self):
-        meta = _run_meta()
-        meta["timeline"]["t2"] = "2025-12-22T00:00:00+09:00"
-        (self.results / "run_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        self._edit_meta(lambda meta: meta["timeline"].update(t2="2025-12-22T00:00:00+09:00"))
         with self.assertRaises(SystemExit) as caught:
             mr.run(self.results, self.store, self.out)
         self.assertIn("features_t2", str(caught.exception))
@@ -550,6 +833,168 @@ class EndToEnd(unittest.TestCase):
         block = json.loads(self.out.read_text(encoding="utf-8"))["observations"]["cross_world"]
         self.assertEqual([c["status"] for c in block["comparisons"]], ["not_run", "not_run"])
         self.assertIn("Feature 버전", block["comparisons"][0]["reason"])
+
+
+    # ── #361 리뷰: 결과 실행이 남긴 지문과 Feature Store 의 교차 확인 ─────────────────────────────
+
+    def test_linkage_is_recorded(self):
+        linkage = self._report()["inputs"]["linkage"]
+        self.assertIn("run_meta.persistence.features.tables", linkage["basis"])
+        self.assertEqual({record["status"] for record in linkage["tables"].values()}, {"matched"})
+        self.assertEqual(len(linkage["tables"]), 6)
+
+    def test_another_store_under_the_same_run_id_stops(self):
+        # 리뷰 반례: 같은 run_id 이름의 두 번째 Store(다른 seed, 같은 기준일 · 버전 · 행 수)가 ok 였고 PSI 가 바뀌었다.
+        impostor = self.root / "elsewhere" / RUN_ID
+        self._write_store(impostor, seed=99)
+        self.assertEqual(json.loads((impostor / "manifest.json").read_text())["tables"]["features_t1"]["rows"], 2500)
+        with self.assertRaises(SystemExit) as caught:
+            mr.run(self.results, impostor, self.out)
+        self.assertIn("SHA-256", str(caught.exception))
+        self.assertIn("다른 실행의 Store", str(caught.exception))
+        self.assertFalse(self.out.exists())
+
+    def test_row_count_must_match_the_run_record(self):
+        self._edit_meta(lambda meta: meta["persistence"]["features"]["tables"]["observed_tiers_t1"].update(rows=1999))
+        with self.assertRaises(SystemExit) as caught:
+            mr.run(self.results, self.store, self.out)
+        self.assertIn("행 수", str(caught.exception))
+
+    def test_table_the_run_recorded_but_store_lacks_stops(self):
+        manifest = self.store / "manifest.json"
+        body = json.loads(manifest.read_text(encoding="utf-8"))
+        del body["tables"]["observed_tiers_t2"]
+        manifest.write_text(json.dumps(body), encoding="utf-8")
+        with self.assertRaises(SystemExit) as caught:
+            mr.run(self.results, self.store, self.out)
+        self.assertIn("observed_tiers_t2", str(caught.exception))
+        self.assertFalse(self.out.exists())
+
+    def test_table_without_a_run_record_is_not_used(self):
+        original = (self.results / "run_meta.json").read_text(encoding="utf-8")
+        for edit in (lambda meta: meta["persistence"]["features"]["tables"].pop("observed_tiers_t_prior"),
+                     lambda meta: meta["persistence"]["features"]["tables"]["observed_tiers_t_prior"].update(
+                         status="failed", reason="디스크 가득"),
+                     lambda meta: meta["persistence"]["features"]["tables"]["observed_tiers_t_prior"].pop("file_sha256")):
+            with self.subTest():
+                (self.results / "run_meta.json").write_text(original, encoding="utf-8")
+                self._edit_meta(edit)
+                body = self._report()
+                first, second = body["drift_periods"]
+                self.assertEqual((first["status"], second["status"]), ("not_run", "ok"))
+                self.assertIn("저장 기록", first["reason"])
+                self.assertEqual(body["drift_aggregate_status"]["status"], "partial")
+                self.assertEqual(body["status"], "partial")
+                self.assertEqual(body["inputs"]["linkage"]["tables"]["observed_tiers_t_prior"]["status"], "unlinked")
+                self.assertNotIn("observed_tiers_t_prior", body["inputs"]["tables"])
+                self.assertIsNone(body["population_check"]["t_prior"]["n_roster"])
+
+    def test_run_without_any_persistence_record_links_nothing(self):
+        self._edit_meta(lambda meta: meta.pop("persistence"))
+        body = self._report()
+        self.assertEqual(body["drift_aggregate_status"],
+                         {"status": "not_run", "periods": {"t_prior → t1": "not_run", "t1 → t2": "not_run"}})
+        self.assertEqual((body["status"], body["features"], body["threshold_exceeded"]), ("partial", {}, []))
+        self.assertEqual([a["type"] for a in body["alerts"]], [])  # 드리프트 경보가 없다는 뜻이 아니라 재지 못했다
+        self.assertEqual(body["inputs"]["tables"], {})
+
+    def test_recorded_feature_version_must_match_the_store(self):
+        self._edit_meta(lambda meta: meta["persistence"]["features"].update(feature_version="features-other"))
+        with self.assertRaises(SystemExit) as caught:
+            mr.run(self.results, self.store, self.out)
+        self.assertIn("Feature 버전", str(caught.exception))
+
+    def test_missing_run_date_blocks_that_origin(self):
+        # 리뷰 반례: run_meta.timeline.t2 를 지우고 Feature 표를 그대로 두면 정상 처리됐다.
+        self._edit_meta(lambda meta: meta["timeline"].pop("t2"))
+        body = self._report()
+        first, second = body["drift_periods"]
+        self.assertEqual((first["status"], second["status"]), ("ok", "not_run"))
+        self.assertIn("기준일", second["reason"])
+        self.assertEqual(body["inputs"]["linkage"]["tables"]["features_t2"]["status"], "time_unverified")
+        row = body["performance_over_time"][1]
+        self.assertEqual((row["status"], row["missing"]), ("partial", ["time"]))
+        self.assertEqual((body["drift_status"]["status"], body["performance_over_time_status"]["status"],
+                          body["status"]), ("not_run", "partial", "partial"))
+
+    # ── #361 리뷰: --out 이 읽은 기록을 교체하지 않는다 ──────────────────────────────────────
+
+    def _assert_refused(self, out, *extra, protected):
+        before = protected.read_bytes()
+        with self.assertRaises(SystemExit) as caught, redirect_stdout(io.StringIO()):
+            mr.main(["--results", str(self.results), "--feature-store", str(self.store), "--out", str(out), *extra])
+        self.assertNotEqual(caught.exception.code, 0)
+        self.assertEqual(protected.read_bytes(), before)
+        return str(caught.exception)
+
+    def test_out_cannot_be_an_input_record(self):
+        # 리뷰 반례: churn_eval.json 을 --out 으로 주면 종료 코드 0 으로 입력이 보고서로 바뀌었다.
+        for name in ("churn_eval.json", "run_meta.json"):
+            message = self._assert_refused(self.results / name, protected=self.results / name)
+            self.assertIn("입력을 덮어쓰지 않는다", message)
+        message = self._assert_refused(self.store / "manifest.json", protected=self.store / "manifest.json")
+        self.assertIn("입력을 덮어쓰지 않는다", message)
+        self.assertEqual(self._main()[0], 0)  # 입력은 온전하다 — 정상 실행이 된다
+
+    def test_out_cannot_be_an_observed_input(self):
+        other_results, other_store = self.root / "results" / "SP-OTHER", self.root / "processed" / "SP-OTHER"
+        self._write_run(other_results, other_store, run_id="SP-OTHER", seed=11)
+        observed = _observed_churn_eval()
+        (other_results / "churn_eval.json").write_text(json.dumps(observed), encoding="utf-8")
+        extra = ("--observe-feature-store", str(other_store), "--observe-results", str(other_results))
+        for target in (other_store / "manifest.json", other_results / "churn_eval.json"):
+            self.assertIn("입력을 덮어쓰지 않는다", self._assert_refused(target, *extra, protected=target))
+
+    def test_out_aliases_of_an_input_are_refused(self):
+        target = self.results / "churn_eval.json"
+        aliases = [self.results / ".." / RUN_ID / "churn_eval.json",
+                   Path(os.path.relpath(target, Path.cwd()))]
+        linked_dir = self.root / "alias-dir"
+        linked_dir.symlink_to(self.results, target_is_directory=True)
+        aliases.append(linked_dir / "churn_eval.json")
+        symlink = self.root / "alias.json"
+        symlink.symlink_to(target)
+        aliases.append(symlink)
+        hard = self.root / "hard.json"
+        os.link(target, hard)
+        aliases.append(hard)
+        other_case = self.results / "CHURN_eval.json"
+        if other_case.exists():  # 대소문자를 구분하지 않는 파일 시스템
+            aliases.append(other_case)
+        for alias in aliases:
+            with self.subTest(alias=str(alias)):
+                self.assertIn("입력을 덮어쓰지 않는다", self._assert_refused(alias, protected=target))
+
+    def test_existing_foreign_json_is_not_replaced_but_a_report_is(self):
+        foreign = self.results / "strategy_comparison.json"
+        foreign.write_text(json.dumps({"strategies": []}), encoding="utf-8")
+        self.assertIn("모니터링 보고서가 아니다", self._assert_refused(foreign, protected=foreign))
+        broken = self.results / "half.json"
+        broken.write_text("{", encoding="utf-8")
+        self._assert_refused(broken, protected=broken)
+        first = self._report()
+        second = self._report()  # 기존 보고서를 다시 만드는 것은 된다
+        self.assertEqual(first["alerts"], second["alerts"])
+        inside = self.results / "monitoring_report.json"  # 결과 폴더 안에 쓰는 것이 정해진 자리다(DR-222)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(mr.main(["--results", str(self.results), "--feature-store", str(self.store),
+                                      "--out", str(inside)]), 0)
+        self.assertEqual(json.loads(inside.read_text(encoding="utf-8"))["run_id"], RUN_ID)
+
+    # ── #361 리뷰: 관찰 Store 의 기준일 ──────────────────────────────────────────────
+
+    def test_observed_store_of_another_date_is_not_run_inside_the_observation(self):
+        base = self._report()
+        other_results, other_store = self.root / "results" / "SP-LATE", self.root / "processed" / "SP-LATE"
+        late = {**TIMES, "t2": "2025-12-28T00:00:00+09:00"}
+        self._write_run(other_results, other_store, run_id="SP-LATE", seed=11, times=late)
+        body = self._report("--observe-feature-store", str(other_store))
+        block = body["observations"]["cross_world"]
+        self.assertEqual([c["status"] for c in block["comparisons"]], ["not_run", "not_run"])
+        self.assertIn("「t2」 비교가 아니다", block["comparisons"][1]["reason"])
+        self.assertEqual(block["observed_index_time"], "2025-12-28T00:00:00+09:00")
+        for key in ("status", "alerts", "threshold_exceeded", "drift_aggregate_status"):
+            self.assertEqual(body[key], base[key], key)
 
 
 if __name__ == "__main__":

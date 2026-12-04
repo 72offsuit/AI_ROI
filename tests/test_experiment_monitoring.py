@@ -119,5 +119,101 @@ class TestPerformanceTrend(unittest.TestCase):
         self.assertTrue(pd.isna(trend.loc["a", "precision"]))  # 임계값을 여기서 고르지 않는다
 
 
+@unittest.skipUnless(DEPS, REASON)
+class TestNonFiniteFeatures(unittest.TestCase):
+    """#361 리뷰 — ±∞ 가 있는 Feature 가 「안정」으로 나오지 않는다. PSI · KS · 결손률에 같은 규칙."""
+
+    def test_infinity_in_reference_is_not_evaluable_not_stable(self) -> None:
+        # 리뷰 반례: 기준 [0, +∞] · 현재 [0, 1] 이 PSI 0(안정)으로 나왔다.
+        self.assertTrue(math.isnan(psi(np.array([0.0, np.inf]), np.array([0.0, 1.0]))))
+        ref = pd.DataFrame({"x": [0.0, np.inf] * 50, "ok": np.linspace(0, 1, 100)})
+        cur = pd.DataFrame({"x": [0.0, 1.0] * 50, "ok": np.linspace(0, 1, 100)})
+        d = feature_drift(ref, cur)
+        self.assertEqual(LEVEL_NA, d.loc["x", "level"])
+        self.assertTrue(pd.isna(d.loc["x", "psi"]))
+        self.assertIn("±∞", d.loc["x", "reason"])
+        self.assertIn("기준 50건 · 현재 0건", d.loc["x", "reason"])
+        self.assertTrue(pd.isna(d.loc["x", "ks_stat"]))  # KS 도 내지 않는다
+        self.assertEqual((0.5, 0.0), (d.loc["x", "nonfinite_ref"], d.loc["x", "nonfinite_cur"]))
+        self.assertEqual((0.0, 0.0), (d.loc["x", "missing_ref"], d.loc["x", "missing_cur"]))  # 결손률은 NaN 만 센다
+        self.assertEqual(LEVEL_STABLE, d.loc["ok", "level"])  # 다른 Feature 에는 번지지 않는다
+        self.assertEqual((0.0, 0.0), (d.loc["ok", "nonfinite_ref"], d.loc["ok", "nonfinite_cur"]))
+
+    def test_infinity_on_either_side_and_either_sign(self) -> None:
+        clean = np.linspace(0, 1, 100)
+        for ref, cur in ((clean, np.r_[clean[:-1], np.inf]), (clean, np.r_[clean[:-1], -np.inf]),
+                         (np.r_[clean[:-1], -np.inf], clean), (np.r_[clean[:-1], np.inf], np.r_[clean[:-1], np.inf])):
+            with self.subTest(ref_last=ref[-1], cur_last=cur[-1]):
+                self.assertTrue(math.isnan(psi(ref, cur)))
+                d = feature_drift(pd.DataFrame({"x": ref}), pd.DataFrame({"x": cur}))
+                self.assertEqual(LEVEL_NA, d.loc["x", "level"])
+                self.assertEqual([], alerts(d, None))  # 값이 없으니 임계 경보는 없다 — 보고서가 따로 계산 불가 경보를 낸다
+
+    def test_missing_values_are_still_a_bin_not_an_error(self) -> None:
+        ref = pd.DataFrame({"x": np.linspace(0, 1, 200)})
+        cur = pd.DataFrame({"x": [np.nan] * 100 + list(np.linspace(0, 1, 100))})
+        d = feature_drift(ref, cur)
+        self.assertEqual(LEVEL_ALERT, d.loc["x", "level"])
+        self.assertEqual((0.0, 0.5, 0.0, 0.0), (d.loc["x", "missing_ref"], d.loc["x", "missing_cur"],
+                                                d.loc["x", "nonfinite_ref"], d.loc["x", "nonfinite_cur"]))
+
+    def test_reference_without_finite_values_keeps_the_value_and_says_so(self) -> None:
+        ref = pd.DataFrame({"none_then_some": [np.nan] * 100, "none_both": [np.nan] * 100, "plain": np.linspace(0, 1, 100)})
+        cur = pd.DataFrame({"none_then_some": [np.nan] * 60 + [1.0] * 40, "none_both": [np.nan] * 100,
+                            "plain": np.linspace(0, 1, 100)})
+        d = feature_drift(ref, cur)
+        self.assertEqual(LEVEL_ALERT, d.loc["none_then_some", "level"])  # 결손률 100% → 60% 는 드리프트다(기존 규칙 그대로)
+        self.assertIn("결손률 변화만", d.loc["none_then_some", "note"])
+        self.assertEqual((0.0, LEVEL_STABLE), (d.loc["none_both", "psi"], d.loc["none_both", "level"]))
+        self.assertIn("비교할 값 분포가 없다", d.loc["none_both", "note"])
+        self.assertTrue(pd.isna(d.loc["plain", "note"]))
+
+
+@unittest.skipUnless(DEPS, REASON)
+class TestThresholdBoundaries(unittest.TestCase):
+    """#361 리뷰 — 「≥ 임계」가 부동소수점 오차로 빠지지 않는다. 미만 · 동일 · 초과."""
+
+    @staticmethod
+    def _trend(**columns):
+        base = {"roc_auc": [0.9, 0.9], "pr_auc": [0.9, 0.9], "brier": [0.1, 0.1]}
+        return pd.DataFrame({**base, **columns}, index=["t1", "t2"])
+
+    def _fired(self, **columns):
+        return [(a["type"], a["metric"]) for a in alerts(None, self._trend(**columns))]
+
+    def test_drop_exactly_at_threshold_fires(self) -> None:
+        self.assertLess(0.85 - 0.80, 0.05)  # 저장값의 차는 0.04999999999999993 — 그대로 비교하면 빠진다
+        self.assertEqual([("performance", "roc_auc")], self._fired(roc_auc=[0.85, 0.80]))
+        self.assertEqual([("performance", "pr_auc")], self._fired(pr_auc=[0.85, 0.80]))
+        self.assertLess(0.22 - 0.20, 0.02)
+        self.assertEqual([("performance", "brier")], self._fired(brier=[0.20, 0.22]))
+
+    def test_just_under_does_not_fire_and_over_fires(self) -> None:
+        self.assertEqual([], self._fired(roc_auc=[0.85, 0.800001]))
+        self.assertEqual([], self._fired(pr_auc=[0.85, 0.800001]))
+        self.assertEqual([], self._fired(brier=[0.20, 0.219999]))
+        self.assertEqual([("performance", "roc_auc")], self._fired(roc_auc=[0.85, 0.799999]))
+        self.assertEqual([("performance", "brier")], self._fired(brier=[0.20, 0.220001]))
+
+    def test_floor_is_strictly_below(self) -> None:
+        floor = {"roc_auc_floor": 0.78}
+        kinds = lambda values: [a["type"] for a in alerts(None, self._trend(roc_auc=values), floor)]
+        self.assertEqual([], kinds([0.78, 0.78]))  # 같으면 발화하지 않는다
+        self.assertEqual(["performance_floor"], kinds([0.78, 0.7799]))
+        self.assertEqual(["performance_floor", "performance_floor"], kinds([0.7799, 0.7799]))
+        self.assertEqual([], kinds([0.78, 0.78 - 1e-12]))  # 비교 정밀도(소수 9자리) 안의 차이는 같다고 본다
+
+    def test_psi_levels_at_the_boundaries(self) -> None:
+        self.assertEqual(LEVEL_WARNING, psi_level(0.1))
+        self.assertEqual(LEVEL_ALERT, psi_level(0.25))
+        self.assertEqual(LEVEL_WARNING, psi_level(0.3 - 0.2))  # 0.09999999999999998
+        self.assertEqual(LEVEL_ALERT, psi_level(0.35 - 0.1))  # 0.24999999999999997
+        self.assertEqual(LEVEL_STABLE, psi_level(0.099999))
+        self.assertEqual(LEVEL_WARNING, psi_level(0.249999))
+        frame = pd.DataFrame({"psi": [0.3 - 0.2, 0.35 - 0.1, 0.099999]}, index=["warn", "alert", "calm"])
+        self.assertEqual([("warn", LEVEL_WARNING), ("alert", LEVEL_ALERT)],
+                         [(a["feature"], a["severity"]) for a in alerts(frame, None)])
+
+
 if __name__ == "__main__":
     unittest.main()

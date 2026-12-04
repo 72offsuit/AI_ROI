@@ -9,9 +9,17 @@ PSI 규칙:
   - **결손(NaN)은 별도 구간이다.** 0 으로 채우지 않는다 — 결손률이 바뀌는 것 자체가 드리프트다.
   - 비율이 0 인 구간은 ``EPS`` 로 바닥을 깐다(ln 0 회피). 이 값이 PSI 를 키우는 쪽이라 보수적이다.
   - 수치가 아닌 열은 범주 값마다 구간을 둔다.
+  - **비유한 값(±∞)은 데이터 오류다**(#361 리뷰). 분위 구간에도 결손 구간에도 넣지 않는다 — 어느 한쪽에 하나라도
+    있으면 그 Feature 의 PSI · KS 를 내지 않고 ``계산 불가`` 로 둔다(사유에 건수). 결손률은 NaN 만 세고, 비유한
+    비율은 ``nonfinite_ref`` · ``nonfinite_cur`` 로 따로 싣는다.
+  - 기준에 유한값이 하나도 없으면(전부 결손) 값 구간이 하나뿐이라 PSI 는 결손률 변화만 반영한다 — 값은 그대로
+    내고 ``note`` 에 그 사실을 적는다.
 
 등급(업계 관행 — 근거 문헌 없음, 스프린트 가정): PSI < 0.1 안정 · 0.1 ≤ PSI < 0.25 주의 · ≥ 0.25 경보.
 값을 낼 수 없으면 ``계산 불가`` 다(통과가 아니다).
+
+임계 비교의 정밀도: 값(PSI · 지표 변화폭)을 소수 ``COMPARE_DECIMALS`` 자리로 반올림해 임계와 비교한다(#361 리뷰).
+``0.85 → 0.80`` 의 하락폭은 부동소수점으로 0.04999999999999993 이라 그대로 비교하면 ``≥ 0.05`` 에서 빠진다.
 """
 
 from __future__ import annotations
@@ -23,6 +31,8 @@ import numpy as np
 import pandas as pd
 
 EPS = 1e-4
+#: 임계 비교 전 반올림 자릿수 — 부동소수점 표현 오차(~1e-16)보다 훨씬 크고 지표의 의미 있는 자릿수보다 훨씬 작다.
+COMPARE_DECIMALS = 9
 PSI_WARNING = 0.10
 PSI_ALERT = 0.25
 LEVEL_STABLE, LEVEL_WARNING, LEVEL_ALERT, LEVEL_NA = "안정", "주의", "경보", "계산 불가"
@@ -35,6 +45,27 @@ DEFAULT_THRESHOLDS: dict[str, float] = {
     "pr_auc_drop": 0.05,
     "brier_rise": 0.02,
 }
+
+
+def reaches(value: float, threshold: float) -> bool:
+    """``value ≥ threshold`` — 계약 정밀도(소수 ``COMPARE_DECIMALS`` 자리)로 비교한다."""
+    return round(float(value), COMPARE_DECIMALS) >= float(threshold)
+
+
+def below(value: float, threshold: float) -> bool:
+    """``value < threshold`` — ``reaches`` 의 부정(같은 정밀도)."""
+    return not reaches(value, threshold)
+
+
+def _is_plain_numeric(dtype: Any) -> bool:
+    return pd.api.types.is_numeric_dtype(dtype) and not pd.api.types.is_bool_dtype(dtype)
+
+
+def _nonfinite_count(series: pd.Series) -> int:
+    """±∞ 의 개수. NaN(결손)은 세지 않는다. 수치 열이 아니면 0."""
+    if not _is_plain_numeric(series.dtype):
+        return 0
+    return int(np.isinf(series.astype(float).to_numpy()).sum())
 
 
 def _proportions(codes: np.ndarray, n_bins: int) -> np.ndarray:
@@ -75,13 +106,15 @@ def _categorical_codes(expected: pd.Series, actual: pd.Series) -> tuple[np.ndarr
 
 
 def psi(expected, actual, bins: int = 10) -> float:
-    """Population Stability Index. 어느 한쪽 표본이 비어 있으면 ``nan``(계산 불가)."""
+    """Population Stability Index. 어느 한쪽 표본이 비어 있거나 ±∞ 가 있으면 ``nan``(계산 불가)."""
     e = pd.Series(expected)
     a = pd.Series(actual)
     if len(e) == 0 or len(a) == 0:
         return math.nan
     numeric = pd.api.types.is_numeric_dtype(e.dtype) and pd.api.types.is_numeric_dtype(a.dtype) \
         and not pd.api.types.is_bool_dtype(e.dtype)
+    if numeric and (_nonfinite_count(e) or _nonfinite_count(a)):
+        return math.nan  # ±∞ 는 데이터 오류 — 구간에 넣어 값을 만들지 않는다
     if numeric:
         ec, ac, n = _numeric_codes(e.astype(float).to_numpy(), a.astype(float).to_numpy(), bins)
     else:
@@ -94,9 +127,9 @@ def psi(expected, actual, bins: int = 10) -> float:
 def psi_level(value: float | None, warning: float = PSI_WARNING, alert: float = PSI_ALERT) -> str:
     if value is None or (isinstance(value, float) and math.isnan(value)):
         return LEVEL_NA
-    if value >= alert:
+    if reaches(value, alert):
         return LEVEL_ALERT
-    if value >= warning:
+    if reaches(value, warning):
         return LEVEL_WARNING
     return LEVEL_STABLE
 
@@ -108,6 +141,8 @@ def _ks(e: pd.Series, a: pd.Series) -> tuple[float | None, float | None]:
         return None, None
     if not (pd.api.types.is_numeric_dtype(e.dtype) and pd.api.types.is_numeric_dtype(a.dtype)):
         return None, None
+    if _nonfinite_count(e) or _nonfinite_count(a):
+        return None, None  # PSI 와 같은 규칙 — ±∞ 가 있으면 내지 않는다
     e, a = e.dropna().astype(float), a.dropna().astype(float)
     if len(e) == 0 or len(a) == 0:
         return None, None
@@ -118,7 +153,11 @@ def _ks(e: pd.Series, a: pd.Series) -> tuple[float | None, float | None]:
 def feature_drift(X_ref: pd.DataFrame, X_cur: pd.DataFrame, bins: int = 10, *,
                   columns: Iterable[str] | None = None,
                   warning: float = PSI_WARNING, alert: float = PSI_ALERT) -> pd.DataFrame:
-    """Feature 별 PSI·KS·결손률·등급. 한쪽에만 있는 열은 ``계산 불가`` 행으로 남긴다(빠뜨리지 않는다)."""
+    """Feature 별 PSI·KS·결손률·등급. 한쪽에만 있는 열은 ``계산 불가`` 행으로 남긴다(빠뜨리지 않는다).
+
+    ±∞ 가 있는 Feature 는 PSI · KS 를 내지 않는다(``계산 불가``, 사유에 건수). ``nonfinite_*`` 는 ±∞ 비율,
+    ``missing_*`` 는 NaN 비율이다. ``note`` 는 값은 냈지만 읽을 때 알아야 할 것(기준에 유한값 없음)이다.
+    """
     cols = list(columns) if columns is not None else list(dict.fromkeys([*X_ref.columns, *X_cur.columns]))
     rows: list[dict[str, Any]] = []
     for col in cols:
@@ -126,23 +165,37 @@ def feature_drift(X_ref: pd.DataFrame, X_cur: pd.DataFrame, bins: int = 10, *,
         if col not in X_ref.columns or col not in X_cur.columns:
             side = "ref" if col not in X_ref.columns else "cur"
             row.update(psi=None, level=LEVEL_NA, reason=f"열 없음({side})", ks_stat=None, ks_pvalue=None,
-                       missing_ref=None, missing_cur=None)
+                       missing_ref=None, missing_cur=None, nonfinite_ref=None, nonfinite_cur=None, note=None)
             rows.append(row)
             continue
         e, a = X_ref[col], X_cur[col]
         value = psi(e, a, bins)
         ks_stat, ks_p = _ks(e, a)
+        inf_ref, inf_cur = _nonfinite_count(e), _nonfinite_count(a)
+        numeric = _is_plain_numeric(e.dtype) and _is_plain_numeric(a.dtype)
+        reason = note = None
+        if inf_ref or inf_cur:
+            reason = f"비유한 값(±∞) — 기준 {inf_ref}건 · 현재 {inf_cur}건: 데이터 오류라 PSI · KS 를 내지 않는다"
+        elif math.isnan(value):
+            reason = "표본 없음"
+        elif numeric and len(e) and int(e.notna().sum()) == 0:
+            note = ("기준 · 현재 모두 유한값이 없다 — 비교할 값 분포가 없다(결손률만 같다)" if int(a.notna().sum()) == 0
+                    else "기준에 유한값이 없다 — 값 구간이 하나뿐이라 PSI 는 결손률 변화만 반영한다")
         row.update(
             psi=None if math.isnan(value) else value,
             level=psi_level(value, warning, alert),
-            reason=None if not math.isnan(value) else "표본 없음",
+            reason=reason,
             ks_stat=ks_stat, ks_pvalue=ks_p,
             missing_ref=float(e.isna().mean()) if len(e) else None,
             missing_cur=float(a.isna().mean()) if len(a) else None,
+            nonfinite_ref=(inf_ref / len(e) if len(e) else None) if numeric else None,
+            nonfinite_cur=(inf_cur / len(a) if len(a) else None) if numeric else None,
+            note=note,
         )
         rows.append(row)
     frame = pd.DataFrame(rows, columns=["feature", "psi", "level", "reason", "ks_stat", "ks_pvalue",
-                                        "missing_ref", "missing_cur", "n_ref", "n_cur"])
+                                        "missing_ref", "missing_cur", "nonfinite_ref", "nonfinite_cur", "note",
+                                        "n_ref", "n_cur"])
     return frame.set_index("feature")
 
 
@@ -219,9 +272,9 @@ def alerts(drift_df: pd.DataFrame | None, trend: pd.DataFrame | None,
     if drift_df is not None and len(drift_df):
         for feature, row in drift_df.iterrows():
             value = _finite(row.get("psi"))
-            if value is None or value < th["psi_warning"]:
+            if value is None or below(value, th["psi_warning"]):
                 continue
-            severe = value >= th["psi_alert"]
+            severe = reaches(value, th["psi_alert"])
             out.append({
                 "type": "drift", "feature": str(feature), "metric": "psi", "value": value,
                 "severity": LEVEL_ALERT if severe else LEVEL_WARNING,
@@ -232,7 +285,7 @@ def alerts(drift_df: pd.DataFrame | None, trend: pd.DataFrame | None,
     if floor is not None and trend is not None and len(trend):
         for t, row in trend.iterrows():
             cur = _finite(row.get("roc_auc"))
-            if cur is not None and cur < floor:
+            if cur is not None and below(cur, floor):
                 out.append({"type": "performance_floor", "time": str(t), "metric": "roc_auc", "value": cur,
                             "threshold": float(floor), "severity": LEVEL_ALERT,
                             "message": f"{t} roc_auc {cur:.3f} < 하한 {floor}"})
@@ -250,7 +303,7 @@ def alerts(drift_df: pd.DataFrame | None, trend: pd.DataFrame | None,
                                     "message": f"{t} {metric} 비교 불가 — 값 결손"})
                     continue
                 delta = (cur - base) * sign  # 양수 = 나빠짐
-                if delta >= th[key]:
+                if reaches(delta, th[key]):
                     out.append({
                         "type": "performance", "time": str(t), "metric": metric, "value": cur,
                         "reference_time": str(ref_time), "reference_value": base,

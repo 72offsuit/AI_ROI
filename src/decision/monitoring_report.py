@@ -21,7 +21,17 @@
   - ``--observe-results`` — 다른 실행이 **이미 기록한** 이탈 모델 성능(``churn_eval.fitted_evaluation``)을 그대로
     옮기는 **관찰**이다(재평가 아님). ``performance_over_time`` · ``alerts`` 에 넣지 않는다 — 경보 규칙 대상이 아니다.
 
-기록이 서로 다른 실행의 것이면(run_id · 기준 시각 불일치) 멈춘다. 기록된 성능 값이 유한한 수가 아니면 멈춘다.
+입력을 믿는 근거(#361 리뷰):
+  - Feature Store 의 표는 **그 실행이 남긴 지문**(``run_meta.persistence.features.tables`` 의 SHA-256 · 행 수 · 저장
+    상태)과 같아야 쓴다. 지문이 다르면 멈추고, 실행 기록에 저장 기록이나 기준일이 없는 표는 쓰지 않는다(그 기간은
+    ``not_run``). 폴더 이름과 Store 안의 정합성만으로는 같은 실행이라고 보지 않는다.
+  - 기록된 성능 값은 있는 칸을 전부 검증한다 — 수가 아니거나 범위 밖이거나 표본 수가 서로 다르면 멈춘다. 비어 있는
+    칸은 ``missing`` 에 적고 그 시점을 ``partial`` 로 둔다.
+  - ``--out`` 이 읽은 기록(입력 JSON · manifest)과 같은 파일이면 쓰기 전에 거부한다. 이미 있는 파일은 이 CLI 가 쓴
+    보고서일 때만 다시 쓴다.
+
+상태는 세 층이다 — ``drift_status``(가장 최근 기간) · ``drift_aggregate_status``(두 기간) ·
+``performance_over_time_status``, 그리고 이 셋과 모집단 대조를 합친 최상위 ``status``. 하나라도 비면 ``ok`` 가 아니다.
 """
 
 from __future__ import annotations
@@ -44,7 +54,10 @@ ROC_AUC_FLOOR = 0.78
 ORIGINS = ("t_prior", "t1", "t2")
 #: (기준, 현재) — 앞 기준일에 학습한 모델을 뒤 기준일에 쓴다.
 PERIODS = (("t_prior", "t1"), ("t1", "t2"))
-STATUS_OK, STATUS_NOT_RUN = "ok", "not_run"
+STATUS_OK, STATUS_PARTIAL, STATUS_NOT_RUN = "ok", "partial", "not_run"
+#: MON-002 가 시점마다 요구하는 것 — 하나라도 비면 그 시점은 ``partial`` 이다(분모 0 으로 정의되지 않는 값은 제외).
+REQUIRED_PERFORMANCE_FIELDS = ("time", "roc_auc", "precision", "recall")
+LINKAGE_BASIS = "run_meta.persistence.features.tables 의 status · file_sha256 · rows"
 
 NOTES = (
     "성능 추이는 개발 세계 실행의 두 시점뿐이다 — 추세가 아니라 두 시점 비교다.",
@@ -53,6 +66,7 @@ NOTES = (
     "PSI 임계(0.10 · 0.25)는 관례이고 성능 하락 기준(0.05 · 0.02)은 근거 문헌이 없다(DR-222).",
     "t1 → t2 드리프트에는 t1 탐색 RCT 처치 효과가 섞인다. 누적형 Feature(tenure_days 등)는 시점 차이만으로 움직인다.",
     "KS 는 싣기만 한다 — 표본이 커서 작은 이동도 p ≈ 0 이라 경보에 쓰지 않는다.",
+    "임계 비교는 소수 9자리로 반올림한 값으로 한다(부동소수점 오차로 경계 값이 빠지지 않게).",
     "가상 고객의 결과다.",
 )
 
@@ -61,8 +75,12 @@ def _stop(message: str) -> "SystemExit":
     return SystemExit(f"monitoring_report: {message}")
 
 
-def _number(value: Any, where: str, *, integer: bool = False) -> float | int | None:
-    """기록된 수. 없으면(None) None, 수가 아니거나 유한하지 않으면 멈춘다 — 깨진 기록을 값으로 옮기지 않는다."""
+def _number(value: Any, where: str, *, integer: bool = False, low: float | None = None,
+            high: float | None = None) -> float | int | None:
+    """기록된 수. 없으면(None) None — **결손**이다. 수가 아니거나 유한하지 않거나 범위 밖이면 멈춘다 — **잘못된 값**이다.
+
+    깨진 기록을 값으로 옮기지 않는다. 결손과 잘못된 값을 섞지 않는다.
+    """
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -72,10 +90,13 @@ def _number(value: Any, where: str, *, integer: bool = False) -> float | int | N
     if integer:
         if isinstance(value, float) and not value.is_integer():
             raise _stop(f"{where} 가 정수가 아니다({value!r})")
-        if value < 0:
-            raise _stop(f"{where} 가 음수다({value!r})")
-        return int(value)
-    return float(value)
+        value = int(value)
+    else:
+        value = float(value)
+    if (low is not None and value < low) or (high is not None and value > high):
+        bounds = f"{'' if low is None else low} ~ {'' if high is None else high}".strip()
+        raise _stop(f"{where} 가 범위({bounds}) 밖이다({value!r}) — 기록을 확인한다")
+    return value
 
 
 def _jsonable(value: Any) -> Any:
@@ -103,47 +124,107 @@ def _same_time(a: Any, b: Any) -> bool:
     return to_index_time(a) == to_index_time(b)
 
 
+def _time_problem(reference: Any, current: Any, *, require_order: bool) -> str | None:
+    """두 기준일을 비교할 수 없는 이유. 없으면 None."""
+    from src.decision.features.sprint_table import to_index_time
+
+    if reference is None or current is None:
+        return "기준일 기록이 없다(" + " · ".join(
+            side for side, value in (("기준", reference), ("현재", current)) if value is None) + ")"
+    try:
+        ref, cur = to_index_time(reference), to_index_time(current)
+    except (TypeError, ValueError) as error:
+        return f"기준일을 읽을 수 없다({error})"
+    if require_order and not ref < cur:
+        return f"기준일 순서가 기준 < 현재가 아니다({reference} · {current})"
+    return None
+
+
+def _aggregate(statuses: list[str]) -> str:
+    if statuses and all(s == STATUS_OK for s in statuses):
+        return STATUS_OK
+    if not statuses or all(s == STATUS_NOT_RUN for s in statuses):
+        return STATUS_NOT_RUN
+    return STATUS_PARTIAL
+
+
 # ── 성능 추이 (MON-002) ─────────────────────────────────────────────────────────────
 
 def _performance_row(label: str, time: Any, train_time: Any, scheme: str, model: str,
-                     block: Mapping[str, Any] | None, n_key: str, source: str, population: str | None,
-                     missing_reason: str | None) -> dict[str, Any]:
+                     block: Any, n_key: str, source: str, population: str | None,
+                     missing_reason: str | None, time_source: str) -> dict[str, Any]:
+    """한 시점의 기록 → 한 행. 기록된 칸은 **있는 대로 전부** 검증한다(한 칸이 비었다고 다른 칸의 검사를 건너뛰지 않는다)."""
     row: dict[str, Any] = {
         "time": time, "label": label, "scheme": scheme, "model": model, "train_index_time": train_time,
         "source": source, "population": population,
         "n": None, "n_pos": None, "prevalence": None, "roc_auc": None, "pr_auc": None, "brier": None,
         "threshold": None, "precision": None, "recall": None,
-        "status": STATUS_OK, "reason": None,
+        "status": STATUS_OK, "reason": None, "missing": [], "undefined": [],
     }
-    if not isinstance(block, Mapping) or block.get("roc_auc") is None:
-        row.update(status=STATUS_NOT_RUN, reason=missing_reason or f"{source} 에 기록된 값이 없다")
+    reasons: list[str] = []
+    if time is None:
+        reasons.append(f"{time_source} 에 이 시점의 기준일 기록이 없다")
+    if block is not None and not isinstance(block, Mapping):
+        raise _stop(f"{source} 가 객체가 아니다({type(block).__name__})")
+    if block is None:
+        row.update(status=STATUS_NOT_RUN, missing=list(REQUIRED_PERFORMANCE_FIELDS[1:]) + ([] if time else ["time"]),
+                   reason=" · ".join([missing_reason or f"{source} 기록이 없다", *reasons]))
         return row
+
     for key in ("roc_auc", "pr_auc", "brier"):
-        row[key] = _number(block.get(key), f"{source}.{key}")
-    n = _number(block.get(n_key), f"{source}.{n_key}", integer=True)
-    row["n"] = n
+        row[key] = _number(block.get(key), f"{source}.{key}", low=0.0, high=1.0)
+    counts: dict[str, int | None] = {f"{source}.{n_key}": _number(block.get(n_key), f"{source}.{n_key}", integer=True, low=1)}
     report = block.get("report")
-    cm = report.get("confusion_matrix") if isinstance(report, Mapping) else None
-    if isinstance(cm, Mapping):
-        tp, fp, fn, tn = (_number(cm.get(k), f"{source}.report.confusion_matrix.{k}", integer=True)
-                          for k in ("tp", "fp", "fn", "tn"))
-        if None in (tp, fp, fn, tn):
-            raise _stop(f"{source}.report.confusion_matrix 에 빈 칸이 있다")
-        total = tp + fp + fn + tn
-        if n is not None and total != n:
-            raise _stop(f"{source}: 혼동행렬 합 {total} 이 기록된 표본 수 {n} 과 다르다")
-        positives = _number(report.get("positives"), f"{source}.report.positives", integer=True)
-        if positives is not None and positives != tp + fn:
-            raise _stop(f"{source}: 혼동행렬의 양성 {tp + fn} 이 기록된 양성 수 {positives} 와 다르다")
-        row.update(
-            n=total, n_pos=tp + fn, prevalence=(tp + fn) / total if total else None,
-            threshold=_number(report.get("threshold"), f"{source}.report.threshold"),
-            # 예측 양성 · 실제 양성이 0 이면 정의되지 않는다 — 0 으로 채우지 않는다.
-            precision=tp / (tp + fp) if (tp + fp) else None,
-            recall=tp / (tp + fn) if (tp + fn) else None,
-        )
-    else:
-        row["reason"] = "혼동행렬 기록이 없어 Precision · Recall 은 계산 불가"
+    if report is not None and not isinstance(report, Mapping):
+        raise _stop(f"{source}.report 가 객체가 아니다({type(report).__name__})")
+    if isinstance(report, Mapping):
+        counts[f"{source}.report.n"] = _number(report.get("n"), f"{source}.report.n", integer=True, low=1)
+        positives = _number(report.get("positives"), f"{source}.report.positives", integer=True, low=0)
+        probability = report.get("threshold_unit") in (None, "probability")
+        row["threshold"] = _number(report.get("threshold"), f"{source}.report.threshold",
+                                   low=0.0 if probability else None, high=1.0 if probability else None)
+        cm = report.get("confusion_matrix")
+        if cm is not None and not isinstance(cm, Mapping):
+            raise _stop(f"{source}.report.confusion_matrix 가 객체가 아니다({type(cm).__name__})")
+        if isinstance(cm, Mapping):
+            tp, fp, fn, tn = (_number(cm.get(k), f"{source}.report.confusion_matrix.{k}", integer=True, low=0)
+                              for k in ("tp", "fp", "fn", "tn"))
+            if None in (tp, fp, fn, tn):
+                raise _stop(f"{source}.report.confusion_matrix 에 빈 칸이 있다")
+            if tp + fp + fn + tn < 1:
+                raise _stop(f"{source}.report.confusion_matrix 의 합이 0 이다")
+            counts[f"{source}.report.confusion_matrix 합"] = tp + fp + fn + tn
+            if positives is not None and positives != tp + fn:
+                raise _stop(f"{source}: 혼동행렬의 양성 {tp + fn} 이 기록된 양성 수 {positives} 와 다르다")
+            # 예측 양성 · 실제 양성이 0 이면 정의되지 않는다 — 0 으로 채우지 않고 「미정」으로 적는다.
+            row.update(n_pos=tp + fn, precision=tp / (tp + fp) if (tp + fp) else None,
+                       recall=tp / (tp + fn) if (tp + fn) else None)
+            row["undefined"] = [name for name, denominator in (("precision", tp + fp), ("recall", tp + fn))
+                                if denominator == 0]
+        elif positives is not None:
+            row["n_pos"] = positives
+    known = {where: value for where, value in counts.items() if value is not None}
+    if len(set(known.values())) > 1:
+        raise _stop(f"{source}: 표본 수 기록이 서로 다르다 — {known}")
+    row["n"] = next(iter(known.values()), None)
+    if row["n"] is not None and row["n_pos"] is not None:
+        if row["n_pos"] > row["n"]:
+            raise _stop(f"{source}: 양성 수 {row['n_pos']} 이 표본 수 {row['n']} 보다 많다")
+        row["prevalence"] = row["n_pos"] / row["n"]
+
+    row["missing"] = [key for key in REQUIRED_PERFORMANCE_FIELDS if row[key] is None and key not in row["undefined"]]
+    if row["roc_auc"] is None:
+        row["status"] = STATUS_NOT_RUN
+        reasons.insert(0, missing_reason or f"{source}.roc_auc 기록이 없다")
+    elif row["missing"]:
+        row["status"] = STATUS_PARTIAL
+        absent = [key for key in row["missing"] if key != "time"]
+        if absent:
+            reasons.append(f"MON-002 필수 근거가 비었다({' · '.join(absent)}) — "
+                           + ("혼동행렬 기록이 없다" if set(absent) <= {"precision", "recall"} else "기록 없음"))
+    if row["undefined"]:
+        reasons.append(f"정의되지 않는 값({' · '.join(row['undefined'])} — 분모 0)")
+    row["reason"] = " · ".join(reasons) or None
     return row
 
 
@@ -164,60 +245,105 @@ def performance_rows(churn_eval: Mapping[str, Any], run_meta: Mapping[str, Any])
             "t1", timeline.get("t1"), prior.get("index_time"), "temporal_validation", str(best), validation,
             "n_valid", f"churn_eval.models[{best}].temporal_validation",
             "t1 탐색 RCT T0 군 — 앞 기준일(t_prior) 학습 모델로 평가(시간 순서 검증)",
-            f"시간 순서 검증 기록이 없다(선택 근거 {churn_eval.get('selection_basis')!r})"),
+            f"시간 순서 검증 기록이 없다(선택 근거 {churn_eval.get('selection_basis')!r})", "run_meta.timeline.t1"),
         _performance_row(
             "t2", timeline.get("t2"), timeline.get("t1"), "temporal_holdout", str(best), holdout,
             "n_test", "churn_eval.temporal_holdout",
             holdout.get("population") if isinstance(holdout, Mapping) else None,
             f"시간 홀드아웃 기록이 없다({holdout_stage.get('status', STATUS_NOT_RUN)} — "
-            f"{holdout_stage.get('reason') or '단계 기록 없음'})"),
+            f"{holdout_stage.get('reason') or '단계 기록 없음'})", "run_meta.timeline.t2"),
     ]
+
+
+def _evaluable(row: Mapping[str, Any]) -> bool:
+    """추이 비교에 쓸 수 있는 시점 — ROC-AUC 와 기준일이 둘 다 기록돼 있다."""
+    return row["roc_auc"] is not None and row["time"] is not None
 
 
 def _trend_frame(rows: list[dict[str, Any]]):
     import pandas as pd
 
-    frame = pd.DataFrame([{"time": f"{r['label']} {r['time']}", "roc_auc": r["roc_auc"], "pr_auc": r["pr_auc"],
-                           "brier": r["brier"]} for r in rows])
+    frame = pd.DataFrame([{"time": f"{r['label']} {r['time']}",
+                           **{k: (r[k] if _evaluable(r) else None) for k in ("roc_auc", "pr_auc", "brier")}}
+                          for r in rows])
     return frame.set_index("time")
 
 
 # ── 드리프트 (MON-001) ─────────────────────────────────────────────────────────────
 
 def drift_period(X_ref, X_cur, roster_ref, roster_cur, *, name: str, reference_time: Any, current_time: Any,
-                 thresholds: Mapping[str, float], scope: str = "monitoring") -> dict[str, Any]:
-    """한 기간의 Feature PSI. 모집단은 두 기준일의 명부 고객이다 — 명부가 없으면 ``not_run``."""
+                 thresholds: Mapping[str, float], scope: str = "monitoring", require_order: bool = True,
+                 missing_reasons: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """한 기간의 Feature PSI. 모집단은 두 기준일의 명부 고객이다.
+
+    ``not_run`` — 표 · 명부 · 기준일이 없다, 기준일 순서가 틀렸다, 모집단이 비었다, 비교할 열이 없다.
+    ``partial`` — 계산은 했지만 명부 고객 일부가 Feature 표에 없다, 한쪽에만 있는 열이 있다, 계산 불가 Feature 가 있다.
+    """
     from src.decision.features.sprint_table import observation_columns
-    from src.decision.monitoring import (LEVEL_ALERT, LEVEL_WARNING, alerts, drift_to_records, feature_drift)
+    from src.decision.monitoring import (LEVEL_ALERT, LEVEL_NA, LEVEL_WARNING, alerts, drift_to_records,
+                                         feature_drift)
 
     out: dict[str, Any] = {
         "period": name, "scope": scope, "reference_time": reference_time, "current_time": current_time,
         "status": STATUS_OK, "reason": None, "population": "명부 고객(Eligible) — observed_tiers_<기준일> 표의 고객",
-        "n_reference": None, "n_current": None, "n_features": 0, "level_counts": {}, "max_psi": None,
+        "n_reference": None, "n_current": None, "n_reference_roster": None, "n_current_roster": None,
+        "n_reference_roster_missing": None, "n_current_roster_missing": None,
+        "n_features": 0, "columns_only_on_one_side": [], "features_not_evaluable": [],
+        "features_without_reference_values": [], "level_counts": {}, "max_psi": None,
         "max_psi_feature": None, "threshold_exceeded": [], "features": {}, "alerts": [],
     }
-    missing = [side for side, value in (("기준 Feature", X_ref), ("현재 Feature", X_cur),
-                                        ("기준 명부", roster_ref), ("현재 명부", roster_cur)) if value is None]
-    if missing:
-        out.update(status=STATUS_NOT_RUN, reason=f"{' · '.join(missing)} 표가 없다 — 전체 고객으로 바꿔 재지 않는다")
+
+    def not_run(reason: str) -> dict[str, Any]:
+        out.update(status=STATUS_NOT_RUN, reason=reason)
         return out
+
+    sides = (("기준 Feature", X_ref), ("현재 Feature", X_cur), ("기준 명부", roster_ref), ("현재 명부", roster_cur))
+    missing = [side for side, value in sides if value is None]
+    if missing:
+        detail = [f"{side}: {(missing_reasons or {}).get(side)}" for side in missing if (missing_reasons or {}).get(side)]
+        return not_run(f"{' · '.join(missing)} 표가 없다 — 전체 고객으로 바꿔 재지 않는다"
+                       + (f"({'; '.join(detail)})" if detail else ""))
+    problem = _time_problem(reference_time, current_time, require_order=require_order)
+    if problem:
+        return not_run(problem)
     ref = X_ref.loc[X_ref.index.intersection(roster_ref)]
     cur = X_cur.loc[X_cur.index.intersection(roster_cur)]
-    out.update(n_reference=int(len(ref)), n_current=int(len(cur)))
+    out.update(n_reference=int(len(ref)), n_current=int(len(cur)),
+               n_reference_roster=int(len(roster_ref)), n_current_roster=int(len(roster_cur)),
+               n_reference_roster_missing=int(len(roster_ref) - len(ref)),
+               n_current_roster_missing=int(len(roster_cur) - len(cur)))
     if len(ref) == 0 or len(cur) == 0:
-        out.update(status=STATUS_NOT_RUN, reason="기준 또는 현재 모집단이 비었다")
-        return out
+        return not_run("기준 또는 현재 모집단이 비었다(명부 고객이 Feature 표에 없다)")
     columns = [c for c in observation_columns(ref) if c in cur.columns]
     only_one_side = sorted(set(observation_columns(ref)) ^ set(observation_columns(cur)))
+    out["columns_only_on_one_side"] = only_one_side
+    if not columns:
+        return not_run("비교할 Feature 열이 없다(두 표의 공통 열 0개) — 경보 없음이 정상이라는 뜻이 아니다")
+
     drift = feature_drift(ref[columns], cur[columns], warning=thresholds["psi_warning"], alert=thresholds["psi_alert"])
     records = drift_to_records(drift)
     finite = {f: r["psi"] for f, r in records.items() if r.get("psi") is not None}
     top = max(finite, key=finite.get) if finite else None
+    not_evaluable = [f for f, level in drift["level"].items() if level == LEVEL_NA]
     period_alerts = alerts(drift, None, thresholds)
+    # 계산 불가 Feature 는 「경보 없음」으로 읽히지 않게 따로 남긴다.
+    period_alerts += [{"type": "drift_not_evaluable", "feature": f, "metric": "psi", "severity": LEVEL_NA,
+                       "message": f"{f} PSI 계산 불가 — {records[f].get('reason')}"} for f in not_evaluable]
     for alert in period_alerts:
         alert.update(period=name, scope=scope, reference_time=reference_time, current_time=current_time)
+
+    caveats = []
+    if out["n_reference_roster_missing"] or out["n_current_roster_missing"]:
+        caveats.append(f"명부 고객 일부가 Feature 표에 없다(기준 {out['n_reference_roster_missing']}명 · "
+                       f"현재 {out['n_current_roster_missing']}명) — 있는 고객만으로 쟀다")
+    if only_one_side:
+        caveats.append(f"한쪽 표에만 있는 열 {len(only_one_side)}개는 재지 못했다")
+    if not_evaluable:
+        caveats.append(f"계산 불가 Feature {len(not_evaluable)}개")
     out.update(
-        n_features=len(columns), columns_only_on_one_side=only_one_side,
+        status=STATUS_PARTIAL if caveats else STATUS_OK, reason=" · ".join(caveats) or None,
+        n_features=len(columns), features_not_evaluable=not_evaluable,
+        features_without_reference_values=[f for f, r in records.items() if r.get("note")],
         level_counts={str(k): int(v) for k, v in drift["level"].value_counts().items()},
         max_psi=finite.get(top) if top else None, max_psi_feature=top,
         threshold_exceeded=[f for f, level in drift["level"].items() if level in (LEVEL_WARNING, LEVEL_ALERT)],
@@ -276,6 +402,9 @@ def recorded_performance_observation(observed: Mapping[str, Any], *, run_id: Any
         values[key] = value
     if not isinstance(values["n"], int) or values["n"] <= 0:
         return withheld(f"fitted_evaluation.n 이 양의 정수가 아니다({values['n']!r})")
+    for key in ("pos_rate", "roc_auc", "pr_auc", "brier", "f1"):
+        if not 0.0 <= values[key] <= 1.0:
+            return withheld(f"fitted_evaluation.{key} 가 범위(0 ~ 1) 밖이다({values[key]!r}) — 싣지 않는다")
     block.update(values)
     return block
 
@@ -290,65 +419,99 @@ def build_report(churn_eval: Mapping[str, Any], run_meta: Mapping[str, Any],
                  tables: Mapping[str, Any], *, table_times: Mapping[str, Any] | None = None,
                  observe: Mapping[str, Any] | None = None, inputs: Mapping[str, Any] | None = None,
                  generated_at: str | None = None,
-                 observed_performance: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """읽어 온 기록 → MON-004 구조. ``tables`` 는 ``features_<기준일>`` · ``observed_tiers_<기준일>`` 표(없으면 None)."""
+                 observed_performance: Mapping[str, Any] | None = None,
+                 unavailable: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """읽어 온 기록 → MON-004 구조. ``tables`` 는 ``features_<기준일>`` · ``observed_tiers_<기준일>`` 표(없으면 None).
+
+    ``unavailable`` 은 쓰지 않은 표의 사유(표 이름 → 사유)다 — 그 표가 걸린 기간의 ``not_run`` 사유에 싣는다.
+    """
     from src.decision.monitoring import DEFAULT_THRESHOLDS, LEVEL_NA, alerts
 
     thresholds = {**DEFAULT_THRESHOLDS, "roc_auc_floor": ROC_AUC_FLOOR}
     times = dict(table_times or {})
+    why = dict(unavailable or {})
 
     def roster(origin: str):
         frame = tables.get(f"observed_tiers_{origin}")
         return None if frame is None else frame.index
 
+    def reasons(a: str, b: str) -> dict[str, str]:
+        named = {"기준 Feature": f"features_{a}", "현재 Feature": f"features_{b}",
+                 "기준 명부": f"observed_tiers_{a}", "현재 명부": f"observed_tiers_{b}"}
+        return {side: why[table] for side, table in named.items() if table in why}
+
     periods = [drift_period(tables.get(f"features_{a}"), tables.get(f"features_{b}"), roster(a), roster(b),
                             name=f"{a} → {b}", reference_time=times.get(a), current_time=times.get(b),
-                            thresholds=thresholds) for a, b in PERIODS]
+                            thresholds=thresholds, missing_reasons=reasons(a, b)) for a, b in PERIODS]
     latest = periods[-1]
+    drift_aggregate = _aggregate([p["status"] for p in periods])
 
     rows = performance_rows(churn_eval, run_meta)
-    evaluable = [r for r in rows if r["roc_auc"] is not None]
+    evaluable = [r for r in rows if _evaluable(r)]
     performance_alerts = alerts(None, _trend_frame(rows), thresholds)
     if len(evaluable) < 2:
         performance_alerts.append({
             "type": "performance_trend_insufficient", "severity": LEVEL_NA, "metric": "roc_auc",
             "n_points": len(evaluable),
             "message": f"성능을 비교할 시점이 {len(evaluable)}개뿐이다 — 경보 없음이 정상이라는 뜻이 아니다"})
+    if all(r["status"] == STATUS_OK for r in rows):
+        performance_status = STATUS_OK
+    else:
+        performance_status = STATUS_PARTIAL if evaluable else STATUS_NOT_RUN
 
     eligibility = (churn_eval.get("prior_origin") or {}).get("eligibility") or {}
     population_check: dict[str, Any] = {}
     for origin in ORIGINS:
         features, ids = tables.get(f"features_{origin}"), roster(origin)
+        both = features is not None and ids is not None
+        in_features = int(len(features.index.intersection(ids))) if both else None
         population_check[origin] = {
             "index_time": times.get(origin),
             "n_feature_rows": None if features is None else int(len(features)),
             "n_roster": None if ids is None else int(len(ids)),
-            "n_roster_in_features": None if features is None or ids is None else int(len(features.index.intersection(ids))),
+            "n_roster_in_features": in_features,
+            "n_roster_missing_from_features": int(len(ids)) - in_features if both else None,
         }
     recorded = eligibility.get("n_eligible")
-    population_check["t_prior"].update(
-        churn_eval_n_eligible=recorded,
-        matches_churn_eval=None if recorded is None or population_check["t_prior"]["n_roster"] is None
-        else recorded == population_check["t_prior"]["n_roster"])
+    matches = (None if recorded is None or population_check["t_prior"]["n_roster"] is None
+               else recorded == population_check["t_prior"]["n_roster"])
+    population_check["t_prior"].update(churn_eval_n_eligible=recorded, matches_churn_eval=matches)
+    population_check["status"] = "mismatch" if matches is False else ("unverified" if matches is None else STATUS_OK)
+
+    parts = [drift_aggregate, performance_status, STATUS_PARTIAL if matches is False else STATUS_OK]
+    if drift_aggregate == STATUS_NOT_RUN and performance_status == STATUS_NOT_RUN:
+        status = STATUS_NOT_RUN
+    else:
+        status = STATUS_OK if all(p == STATUS_OK for p in parts) else STATUS_PARTIAL
+    status_reasons = [f"드리프트 {p['period']}: {p['status']} — {p['reason']}" for p in periods if p["status"] != STATUS_OK]
+    status_reasons += [f"성능 {r['label']}: {r['status']} — {r['reason']}" for r in rows if r["status"] != STATUS_OK]
+    if matches is False:
+        status_reasons.append(f"모집단: t_prior 명부 {population_check['t_prior']['n_roster']}명이 churn_eval 의 "
+                              f"Eligible {recorded}명과 다르다")
 
     payload: dict[str, Any] = {
         "sprint": SPRINT, "sealed": False, "run_id": churn_eval.get("run_id"),
         "generated_at": generated_at or kst_now(),
-        "status": STATUS_OK if latest["status"] == STATUS_OK and len(evaluable) >= 2 else "partial",
+        "status": status, "status_reasons": status_reasons,
         "decision": DECISION,
         "drift_method": "PSI",
         "secondary_method": "KS (scipy.stats.ks_2samp, 결손 제외) — 싣기만 하고 경보에 쓰지 않는다",
-        "psi_bins": "기준 분포 10분위(겹치는 경계는 합침) + 기준 범위 밖 2 + 결손 1, 비율 0 은 1e-4 바닥",
+        "psi_bins": ("기준 분포 10분위(겹치는 경계는 합침) + 기준 범위 밖 2 + 결손 1, 비율 0 은 1e-4 바닥. "
+                     "±∞ 가 있는 Feature 는 계산 불가"),
         "thresholds": thresholds,
         "reference_time": latest["reference_time"], "current_time": latest["current_time"],
         "drift_period": latest["period"], "drift_status": {"status": latest["status"], "reason": latest["reason"]},
+        "drift_aggregate_status": {"status": drift_aggregate,
+                                   "periods": {p["period"]: p["status"] for p in periods}},
         "features": latest["features"],
         "threshold_exceeded": latest["threshold_exceeded"],
         "drift_periods": [{**_summary(p), "features": p["features"]} for p in periods],
         "performance_over_time": rows,
         "performance_over_time_status": {
-            "status": STATUS_OK if len(evaluable) >= 2 else ("partial" if evaluable else STATUS_NOT_RUN),
+            "status": performance_status,
             "n_points": len(evaluable),
+            "n_complete": sum(r["status"] == STATUS_OK for r in rows),
+            "required": list(REQUIRED_PERFORMANCE_FIELDS),
             "basis": "실행 루프가 기록한 값을 읽었다 — 재학습 · 재평가 없음. Precision · Recall 은 기록된 혼동행렬에서 계산",
         },
         "alerts": [a for p in periods for a in p["alerts"]] + performance_alerts,
@@ -366,14 +529,32 @@ def build_report(churn_eval: Mapping[str, Any], run_meta: Mapping[str, Any],
 
 def _cross_world(tables: Mapping[str, Any], times: Mapping[str, Any], observe: Mapping[str, Any],
                  thresholds: Mapping[str, float]) -> dict[str, Any]:
-    """다른 세계의 Feature 분포 관찰 — 라벨 미사용, 최상위 경보 · 어떤 선택에도 쓰지 않는다."""
+    """다른 세계의 Feature 분포 관찰 — 라벨 미사용, 최상위 경보 · 어떤 선택에도 쓰지 않는다.
+
+    「t2」 비교이므로 관찰 Feature · 관찰 명부 · 이 실행의 t2 기준일이 모두 같아야 한다. 다르면 이 블록 안에서만
+    ``not_run`` 으로 남긴다(최상위 상태 · 경보에는 닿지 않는다).
+    """
     block: dict[str, Any] = {
         "observation_only": True,
         "use": "관찰 — 최상위 alerts 에 넣지 않고 임계 · 모델 · 전략 · 예산 선택에 쓰지 않는다(HOLD-002). 라벨 · 결과 파일 미사용",
         "observed_run_id": observe.get("run_id"), "observed_index_time": observe.get("index_time"),
+        "observed_roster_index_time": observe.get("roster_index_time"),
+        "verification": "관찰 Store 는 그 Store 의 manifest 지문만 대조했다 — 그 실행의 run_meta 와는 대조하지 않았다",
         "comparisons": [],
     }
     reason = observe.get("reason")
+    own_t2, seen, seen_roster = times.get("t2"), observe.get("index_time"), observe.get("roster_index_time")
+    if not reason:
+        try:
+            if own_t2 is None or seen is None or seen_roster is None:
+                reason = (f"기준일 기록이 없어 「t2」 비교인지 확인할 수 없다(이 실행 t2 {own_t2!r} · 관찰 Feature {seen!r} · "
+                          f"관찰 명부 {seen_roster!r})")
+            elif not _same_time(seen, seen_roster):
+                reason = f"관찰 Feature 의 기준일({seen})과 관찰 명부의 기준일({seen_roster})이 다르다"
+            elif not _same_time(seen, own_t2):
+                reason = f"관찰 실행의 t2 기준일({seen})이 이 실행의 t2({own_t2})와 다르다 — 「t2」 비교가 아니다"
+        except (TypeError, ValueError) as error:
+            reason = f"기준일을 읽을 수 없다({error})"
     observed_features, observed_roster = observe.get("features_t2"), observe.get("roster_t2")
     for name, origin in (("학습 입력(이 실행 t1) → 다른 세계 적용 입력(t2)", "t1"), ("같은 기준일 t2 — 이 실행 → 다른 세계", "t2")):
         own = tables.get(f"observed_tiers_{origin}")
@@ -383,8 +564,8 @@ def _cross_world(tables: Mapping[str, Any], times: Mapping[str, Any], observe: M
         else:
             period = drift_period(tables.get(f"features_{origin}"), observed_features,
                                   None if own is None else own.index, observed_roster, name=name,
-                                  reference_time=times.get(origin), current_time=observe.get("index_time"),
-                                  thresholds=thresholds, scope="observation")
+                                  reference_time=times.get(origin), current_time=seen,
+                                  thresholds=thresholds, scope="observation", require_order=False)
         block["comparisons"].append(period)
     return block
 
@@ -403,18 +584,94 @@ def _load_json(path: Path) -> dict[str, Any]:
     return body
 
 
-def _load_store(root: Path, names: tuple[str, ...]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Feature Store 에서 표를 읽는다(지문 대조는 ``read_table``). 없는 표는 None."""
-    from src.decision.feature_store import FeatureStoreError, read_table, tables as store_tables
+def _store_records(root: Path) -> dict[str, Any]:
+    from src.decision.feature_store import FeatureStoreError, tables as store_tables
 
     if not (root / "manifest.json").is_file():
         raise _stop(f"{root} 에 Feature Store manifest 가 없다")
     try:
-        records = store_tables(root)
-        frames = {name: (read_table(root, name) if name in records else None) for name in names}
+        return store_tables(root)
     except FeatureStoreError as exc:
         raise _stop(str(exc)) from None
-    return frames, {name: records[name] for name in names if name in records}
+
+
+def _read_tables(root: Path, names: list[str]) -> dict[str, Any]:
+    """Feature Store 에서 표를 읽는다 — ``read_table`` 이 manifest 의 파일 · 프레임 지문을 대조한다."""
+    from src.decision.feature_store import FeatureStoreError, read_table
+
+    try:
+        return {name: read_table(root, name) for name in names}
+    except FeatureStoreError as exc:
+        raise _stop(str(exc)) from None
+
+
+def linked_tables(run_meta: Mapping[str, Any], records: Mapping[str, Any],
+                  wanted: tuple[str, ...]) -> tuple[list[str], dict[str, str], dict[str, Any]]:
+    """Store 의 표가 **그 실행이 남긴 지문**과 같은지 본다 → (쓸 표, 쓰지 않는 표의 사유, 대조 기록).
+
+    지문 · 행 수가 다르거나 실행 기록은 저장했다는데 Store 에 없으면 멈춘다(다른 실행의 Store 다). 실행 기록에
+    저장 기록(ok · SHA-256)이 없는 표는 같은 실행이라고 확인할 수 없으므로 쓰지 않는다.
+    """
+    persisted = (run_meta.get("persistence") or {}).get("features")
+    recorded = persisted.get("tables") if isinstance(persisted, Mapping) else None
+    recorded = recorded if isinstance(recorded, Mapping) else {}
+    usable: list[str] = []
+    unavailable: dict[str, str] = {}
+    linkage: dict[str, Any] = {}
+    for name in wanted:
+        link, record = recorded.get(name), records.get(name)
+        linked = (isinstance(link, Mapping) and link.get("status") == STATUS_OK
+                  and isinstance(link.get("file_sha256"), str) and link.get("file_sha256"))
+        if record is None:
+            if linked:
+                raise _stop(f"실행 기록은 {name} 을 저장했다고 적었는데 Feature Store 에 없다 — 그 실행의 Store 가 아니다")
+            reason = (f"실행 기록의 {name} 저장 상태가 {link.get('status')!r} 다({link.get('reason')})"
+                      if isinstance(link, Mapping) else f"실행 기록과 Feature Store 어디에도 {name} 이 없다")
+            unavailable[name] = reason
+            linkage[name] = {"status": "absent", "reason": reason}
+            continue
+        if not linked:
+            reason = (f"실행 기록({LINKAGE_BASIS})에 {name} 의 저장 기록(ok · SHA-256)이 없다 — "
+                      "같은 실행의 표인지 확인할 수 없어 쓰지 않는다")
+            unavailable[name] = reason
+            linkage[name] = {"status": "unlinked", "reason": reason}
+            continue
+        if link["file_sha256"] != record.get("file_sha256"):
+            raise _stop(f"{name}: Feature Store 의 SHA-256({record.get('file_sha256')})이 실행 기록의 "
+                        f"SHA-256({link['file_sha256']})과 다르다 — 다른 실행의 Store 다")
+        if link.get("rows") is not None and link.get("rows") != record.get("rows"):
+            raise _stop(f"{name}: Feature Store 의 행 수({record.get('rows')})가 실행 기록({link.get('rows')})과 다르다")
+        usable.append(name)
+        linkage[name] = {"status": "matched", "file_sha256": link["file_sha256"], "rows": record.get("rows")}
+    return usable, unavailable, linkage
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    """같은 파일인가 — 경로 별칭(상대 경로 · 심볼릭 링크 · 하드 링크 · 대소문자)을 포함해 본다."""
+    try:
+        if a.exists() and b.exists() and os.path.samefile(a, b):
+            return True
+    except OSError:
+        pass
+    return os.path.normcase(str(a.resolve())) == os.path.normcase(str(b.resolve()))
+
+
+def guard_destination(out: Path, protected: list[Path]) -> None:
+    """쓰기 전에 본다 — 목적지가 읽은 기록과 같은 파일이거나 이 CLI 의 보고서가 아닌 기존 파일이면 멈춘다."""
+    if out.suffix != ".json":
+        raise _stop(f"--out 은 .json 파일이다({out})")
+    for path in protected:
+        if _same_file(out, path):
+            raise _stop(f"--out({out})이 읽는 기록({path})과 같은 파일이다 — 입력을 덮어쓰지 않는다")
+    if out.is_symlink() or (out.exists() and not out.is_file()):
+        raise _stop(f"{out} 가 일반 파일이 아니다 — 쓰지 않는다")
+    if out.exists():
+        try:
+            body = json.loads(out.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            body = None
+        if not (isinstance(body, dict) and body.get("decision") == DECISION and "drift_method" in body):
+            raise _stop(f"{out} 가 이미 있고 이 CLI 가 쓴 모니터링 보고서가 아니다 — 덮어쓰지 않는다")
 
 
 def write_report(out: Path, payload: Mapping[str, Any]) -> Path:
@@ -438,8 +695,19 @@ def write_report(out: Path, payload: Mapping[str, Any]) -> Path:
 
 def run(results_dir: Path, store_dir: Path, out: Path, observe_store: Path | None = None,
         observe_results: Path | None = None) -> Path:
-    results_dir, store_dir = Path(results_dir), Path(store_dir)
+    from src.decision.features.sprint_table import to_index_time
+
+    results_dir, store_dir, out = Path(results_dir), Path(store_dir), Path(out)
+    observe_store = None if observe_store is None else Path(observe_store)
+    observe_results = None if observe_results is None else Path(observe_results)
     churn_path, meta_path = results_dir / "churn_eval.json", results_dir / "run_meta.json"
+    protected = [churn_path, meta_path, store_dir / "manifest.json"]
+    if observe_store is not None:
+        protected.append(observe_store / "manifest.json")
+    if observe_results is not None:
+        protected.append(observe_results / "churn_eval.json")
+    guard_destination(out, protected)  # 아무것도 읽거나 쓰기 전에
+
     churn_eval, run_meta = _load_json(churn_path), _load_json(meta_path)
     run_id = churn_eval.get("run_id")
     names = {"churn_eval.run_id": run_id, "run_meta.run_id": run_meta.get("run_id"),
@@ -448,46 +716,66 @@ def run(results_dir: Path, store_dir: Path, out: Path, observe_store: Path | Non
         raise _stop(f"서로 다른 실행의 기록이다 — 섞지 않는다: {names}")
 
     wanted = tuple(f"{kind}_{origin}" for origin in ORIGINS for kind in ("features", "observed_tiers"))
-    tables, records = _load_store(store_dir, wanted)
+    records = _store_records(store_dir)
+    usable, unavailable, linkage = linked_tables(run_meta, records, wanted)
+
     timeline = run_meta.get("timeline") or {}
     expected = {"t_prior": (churn_eval.get("prior_origin") or {}).get("index_time"),
                 "t1": timeline.get("t1"), "t2": timeline.get("t2")}
+    where = {"t_prior": "churn_eval.prior_origin.index_time", "t1": "run_meta.timeline.t1", "t2": "run_meta.timeline.t2"}
     times: dict[str, Any] = {}
-    versions = set()
     for origin in ORIGINS:
-        record = records.get(f"features_{origin}")
-        if record is None:
-            continue
-        times[origin] = record.get("feature_cutoff_time")
-        versions.add(record.get("feature_version"))
-        if expected[origin] is not None and not _same_time(times[origin], expected[origin]):
-            raise _stop(f"features_{origin} 의 기준 시각 {times[origin]} 이 실행 기록 {expected[origin]} 과 다르다")
-        tier = records.get(f"observed_tiers_{origin}")
-        if tier is not None and not _same_time(tier.get("feature_cutoff_time"), times[origin]):
-            raise _stop(f"observed_tiers_{origin} 의 기준 시각이 features_{origin} 과 다르다")
-    if len(versions) > 1:
-        raise _stop(f"기준일마다 Feature 버전이 다르다({sorted(map(str, versions))}) — PSI 를 재지 않는다")
-    from src.decision.features.sprint_table import to_index_time
-
+        for name in (f"features_{origin}", f"observed_tiers_{origin}"):
+            if name not in usable:
+                continue
+            cutoff = records[name].get("feature_cutoff_time")
+            if expected[origin] is None:
+                usable.remove(name)
+                unavailable[name] = (f"실행 기록({where[origin]})에 {origin} 기준일이 없다 — 표의 기준 시각({cutoff})을 "
+                                     "대조할 수 없어 쓰지 않는다")
+                linkage[name] = {**linkage[name], "status": "time_unverified", "reason": unavailable[name]}
+                continue
+            try:
+                same = cutoff is not None and _same_time(cutoff, expected[origin])
+            except (TypeError, ValueError) as error:
+                raise _stop(f"{name} 의 기준 시각을 읽을 수 없다({error})") from None
+            if not same:
+                raise _stop(f"{name} 의 기준 시각 {cutoff} 이 실행 기록({where[origin]}) {expected[origin]} 과 다르다")
+        if expected[origin] is not None:
+            times[origin] = expected[origin]
     ordered = [to_index_time(times[o]) for o in ORIGINS if o in times]
     if ordered != sorted(ordered) or len(set(ordered)) != len(ordered):
         raise _stop(f"기준일 순서가 t_prior < t1 < t2 가 아니다: {times}")
+
+    versions = {records[name].get("feature_version") for name in usable if name.startswith("features_")}
+    if len(versions) > 1:
+        raise _stop(f"기준일마다 Feature 버전이 다르다({sorted(map(str, versions))}) — PSI 를 재지 않는다")
+    persisted = (run_meta.get("persistence") or {}).get("features")
+    recorded_version = persisted.get("feature_version") if isinstance(persisted, Mapping) else None
+    if recorded_version is not None and versions and recorded_version not in versions:
+        raise _stop(f"Feature Store 의 Feature 버전({sorted(map(str, versions))})이 실행 기록({recorded_version!r})과 다르다")
+
+    tables: dict[str, Any] = {name: None for name in wanted}
+    tables.update(_read_tables(store_dir, usable))
 
     inputs: dict[str, Any] = {
         "results_dir": str(results_dir), "feature_store": str(store_dir),
         "churn_eval_sha256": _sha256(churn_path), "run_meta_sha256": _sha256(meta_path),
         "feature_version": next(iter(versions), None),
-        "tables": {name: {"rows": rec.get("rows"), "file_sha256": rec.get("file_sha256"),
-                          "frame_sha256": rec.get("frame_sha256"),
-                          "feature_cutoff_time": rec.get("feature_cutoff_time")} for name, rec in records.items()},
+        "linkage": {"basis": LINKAGE_BASIS, "tables": linkage},
+        "tables": {name: {"rows": records[name].get("rows"), "file_sha256": records[name].get("file_sha256"),
+                          "frame_sha256": records[name].get("frame_sha256"),
+                          "feature_cutoff_time": records[name].get("feature_cutoff_time")} for name in usable},
         "labels_read": False, "models_loaded": False,
     }
 
     observe = None
     if observe_store is not None:
-        observe_store = Path(observe_store)
-        observed, observed_records = _load_store(observe_store, ("features_t2", "observed_tiers_t2"))
+        observed_records = _store_records(observe_store)
+        present = [name for name in ("features_t2", "observed_tiers_t2") if name in observed_records]
+        observed = {"features_t2": None, "observed_tiers_t2": None, **_read_tables(observe_store, present)}
         record = observed_records.get("features_t2") or {}
+        roster_record = observed_records.get("observed_tiers_t2") or {}
         roster = observed.get("observed_tiers_t2")
         reason = None
         if observed.get("features_t2") is None or roster is None:
@@ -496,16 +784,18 @@ def run(results_dir: Path, store_dir: Path, out: Path, observe_store: Path | Non
             reason = (f"Feature 버전이 다르다(이 실행 {sorted(map(str, versions))} · "
                       f"관찰 실행 {record.get('feature_version')!r}) — 비교하지 않는다")
         observe = {"run_id": observe_store.resolve().name, "index_time": record.get("feature_cutoff_time"),
+                   "roster_index_time": roster_record.get("feature_cutoff_time"),
                    "features_t2": observed.get("features_t2"), "roster_t2": None if roster is None else roster.index,
                    "reason": reason}
         inputs["observe_feature_store"] = {
             "path": str(observe_store),
-            "tables": {name: {"rows": rec.get("rows"), "file_sha256": rec.get("file_sha256")}
-                       for name, rec in observed_records.items()}}
+            "tables": {name: {"rows": observed_records[name].get("rows"),
+                              "file_sha256": observed_records[name].get("file_sha256"),
+                              "feature_cutoff_time": observed_records[name].get("feature_cutoff_time")}
+                       for name in present}}
 
     observed_performance = None
     if observe_results is not None:
-        observe_results = Path(observe_results)
         observed_path = observe_results / "churn_eval.json"
         observed_performance = recorded_performance_observation(
             _load_json(observed_path), run_id=run_id, model=churn_eval.get("best_proposed"),
@@ -514,8 +804,8 @@ def run(results_dir: Path, store_dir: Path, out: Path, observe_store: Path | Non
                                      "read": ["churn_eval.json"], "labels_read": False, "predictions_read": False}
 
     payload = build_report(churn_eval, run_meta, tables, table_times=times, observe=observe, inputs=inputs,
-                           observed_performance=observed_performance)
-    return write_report(Path(out), payload)
+                           observed_performance=observed_performance, unavailable=unavailable)
+    return write_report(out, payload)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -524,7 +814,8 @@ def build_parser() -> argparse.ArgumentParser:
         description="끝난 실행의 기록으로 monitoring_report.json 을 만든다 (MON-001~004, 재학습 · 재평가 없음)")
     parser.add_argument("--results", type=Path, required=True, help="결과 폴더 (results/sprint-v0/<RUN_ID>)")
     parser.add_argument("--feature-store", type=Path, required=True, help="Feature Store (data/processed/<RUN_ID>)")
-    parser.add_argument("--out", type=Path, required=True, help="쓸 파일 (…/monitoring_report.json)")
+    parser.add_argument("--out", type=Path, required=True,
+                        help="쓸 파일 (…/monitoring_report.json) — 읽는 기록과 같은 파일이면 거부한다")
     parser.add_argument("--observe-feature-store", type=Path, default=None,
                         help="다른 실행의 Feature Store — Feature 분포만 비교하는 관찰(라벨 미사용, 경보 · 선택에 쓰지 않음)")
     parser.add_argument("--observe-results", type=Path, default=None,
@@ -538,8 +829,12 @@ def main(argv: list[str] | None = None) -> int:
     path = run(args.results, args.feature_store, args.out, args.observe_feature_store, args.observe_results)
     body = json.loads(path.read_text(encoding="utf-8"))
     print(f"monitoring_report: {path}")
-    print(f"  status={body['status']} · 임계 초과 Feature {len(body['threshold_exceeded'])}개({body['drift_period']}) · "
+    print(f"  status={body['status']} (드리프트 {body['drift_aggregate_status']['status']} · "
+          f"성능 {body['performance_over_time_status']['status']}) · "
+          f"임계 초과 Feature {len(body['threshold_exceeded'])}개({body['drift_period']}) · "
           f"성능 시점 {body['performance_over_time_status']['n_points']}개 · 경보 {len(body['alerts'])}건")
+    for reason in body["status_reasons"]:
+        print(f"  - {reason}")
     return 0
 
 
