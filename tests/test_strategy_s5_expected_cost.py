@@ -3,7 +3,8 @@
 세 가지를 본다.
   1. ``optimize`` 가 비용 벡터 둘을 받는다 — 목적식용을 주지 않으면 이전(1판)과 같은 결과다.
   2. 예상 비용 추정(``run_sprint.s5_expected_costs``) — 탐색 RCT 창의 이벤트에서 측정 계층 함수로 계산하고,
-     추정할 수 없는 팔은 계획 단가로 둔다(0 으로 채우지 않는다).
+     추정할 수 없는 팔은 계획 단가로 둔다(0 으로 채우지 않는다). "비용이 0 이었다" 와 "셀 근거가 없었다" 를
+     가른다 — 짝 purchase 없는 coupon_use · 창 입력 없음(PR #365 리뷰 1차의 반례 둘).
   3. 켜는 방법 — ``--s5-objective-cost`` 기본값은 1판이다.
 
 실제 실행 결과 폴더는 쓰지 않는다. 합성 값만 쓴다.
@@ -271,6 +272,11 @@ class ExpectedCostEstimate(unittest.TestCase):
         self.assertEqual(record["arms"]["T1"]["components"]["shipping_subsidy"]["value"], 6000)
         self.assertEqual(record["basis"], "expected")
         self.assertEqual(record["budget_costs_krw"], PLANNED)
+        self.assertEqual(record["input_evidence"]["events_dir_exists"], True)
+        self.assertGreater(record["input_evidence"]["n_simulator_events"], 0)
+        self.assertEqual(record["fallback_rules"], list(self.rs.S5_EXPECTED_COST_FALLBACK_RULES))
+        self.assertEqual(record["arms"]["T2"]["n_coupon_use_events"], 1)
+        self.assertEqual(record["arms"]["T2"]["n_coupon_use_unmatched"], 0)
         json.dumps(self.rs.to_jsonable(record), allow_nan=False)  # 결과 파일에 그대로 실린다
 
     def test_arm_without_cost_basis_falls_back_to_planned(self) -> None:
@@ -291,6 +297,113 @@ class ExpectedCostEstimate(unittest.TestCase):
         planned = {arm: cost for arm, cost in PLANNED.items() if arm != "T3"}
         with self.assertRaises(self.rs.NotRun):
             self.rs.s5_expected_costs(self.root, T1_AT, T2_AT, self.assignment, planned)
+
+    # ── PR #365 리뷰 1차 P2 — "비용이 0 이었다" 와 "셀 근거가 없었다" 를 가른다 ─────────────────────────────
+
+    def _estimate(self, events: list[dict], assignment: dict[str, str], planned=PLANNED) -> dict:
+        with tempfile.TemporaryDirectory() as other:
+            _write_partitioned(Path(other), events)
+            return self.rs.s5_expected_costs(Path(other), T1_AT, T2_AT, assignment, planned)
+
+    def test_coupon_use_without_purchase_falls_back_to_planned(self) -> None:
+        """리뷰 반례 1 — T2 배정 2명, 발송 1건 + coupon_use 1건, 같은 주문의 purchase 없음.
+
+        주문 조립이 purchase 만 주문으로 만들어 쿠폰 비용이 ok/0 이 되고, 고치기 전에는 (30 + 0) ÷ 2 = 15원이
+        게시됐다. 기대 증분가치 1,000원인 고객이 순가치 985원으로 T2 에 배정된다 — 계획 단가 3,030원이면 빠진다."""
+        inside = T1_AT + timedelta(days=3)
+        assignment = {"B0": "T2", "B1": "T2"}
+        events = [
+            _event("B0", "push_sent", T1_AT, campaign_id="RCT", treatment_id="T2"),
+            _event("B0", "coupon_use", inside, order_id="O-B0-1", coupon_id="CP-T2", treatment_id="T2"),
+        ]
+        record = self._estimate(events, assignment)
+        arm = record["arms"]["T2"]
+        self.assertEqual(record["objective_costs_krw"]["T2"], PLANNED["T2"])       # 15원이 아니다
+        self.assertEqual(arm["objective_cost_source"], "planned")
+        self.assertIn("짝 purchase 가 없는 coupon_use 1건", arm["fallback"])
+        self.assertEqual((arm["n_coupon_use_events"], arm["n_coupon_use_unmatched"]), (1, 1))
+        self.assertEqual(arm["components"]["coupon_cost"]["value"], 0)              # 측정 함수는 ok/0 을 낸다 — 그대로 남긴다
+        self.assertNotIn("expected_cost_krw", arm)
+        gain = pd.DataFrame({"T2": [1000.0]}, index=["C1"])
+        budget_costs = {"T2": PLANNED["T2"]}
+        self.assertEqual(optimize_budget(gain, budget_costs, 10_000.0, objective_cost={"T2": 15.0}), {"C1": "T2"})
+        self.assertEqual(optimize_budget(gain, budget_costs, 10_000.0,
+                                         objective_cost={"T2": record["objective_costs_krw"]["T2"]}), {})
+
+    def test_coupon_use_without_order_id_falls_back_to_planned(self) -> None:
+        inside = T1_AT + timedelta(days=3)
+        events = [
+            _event("B0", "push_sent", T1_AT, campaign_id="RCT", treatment_id="T2"),
+            _event("B0", "purchase", inside, order_id="O-B0-1", order_amount=45_000, treatment_id="T2"),
+            _event("B0", "coupon_use", inside, coupon_id="CP-T2", treatment_id="T2"),          # 주문 ID 없음
+        ]
+        record = self._estimate(events, {"B0": "T2", "B1": "T2"})
+        self.assertEqual(record["objective_costs_krw"]["T2"], PLANNED["T2"])
+        self.assertEqual(record["arms"]["T2"]["n_coupon_use_unmatched"], 1)
+
+    def test_coupon_use_whose_purchase_is_outside_the_window_falls_back(self) -> None:
+        """purchase 가 창 밖(t1 전)이고 coupon_use 만 창 안이면 그 창에서는 짝이 없다."""
+        events = [
+            _event("B0", "push_sent", T1_AT, campaign_id="RCT", treatment_id="T2"),
+            _event("B0", "purchase", T1_AT - timedelta(seconds=1), order_id="O-B0-1", order_amount=45_000,
+                   treatment_id="T2"),
+            _event("B0", "coupon_use", T1_AT, order_id="O-B0-1", coupon_id="CP-T2", treatment_id="T2"),
+        ]
+        record = self._estimate(events, {"B0": "T2"})
+        self.assertEqual(record["objective_costs_krw"]["T2"], PLANNED["T2"])
+        self.assertEqual(record["arms"]["T2"]["objective_cost_source"], "planned")
+
+    def test_missing_window_input_is_not_run(self) -> None:
+        """리뷰 반례 2 — 이벤트 폴더가 없으면 고치기 전에는 배정 고객이 있는 모든 팔이 0원으로 게시됐다.
+
+        창 전체의 입력 근거가 없으면 예상 비용을 만들지 않는다(NotRun). 계획 단가가 있어도 팔 전부를 계획 단가로
+        채워 1판과 같은 배정을 2판으로 내지 않는다."""
+        assignment = {"A0": "T1", "B0": "T2", "C0": "T3", "D0": "T4"}
+        with tempfile.TemporaryDirectory() as empty:
+            with self.assertRaises(self.rs.NotRun) as no_folder:
+                self.rs.s5_expected_costs(Path(empty), T1_AT, T2_AT, assignment, PLANNED)
+            (Path(empty) / "events").mkdir()
+            with self.assertRaises(self.rs.NotRun) as no_files:
+                self.rs.s5_expected_costs(Path(empty), T1_AT, T2_AT, assignment, PLANNED)
+        self.assertIn("이벤트 폴더가 없다", str(no_folder.exception))
+        self.assertIn("이벤트 파일이 없다", str(no_files.exception))
+        # 파일은 있는데 창 안의 기록이 하나도 없다
+        outside = [_event("B0", "push_sent", T1_AT - timedelta(days=50), campaign_id="OLD", treatment_id="T2"),
+                   _event("B0", "page_view", T1_AT + timedelta(days=1))]
+        with self.assertRaises(self.rs.NotRun) as no_events:
+            self._estimate(outside, assignment)
+        self.assertIn("0건", str(no_events.exception))
+        # 대체할 계획 단가가 없어도 같은 not_run 이다
+        with tempfile.TemporaryDirectory() as empty, self.assertRaises(self.rs.NotRun):
+            self.rs.s5_expected_costs(Path(empty), T1_AT, T2_AT, assignment, {})
+
+    def test_arm_without_any_event_falls_back_while_others_are_estimated(self) -> None:
+        """창에 다른 팔의 기록은 있는데 한 팔 고객의 이벤트가 0건 — 그 팔만 계획 단가(0 원이 아니다)."""
+        events = [_event("B0", "push_sent", T1_AT, campaign_id="RCT", treatment_id="T2")]
+        record = self._estimate(events, {"B0": "T2", "D0": "T4", "D1": "T4"})
+        self.assertAlmostEqual(record["objective_costs_krw"]["T2"], 30.0)
+        self.assertEqual(record["arms"]["T2"]["objective_cost_source"], "expected")
+        self.assertEqual(record["objective_costs_krw"]["T4"], PLANNED["T4"])
+        self.assertIn("이벤트가 0건", record["arms"]["T4"]["fallback"])
+        # 그 팔의 계획 단가도 없으면 not_run
+        with self.assertRaises(self.rs.NotRun):
+            self._estimate(events, {"B0": "T2", "D0": "T4"}, planned={"T1": 3030.0, "T2": 3030.0, "T3": 7030.0})
+
+    def test_observed_zero_cost_is_kept(self) -> None:
+        """그 팔의 기록이 있고 비용 이벤트가 없으면 0 원 그대로다 — 계획 단가로 바꾸지 않는다."""
+        inside = T1_AT + timedelta(days=3)
+        events = [
+            _event("D0", "purchase", inside, order_id="O-D0-1", order_amount=60_000),   # 발송 · 쿠폰 없음
+            _event("B0", "push_sent", T1_AT, campaign_id="RCT", treatment_id="T2"),
+            _event("B0", "purchase", inside, order_id="O-B0-1", order_amount=45_000, treatment_id="T2"),
+        ]
+        record = self._estimate(events, {"D0": "T4", "D1": "T4", "B0": "T2", "B1": "T2"})
+        self.assertEqual(record["objective_costs_krw"]["T4"], 0.0)
+        self.assertEqual(record["arms"]["T4"]["objective_cost_source"], "expected")
+        self.assertIsNone(record["arms"]["T4"]["fallback"])
+        self.assertAlmostEqual(record["objective_costs_krw"]["T2"], 15.0)            # 발송 1건 ÷ 2명 — 쿠폰을 쓰지 않았다
+        self.assertEqual(record["arms"]["T2"]["components"]["coupon_cost"]["value"], 0)
+        self.assertEqual(record["arms"]["T2"]["n_coupon_use_events"], 0)
 
 
 @unittest.skipUnless(DEPS and YAML, "BLOCKED: numpy/pandas/PyYAML 미설치")
