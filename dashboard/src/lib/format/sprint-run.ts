@@ -27,6 +27,9 @@ export type BlockState =
   /** The block is there but its own status is not "ok" — its numbers are not drawn (DG-5). */
   | { kind: "not_ok"; status: string; reason: string | null };
 
+/** What `blockState` reports when a block has a `status` key whose value is not a string (e.g. `null`). */
+const STATUS_UNSTATED = "상태 미표기";
+
 /**
  * Gate for a result block that may carry its own `status` · `reason`.
  *
@@ -40,9 +43,105 @@ export function blockState(block: unknown): BlockState {
   if (!("status" in record) || record.status === "ok") return { kind: "ok" };
   return {
     kind: "not_ok",
-    status: typeof record.status === "string" ? record.status : "상태 미표기",
+    status: typeof record.status === "string" ? record.status : STATUS_UNSTATED,
     reason: typeof record.reason === "string" && record.reason.length > 0 ? record.reason : null,
   };
+}
+
+/** The words for a block or row that is not drawn: "미실행" for `not_run`, otherwise the file's status as written. */
+export function notOkLabel(status: string): string {
+  if (status === "not_run") return "미실행";
+  return status === STATUS_UNSTATED ? STATUS_UNSTATED : `상태 ${status}`;
+}
+
+function finite(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function stated(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+/**
+ * One row of `uplift_eval.fitted_evaluation.by_arm`, gated exactly like a whole block (#359 review).
+ *
+ * Each arm carries its own `status`. The screen once tested it with `typeof status !== "string"`,
+ * which let `status: null` through as "ok" and drew that row's Qini. The rule is `blockState`'s:
+ * a row WITHOUT a `status` key is an older row and is drawn; a row whose `status` is present but
+ * not exactly "ok" — `null` included — is not drawn and shows its status and reason. A row that is
+ * not an object at all is "absent" (a malformed file), never an empty ok.
+ * `status: "ok"` with a measured 0 stays drawn — 0 is an honest value.
+ */
+export function armRowState(row: unknown): BlockState {
+  return blockState(row);
+}
+
+/** `by_arm` as a list. Anything that is not an array (absent, or the keyed form other blocks use) is no rows. */
+export function armRowList<T>(byArm: unknown): T[] {
+  return Array.isArray(byArm) ? (byArm as T[]) : [];
+}
+
+/**
+ * True when the per-arm table really shows at least one Qini number: a drawable row with a finite
+ * `qini`. The Qini-curve section points readers to that table only then (#359 review) — rows that
+ * are all `not_run` · status-less-null · without a number would make "the values are above" false.
+ */
+export function showsArmQini(rows: readonly unknown[]): boolean {
+  return rows.some(
+    (row) => armRowState(row).kind === "ok" && finite((row as { qini?: unknown }).qini),
+  );
+}
+
+export type AbSupplement =
+  /** The two files state the same run, the same outcome and the same outcome window. */
+  | { kind: "ok" }
+  /** They do not, or one of them does not say — the A/B values are not copied. `why` is shown. */
+  | { kind: "refused"; why: string };
+
+/**
+ * May the Uplift screen copy the A/B file's per-arm differences into its empty ATE slot? (#359 review)
+ *
+ * A loaded-model run writes no `ate`, so the screen shows `ab_test.json`'s difference vs control and
+ * says where it came from. That is only honest if both files describe the same thing, and the
+ * loader cannot be relied on for it: `loadSprint` compares a file's `run_id` with `run_meta.json`,
+ * but when run_meta is missing or malformed it deliberately still shows each file on its own
+ * screen — so two files of different runs can both arrive as "ok". This screen therefore compares
+ * the two files directly, and copies nothing unless ALL of these are stated and equal:
+ *
+ *   run_id                non-empty in both — the same run
+ *   primary_outcome       non-empty in both — the same outcome, e.g. "retention"
+ *   outcome_window_days   a positive number in both — the window that defines the outcome
+ *                         (a 42-day and a 28-day repurchase rate are different quantities)
+ *
+ * Missing evidence is a refusal, not a pass. The single-file screens are unaffected.
+ */
+export function abSupplement(
+  uplift: { run_id?: unknown; primary_outcome?: unknown; outcome_window_days?: unknown },
+  ab: { run_id?: unknown; primary_outcome?: unknown; outcome_window_days?: unknown } | null | undefined,
+): AbSupplement {
+  if (typeof ab !== "object" || ab === null) {
+    return { kind: "refused", why: "A/B 결과 파일(ab_test.json)을 읽지 못했습니다" };
+  }
+  if (!stated(uplift.run_id) || !stated(ab.run_id)) {
+    return { kind: "refused", why: "두 파일 중 실행 ID(run_id)가 적혀 있지 않은 것이 있어 같은 실행인지 확인할 수 없습니다" };
+  }
+  if (uplift.run_id !== ab.run_id) {
+    return { kind: "refused", why: "ab_test.json 의 실행 ID(run_id)가 이 파일과 다릅니다 — 다른 실행의 값입니다" };
+  }
+  if (!stated(uplift.primary_outcome) || !stated(ab.primary_outcome)) {
+    return { kind: "refused", why: "두 파일 중 비교한 결과(primary_outcome)가 적혀 있지 않은 것이 있습니다" };
+  }
+  if (uplift.primary_outcome !== ab.primary_outcome) {
+    return { kind: "refused", why: "두 파일이 비교한 결과(primary_outcome)가 다릅니다" };
+  }
+  const positive = (v: unknown) => finite(v) && v > 0;
+  if (!positive(uplift.outcome_window_days) || !positive(ab.outcome_window_days)) {
+    return { kind: "refused", why: "두 파일 중 결과 기간(outcome_window_days)이 적혀 있지 않은 것이 있습니다" };
+  }
+  if (uplift.outcome_window_days !== ab.outcome_window_days) {
+    return { kind: "refused", why: "두 파일의 결과 기간(outcome_window_days)이 다릅니다 — 같은 이름이어도 다른 결과입니다" };
+  }
+  return { kind: "ok" };
 }
 
 /**

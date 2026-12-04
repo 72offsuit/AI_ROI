@@ -15,7 +15,15 @@ import Link from "next/link";
 
 import { loadSprint, sprintSource } from "@/lib/artifacts/sprint";
 import { fmtDec, fmtInt, fmtInterval, fmtSigned, isNum, outcomeName } from "@/lib/format/sprint";
-import { blockState, isLoadedRun } from "@/lib/format/sprint-run";
+import {
+  abSupplement,
+  armRowList,
+  armRowState,
+  blockState,
+  isLoadedRun,
+  notOkLabel,
+  showsArmQini,
+} from "@/lib/format/sprint-run";
 import { StateChip } from "@/components/StateChip";
 import { CurveChart, IntervalChart } from "@/components/sprint/charts";
 import { Section, SprintGate, SprintHeader, TableWrap, TD, TDR, TH, THR } from "@/components/sprint/SprintFrame";
@@ -109,14 +117,25 @@ export default async function UpliftPage() {
   const armCounts = Object.entries(a.arms ?? a.arm_counts ?? {});
   const fitted = a.fitted_evaluation ?? null;
   const fittedState = blockState(fitted);
-  const byArm = fittedState.kind === "ok" ? (fitted?.by_arm ?? []) : [];
-  const fittedKs = Array.from(new Set(byArm.flatMap((r) => Object.keys(r.uplift_at_k ?? {}))));
+  type ArmRow = NonNullable<NonNullable<UpliftEval["fitted_evaluation"]>["by_arm"]>[number];
+  // 처치 행마다 블록과 같은 상태 규칙을 쓴다(armRowState = blockState) — status 키가 없는 구형 행은 그리고,
+  // 키가 있는데 정확히 "ok" 가 아니면(null 포함) 그 줄의 숫자를 그리지 않는다(#359 리뷰 · DG-5).
+  const byArm = (fittedState.kind === "ok" ? armRowList<ArmRow | null>(fitted?.by_arm) : []).map((row) => ({
+    row,
+    state: armRowState(row),
+  }));
+  const fittedKs = Array.from(
+    new Set(byArm.flatMap(({ row, state }) => (state.kind === "ok" ? Object.keys(row?.uplift_at_k ?? {}) : []))),
+  );
+  const armQiniShown = showsArmQini(byArm.map(({ row }) => row));
   const testState = blockState(a.test_report);
-  // uplift_eval 에 ate 가 없을 때만 같은 실행의 ab_test.json 을 읽는다. 두 파일이 같은 결과(primary_outcome)를
-  // 비교했다고 적은 경우에만 그 값을 옮긴다 — 다르거나 적혀 있지 않으면 옮기지 않고 A/B 화면으로 안내한다.
+  // uplift_eval 에 ate 가 없을 때만 ab_test.json 을 읽는다. loadSprint 는 run_meta 가 없거나 계약 위반이면 파일을
+  // 그대로 돌려주므로(개별 화면 표시용) 여기서 두 파일을 직접 대조한다 — 실행 ID · 결과 이름 · 결과 기간이 모두
+  // 적혀 있고 같을 때만 값을 옮긴다. 근거가 부족하면 옮기지 않고 사유와 함께 A/B 화면으로 안내한다(#359 리뷰).
   const ab = ate.length === 0 ? await loadSprint("ab_test") : null;
+  const abCheck = ab === null ? null : abSupplement(a, ab.kind === "ok" ? ab.artifact : null);
   const abRows =
-    ab !== null && ab.kind === "ok" && typeof a.primary_outcome === "string" && ab.artifact.primary_outcome === a.primary_outcome
+    ab !== null && ab.kind === "ok" && abCheck?.kind === "ok"
       ? (ab.artifact.arms ?? []).filter((r) => isNum(r.diff_vs_control) || Array.isArray(r.ci95))
       : [];
 
@@ -160,8 +179,8 @@ export default async function UpliftPage() {
           <>
             <p className="text-body-sm text-text">
               이 실행의 uplift_eval.json 에는 ATE 가 없습니다{loaded ? "(불러온 모델 실행)" : ""}. 아래는 같은 실행의 A/B
-              결과 파일(ab_test.json)에 적힌 대조군 대비 차이와 95% 신뢰구간을 그대로 옮긴 것입니다. 검정 방법과 보정 p
-              값은{" "}
+              결과 파일(ab_test.json)에 적힌 대조군 대비 차이와 95% 신뢰구간을 그대로 옮긴 것입니다 — 두 파일의 실행
+              ID(run_id) · 비교한 결과 · 결과 기간이 같다고 적혀 있습니다. 검정 방법과 보정 p 값은{" "}
               <Link href="/sprint/ab" className="text-primary underline" prefetch={false}>
                 A/B 화면
               </Link>
@@ -213,7 +232,11 @@ export default async function UpliftPage() {
               <Val text={null} />
             </div>
             <p className="text-body-sm text-text">
-              이 결과 파일에 ATE 가 없습니다{loaded ? "(불러온 모델 실행)" : ""}. 처치군별 대조군 대비 차이는{" "}
+              이 결과 파일에 ATE 가 없습니다{loaded ? "(불러온 모델 실행)" : ""}.
+              {abCheck?.kind === "refused"
+                ? ` A/B 결과 파일의 값은 이 화면에 옮기지 않았습니다 — ${abCheck.why}.`
+                : ""}{" "}
+              처치군별 대조군 대비 차이는{" "}
               <Link href="/sprint/ab" className="text-primary underline" prefetch={false}>
                 A/B 화면
               </Link>
@@ -310,7 +333,7 @@ export default async function UpliftPage() {
               <div>
                 <StateChip
                   state={fittedState.status === "not_run" ? "not_run" : "gap"}
-                  label={fittedState.status === "not_run" ? "미실행" : `계산 불가 · 상태 ${fittedState.status}`}
+                  label={fittedState.status === "not_run" ? "미실행" : `계산 불가 · ${notOkLabel(fittedState.status)}`}
                 />
               </div>
               <p className="text-body-sm text-text">{fittedState.reason ?? "사유가 파일에 적혀 있지 않습니다."}</p>
@@ -335,32 +358,35 @@ export default async function UpliftPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {byArm.map((r) => {
-                    // 처치마다 자기 status 를 가진다 — ok 가 아니면 그 줄의 숫자를 그리지 않고 사유를 적는다(DG-5).
-                    const rowOk = typeof r.status !== "string" || r.status === "ok";
+                  {byArm.map(({ row, state: rowState }, i) => {
+                    // 처치마다 자기 status 를 가진다 — 그릴 수 있는 줄(rowState.kind === "ok")만 숫자를 그리고,
+                    // 나머지는 상태와 사유를 적는다(DG-5). 판정은 armRowState 한 곳에서 한다.
+                    const rowOk = rowState.kind === "ok";
+                    const arm = typeof row?.arm === "string" && row.arm.length > 0 ? row.arm : null;
                     return (
-                      <tr key={r.arm}>
+                      <tr key={arm ?? `row-${i}`}>
                         <td className={TD}>
-                          {r.arm}
-                          {rowOk ? null : (
+                          <Txt text={arm} />
+                          {rowState.kind === "not_ok" ? (
                             <span className="block text-text-secondary">
-                              {r.status === "not_run" ? "미실행" : `상태 ${r.status}`} —{" "}
-                              {typeof r.reason === "string" && r.reason.length > 0 ? r.reason : "사유 미표기"}
+                              {notOkLabel(rowState.status)} — {rowState.reason ?? "사유 미표기"}
                             </span>
-                          )}
+                          ) : rowState.kind === "absent" ? (
+                            <span className="block text-text-secondary">형식 위반 — 이 줄이 객체가 아닙니다</span>
+                          ) : null}
                         </td>
                         <td className={TDR}>
-                          <Val text={rowOk ? fmtInt(r.n) : null} />
+                          <Val text={rowOk ? fmtInt(row?.n) : null} />
                         </td>
                         <td className={TDR}>
-                          <Val text={rowOk ? fmtDec(r.qini) : null} />
+                          <Val text={rowOk ? fmtDec(row?.qini) : null} />
                         </td>
                         <td className={TDR}>
-                          <Val text={rowOk ? fmtDec(r.auuc) : null} />
+                          <Val text={rowOk ? fmtDec(row?.auuc) : null} />
                         </td>
                         {fittedKs.map((k) => (
                           <td key={k} className={TDR}>
-                            <Val text={rowOk ? fmtDec(r.uplift_at_k?.[k]) : null} />
+                            <Val text={rowOk ? fmtDec(row?.uplift_at_k?.[k]) : null} />
                           </td>
                         ))}
                       </tr>
@@ -368,6 +394,9 @@ export default async function UpliftPage() {
                   })}
                 </tbody>
               </TableWrap>
+              {byArm.length === 0 ? (
+                <p className="text-body-sm text-text">이 블록에 처치별 행(by_arm)이 없습니다.</p>
+              ) : null}
             </>
           )}
         </Section>
@@ -440,7 +469,7 @@ export default async function UpliftPage() {
             </div>
             <p className="text-body-sm text-text">
               이 결과 파일에 Qini 곡선 좌표(qini_curve)가 없습니다.
-              {byArm.length > 0 ? " 처치별 Qini 값은 위 '불러온 모델 평가' 표에 있습니다." : ""}
+              {armQiniShown ? " 처치별 Qini 값은 위 '불러온 모델 평가' 표에 있습니다." : ""}
             </p>
           </div>
         ) : (
