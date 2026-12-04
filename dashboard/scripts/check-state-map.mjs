@@ -20,7 +20,19 @@ import {
   formatMetricValue,
 } from "../src/lib/format/metric.ts";
 import { outcomeName } from "../src/lib/format/sprint.ts";
-import { blockState, isLoadedRun, roiReason, sprintImageName } from "../src/lib/format/sprint-run.ts";
+import { readFileSync } from "node:fs";
+
+import {
+  abSupplement,
+  armRowList,
+  armRowState,
+  blockState,
+  isLoadedRun,
+  notOkLabel,
+  roiReason,
+  showsArmQini,
+  sprintImageName,
+} from "../src/lib/format/sprint-run.ts";
 
 let passed = 0;
 function ok(name, action) {
@@ -223,6 +235,99 @@ ok("picture name -> bare *.png only", () => {
   ]) {
     assert.equal(sprintImageName(name), null);
   }
+});
+
+/* ── #359 review: values of another run, and a row whose status is null ────
+ * Two synthetic counterexamples the review rendered on the Uplift screen:
+ *   1. run_meta absent (so the loader shows each file on its own), uplift_eval and ab_test with
+ *      different run_ids — the other run's A/B value was drawn as "the same run's". The same
+ *      run_id and outcome name but a 42-day and a 28-day window mixed two different outcomes.
+ *   2. a per-arm row with `status: null` — the inline test `typeof status !== "string"` took it
+ *      for ok and drew its Qini, while `status: "not_run"` was hidden.
+ * The decisions now live in sprint-run.ts; the last block checks the page really calls them. */
+
+const upliftFile = { run_id: "SP-A", primary_outcome: "retention", outcome_window_days: 42 };
+
+ok("A/B supplement: same run, outcome and window -> copied", () => {
+  assert.deepEqual(abSupplement(upliftFile, { ...upliftFile }), { kind: "ok" });
+});
+ok("A/B supplement: different run_id -> refused (review case 1a)", () => {
+  const r = abSupplement(upliftFile, { ...upliftFile, run_id: "SP-B" });
+  assert.equal(r.kind, "refused");
+  assert.match(r.why, /run_id/);
+});
+ok("A/B supplement: same run and name, 42 vs 28 days -> refused (review case 1b)", () => {
+  const r = abSupplement(upliftFile, { ...upliftFile, outcome_window_days: 28 });
+  assert.equal(r.kind, "refused");
+  assert.match(r.why, /outcome_window_days/);
+});
+ok("A/B supplement: different or missing outcome name -> refused", () => {
+  assert.equal(abSupplement(upliftFile, { ...upliftFile, primary_outcome: "churn" }).kind, "refused");
+  for (const name of ["", "  ", null, undefined, 0]) {
+    assert.equal(abSupplement(upliftFile, { ...upliftFile, primary_outcome: name }).kind, "refused");
+    // 양쪽이 똑같이 비어 있어도 "같다"가 아니다 — 적혀 있지 않은 것은 근거가 아니다.
+    assert.equal(abSupplement({ ...upliftFile, primary_outcome: name }, { ...upliftFile, primary_outcome: name }).kind, "refused");
+  }
+});
+ok("A/B supplement: blank or missing run_id on either side -> refused, never a match", () => {
+  for (const id of ["", "  ", null, undefined, 0]) {
+    assert.equal(abSupplement({ ...upliftFile, run_id: id }, { ...upliftFile, run_id: id }).kind, "refused");
+    assert.equal(abSupplement(upliftFile, { ...upliftFile, run_id: id }).kind, "refused");
+  }
+});
+ok("A/B supplement: missing or non-positive window on either side -> refused, never a match", () => {
+  for (const w of [undefined, null, 0, -42, "42", Number.NaN]) {
+    assert.equal(abSupplement({ ...upliftFile, outcome_window_days: w }, { ...upliftFile, outcome_window_days: w }).kind, "refused");
+    assert.equal(abSupplement(upliftFile, { ...upliftFile, outcome_window_days: w }).kind, "refused");
+  }
+});
+ok("A/B supplement: A/B file not readable -> refused", () => {
+  for (const file of [null, undefined]) assert.equal(abSupplement(upliftFile, file).kind, "refused");
+});
+
+ok("per-arm row: status null -> not drawn (review case 2)", () => {
+  assert.deepEqual(armRowState({ arm: "T1", status: null, qini: 0.731 }), {
+    kind: "not_ok", status: "상태 미표기", reason: null,
+  });
+  assert.equal(showsArmQini([{ arm: "T1", status: null, qini: 0.731 }]), false);
+});
+ok("per-arm row: not_run -> not drawn, reason kept", () => {
+  assert.deepEqual(armRowState({ arm: "T3", status: "not_run", reason: "표본 부족", qini: 0.731 }), {
+    kind: "not_ok", status: "not_run", reason: "표본 부족",
+  });
+});
+ok("per-arm row: no status key (older row) -> drawn", () => {
+  assert.deepEqual(armRowState({ arm: "T1", qini: 0.02 }), { kind: "ok" });
+});
+ok("per-arm row: status ok with a measured 0 -> drawn, and counts as a shown Qini", () => {
+  assert.deepEqual(armRowState({ arm: "T1", status: "ok", qini: 0 }), { kind: "ok" });
+  assert.equal(showsArmQini([{ arm: "T1", status: "ok", qini: 0 }]), true);
+});
+ok("per-arm row: not an object -> absent, never an empty ok", () => {
+  for (const row of [null, undefined, "T1", 3, []]) assert.deepEqual(armRowState(row), { kind: "absent" });
+});
+ok("Qini hint: only when a drawable row has a finite Qini", () => {
+  assert.equal(showsArmQini([]), false);
+  assert.equal(showsArmQini([{ status: "ok", qini: null }, { status: "ok" }, { status: "ok", qini: Number.NaN }]), false);
+  assert.equal(showsArmQini([{ status: "not_run", qini: 0.5 }, { status: null, qini: 0.5 }, null]), false);
+  assert.equal(showsArmQini([{ status: "not_run", qini: 0.5 }, { status: "ok", qini: 0.03 }]), true);
+});
+ok("by_arm that is not a list -> no rows (the keyed form other blocks use is not iterated)", () => {
+  for (const v of [undefined, null, {}, { T1: { qini: 0.1 } }, "T1"]) assert.deepEqual(armRowList(v), []);
+  assert.deepEqual(armRowList([{ arm: "T1" }]), [{ arm: "T1" }]);
+});
+ok("not-ok label: 미실행 for not_run, the file's status otherwise, no doubled word", () => {
+  assert.equal(notOkLabel("not_run"), "미실행");
+  assert.equal(notOkLabel("failed"), "상태 failed");
+  assert.equal(notOkLabel("상태 미표기"), "상태 미표기");
+});
+ok("Uplift page decides through sprint-run.ts, not inline (wiring)", () => {
+  const page = readFileSync(new URL("../src/app/(sprint)/sprint/uplift/page.tsx", import.meta.url), "utf8");
+  for (const call of ["abSupplement(", "armRowState(", "armRowList", "showsArmQini("]) {
+    assert.ok(page.includes(call), `uplift/page.tsx 가 ${call} 를 부르지 않는다`);
+  }
+  assert.ok(!/typeof\s+\w+(\?)?\.status\s*!==\s*"string"/.test(page), "status 를 화면에서 직접 판정한다");
+  assert.ok(!/\.primary_outcome\s*===/.test(page), "A/B 보충 조건을 화면에서 직접 비교한다");
 });
 
 console.log(`\n${passed} assertions passed.`);

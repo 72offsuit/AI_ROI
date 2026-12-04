@@ -97,8 +97,8 @@ M-06 §4.16 이 추가한다. **그 전까지 `ok`·`unconfirmed` 셀은 `계약
 
 | 규칙 | 내용 |
 |---|---|
-| **블록의 `status` 로 분기한다** | `fitted_evaluation` · `by_arm[]` · `shap_summary` · `test_report` 는 자기 `status` 를 가진다. `"ok"` 가 아니면 그 블록의 숫자를 그리지 않고 상태와 `reason` 을 보인다(DG-5) |
-| **다른 파일의 값을 옮길 때는 출처를 적는다** | `uplift_eval` 에 `ate` 가 없으면 **같은 실행**의 `ab_test.json` 대조군 대비 차이를 그대로 옮기고 열 이름 · 설명에 파일 이름을 적는다. 두 파일의 `primary_outcome` 이 같다고 적혀 있을 때만 옮긴다 |
+| **블록의 `status` 로 분기한다** | `fitted_evaluation` · `by_arm[]` · `shap_summary` · `test_report` 는 자기 `status` 를 가진다. `"ok"` 가 아니면 그 블록의 숫자를 그리지 않고 상태와 `reason` 을 보인다(DG-5). ★ **화면에서 `status` 를 직접 판정하지 않는다** — `blockState` · `armRowState` 를 부른다. `status` 키가 없는 구형 블록 · 행은 그리고, 키가 있는데 `"ok"` 가 아니면(`null` 포함) 그리지 않는다. `typeof status !== "string"` 같은 인라인 판정은 `null` 을 통과시킨다(#359) |
+| **다른 파일의 값을 옮길 때는 출처를 적는다** | `uplift_eval` 에 `ate` 가 없으면 **같은 실행**의 `ab_test.json` 대조군 대비 차이를 그대로 옮기고 열 이름 · 설명에 파일 이름을 적는다. ★ **옮기기 전에 두 파일을 직접 대조한다**(`abSupplement`) — 실행 ID(`run_id`) · 결과 이름(`primary_outcome`) · 결과 기간(`outcome_window_days`)이 **모두 적혀 있고 같을 때만** 옮기고, 아니면 사유와 함께 A/B 화면으로 안내한다. `run_meta.json` 이 없거나 깨져 있으면 읽기 계층은 개별 파일을 그대로 보여 주므로 읽기 계층의 run_id 대조에 기대지 않는다(#359) |
 | **ROI 가 없으면 파일의 사유를 보인다** | `roi_status` · `roi_case_note` 를 칸과 표에 그대로 싣는다. 사유 없는 "계산 불가" 일곱 줄은 고장으로 읽힌다 |
 | **그림 파일은 그대로 싣는다** | `shap_summary.file` 이 `이름.png` 일 때만 `results/sprint-v0/latest/` 에서 읽어 `<img>` 로 싣는다(`loadSprintImage` — 경로 화이트리스트 · 2MB 상한 · PNG 서명 확인). 다시 그리거나 가공하지 않는다 |
 
