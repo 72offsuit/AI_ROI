@@ -64,17 +64,18 @@ python src/main.py --help                                            # 모드별
 > macOS 는 Churn 제안 모델 XGBoost · LightGBM 에 OpenMP 런타임이 필요하다 — `brew install libomp`. 없으면 두 패키지가
 > 설치돼도 불러오지 못하고, 두 모델은 비교에서 빠지며 `churn_eval.models_unavailable` 에 사유가 남는다(PR #281).
 
-모드는 `train` · `uplift` · `optimize --budget <KRW>` · `evaluate` · `full`(SRS SYS-004 · PRD §73). 실행 루프
+모드는 `train` · `uplift` · `optimize --budget 금액(원)` · `evaluate` · `full`(SRS SYS-004 · PRD §73). 실행 루프
 (`src/orchestration/run_sprint.py`)의 단계 중 무엇을 돌릴지만 고르는 디스패처이고, 모델 하이퍼파라미터 · 세그먼트 경계 ·
 실험 값은 `config/model_config.yaml` · `config/experiment_config.yaml` 에서 읽는다. 근거와 한계: `docs/decisions/DR-206-main-cli-config.md`.
 
-**학습한 모델과 Feature 는 기본으로 남는다**(#214) — 모델은 `models/<run_id>/`(ML-008 메타데이터와 SHA-256), Feature ·
-라벨은 `data/processed/<run_id>/`(FS-002 메타 열을 붙인 parquet). `--no-persist` 로 끈다. 저장한 모델은 다른 seed 실행이
+**학습한 모델과 Feature 는 기본으로 남는다**(#214) — 모델은 `models/` 아래 실행 번호 폴더(ML-008 메타데이터와 SHA-256), Feature ·
+라벨은 `data/processed/` 아래 실행 번호 폴더(FS-002 메타 열을 붙인 parquet). `--no-persist` 로 끈다. 저장한 모델은 다른 seed 실행이
 **다시 학습하지 않고** 불러와 평가만 할 수 있다 — Final Holdout(GATE 4)의 전제다. 결정 기록: `docs/decisions/DR-214-model-feature-store.md`.
 
 ```bash
-python src/main.py --mode full --seed 42                                      # 학습 · 저장 → models/<run_id>/
-python src/main.py --mode full --seed 7 --load-models models/<run_id>          # 불러와 평가만 (다시 학습 없음)
+python src/main.py --mode full --seed 42                                       # 학습 · 저장 → models/ 아래 실행 번호 폴더
+RUN_ID="SP-20261205-101500-ab12cd34"                                           # 예시 값 — 위 실행의 번호로 바꾼다
+python src/main.py --mode full --seed 7 --load-models "models/${RUN_ID}"       # 불러와 평가만 (다시 학습 없음)
 ```
 
 ### 대시보드까지
@@ -136,14 +137,14 @@ src/diagnostics/    시뮬 팀 — 정답 대비 사후 채점 (두 GATE 이후)
 - `src/measurement/` — 이벤트 스키마 22컬럼·16종, KPI, 경제 규칙, Event Sink, 게시 파이프라인
 - `src/simulator/` — 가상 고객 · 행동 · 쿠폰 반응. 판 `sim-0.9`(#282)
 - `src/decision/`
-  - 이탈 예측 — 규칙 기준선 · 로지스틱 · 랜덤 포레스트 · HistGB · XGBoost · LightGBM, 시간 순서 검증으로 튜닝 · 선택(#215 · #303). 딥러닝 GRU 는 별도 구현(torch 필요, 기본 `train` · `full` 의 모델 선택에는 연결돼 있지 않다), LSTM 은 준비 구현(#218)
+  - 이탈 예측 — 규칙 기준선 · 로지스틱 · 랜덤 포레스트 · HistGB · XGBoost · LightGBM, 시간 순서 검증으로 튜닝 · 선택(#215 · #303). 딥러닝 GRU 는 별도 구현(torch 필요, 기본 `train` · `full` 의 모델 선택에는 연결돼 있지 않다), LSTM 은 준비 구현과 개발 세계 검증 구간의 **참고 비교**(#218 — `scripts/dl_reference_comparison.py`, `docs/decisions/MC-218-lstm-reference-comparison.md`)
   - 쿠폰 효과(Uplift) — 메타러너 · 규제를 Validation Qini 로 선택, 공개 실험 데이터(Hillstrom · Lenta) 외부 검증(#217)
   - 고객 가치 — 42일 단기 · 12개월 생애가치(BG/NBD + Gamma-Gamma)(#217)
   - 세그먼트 · 전략 S0~S6 · 예산 최적화 · What-if · ROI
-  - 모니터링 — PSI · 시점별 성능 · 경보, `monitoring_report.json` 생성(#222, `docs/decisions/DR-222-monitoring-report.md`)
+  - 모니터링 — PSI · 시점별 성능 · 경보. 끝난 실행의 저장된 기록으로 `monitoring_report.json` 을 만드는 **별도 명령**이다 — 실행 루프가 자동으로 만들지 않고, 라벨 · 모델로 새로 평가하지 않는다(#222, `docs/decisions/DR-222-monitoring-report.md`)
 - `src/orchestration/` — 실행 루프(`run_sprint`) · `src/main.py` 5개 모드 · 모델과 Feature 저장 · 불러오기(#214) · GATE 2 봉인 기록(`gate2_lock`)
 - `scripts/` — AI 대 규칙 증분이익 구간 · 균형 점검(`ai_vs_rule.py`, #220) · 과제 Test 1회 평가 진입점(`evaluate_ml004.py`, #218) · Qini 그림(`plot_qini.py`)
-- `dashboard/` — Next.js. 측정 게시물 화면과 실행 결과 화면(이탈 · Uplift · 세그먼트 · 전략·ROI · A/B · 데이터 근거). `results/` 를 읽기만 한다
+- `dashboard/` — Next.js. 측정 게시물 화면과 실행 결과 화면(이탈 · Uplift · 세그먼트 · 고객 대조 · 전략·ROI · A/B · 데이터 근거). `results/` 를 읽기만 한다
 - 봉인 · 평가
   - GATE 1 **부분 봉인** (`PARTIAL_FREEZE`, 2026-11-30, 태그 `gate1-sealed`) — 완전 봉인은 아니다(#163)
   - GATE 2 봉인(2026-12-03, 광진 서명 — `config/gate2_lock.yaml`, `docs/decisions/DR-170-gate2-lock.md`)
@@ -159,8 +160,9 @@ src/diagnostics/    시뮬 팀 — 정답 대비 사후 채점 (두 GATE 이후)
 
 - GATE 1 완전 봉인(#163) — 지금 결과는 모두 「GATE 1 부분 봉인 조건부」다
 - GATE 4 정식 판정 — 미리 정한 공식 분석 요건 하나를 기록하지 못해 보류했다. 블라인드 게시를 다시 할 수 없어 이 상태는 바뀌지 않는다
-- LSTM 의 실제 고객 비교 · 앙상블(#218) — 세 모델 공식 비교는 미실시
-- 성능 추이의 여러 시점(기준일 반복 검증 #304) — 모니터링 보고서의 성능 추이는 두 시점뿐이다
+- LSTM · 앙상블의 공식 비교(#218) — 세 모델 공식 비교는 미실시. 개발 세계 검증 구간의 참고 비교만 있고(딥러닝이 낮았다 · 설정 무조정) 운영 모델은 그대로다
+- 성능 추이의 여러 시점(기준일 반복 검증 #304) — 모니터링 보고서의 성능 추이는 기록된 두 시점뿐이다
+- SRS §72 결과 파일 묶음 전체 점검 · 실행 루프의 모니터링 보고서 자동 생성(#222 의 남은 범위)
 - 대시보드 분석 에이전트(#306) — 설계 단계
 - 커머스 서비스(`Ecommerce_Service`)와 시뮬레이터의 실시간 연결 — 지금은 같은 이벤트 · 교환 파일 계약을 공유한다
 

@@ -12,8 +12,8 @@
 |---|---|
 | **문제** | 떠날 것 같은 고객 모두에게 쿠폰을 보내면 손해입니다. 쿠폰이 없어도 살 사람, 받아도 안 살 사람이 섞여 있기 때문입니다 |
 | **만든 것** | 가상 고객을 만드는 시뮬레이터 → 떠날 확률 · 쿠폰 효과 · 고객 가치 예측 → 예산 안에서 대상 선정 → 결과 화면 |
-| **결과(관찰)** | 가상 고객 5만 명 실험에서, 같은 예산 상한으로 AI 전략이 기존 규칙보다 **+3,105만 원** 더 남겼습니다(95% 구간 +2,727만 ~ +3,494만 원). 정식 판정이 아닌 관찰 결과입니다 — [결과](#결과) |
-| **검증** | 모델과 채점 기준을 먼저 잠그고, 처음 보는 가상 세계에서 한 번만 평가했습니다. 과제 공식 시험에서 이탈 예측 점수(ROC-AUC) **0.871** — 과제 기준 0.78 이상 |
+| **전략 비교 — 관찰 결과** | 모델과 채점 기준을 먼저 잠그고, 처음 보는 가상 세계(가상 고객 5만 명)에서 한 번 실행했습니다. 같은 예산 상한으로 AI 전략이 기존 규칙보다 **+3,105만 원** 더 남겼습니다(95% 구간 +2,727만 ~ +3,494만 원). **정식 판정은 보류했고 관찰 결과로만 기록**했습니다 — [결과](#결과) |
+| **이탈 예측 — 과제 공식 시험** | 위 전략 비교와는 **별도로 한 평가**입니다. 평가 계획을 먼저 등록하고 승인받은 뒤 전용 명령으로 한 번 실행했습니다. 개발에 쓰지 않은 가상 고객 1,611명에서 이탈 예측 점수(ROC-AUC) **0.871** — 과제 기준 0.78 이상([#218](https://github.com/72offsuit/AI_ROI/issues/218#issuecomment-7381396058)) |
 
 **목차** — [프로젝트 소개](#프로젝트-소개) · [주요 기능](#주요-기능) · [결과](#결과) · [결과 화면](#결과-화면) ·
 [검증 근거](#데이터와-결과를-어떻게-검증했나) · [실행 방법](#실행-방법) · [사용 기술](#사용-기술) ·
@@ -61,7 +61,7 @@ flowchart LR
 | **고객 가치 예측(CLV)** | 앞으로의 구매 금액을 예측합니다(42일 단기 · 12개월) | `src/decision/` |
 | **예산 최적화** | 예상 순이익이 0 보다 큰 고객만 남기고, 예산 상한 안에서 비용 대비 효율이 높은 순서로 대상과 쿠폰 종류를 정합니다 | `src/decision/` |
 | **전략 비교 실험** | 같은 고객을 한 시점에서 일곱 세계로 복제해, 쿠폰 전략만 바꿔 비교합니다 | `src/orchestration/` |
-| **모니터링 보고서** | 시간이 지나며 고객 특성 분포와 예측 성능이 달라지는지 점검하고 경보를 냅니다 | `src/decision/` |
+| **모니터링 보고서** | 끝난 실행의 기록으로, 시간이 지나며 고객 특성 분포와 예측 성능이 달라졌는지 점검하고 경보를 냅니다(실행 뒤 따로 돌리는 명령) | `src/decision/` |
 | **대시보드** | 이탈 예측 · 고객 분류 · 실험 · 전략별 결과를 화면으로 보여 줍니다. 결과 파일을 읽기만 합니다 | `dashboard/` |
 
 ## 결과
@@ -88,16 +88,22 @@ flowchart LR
 - **잘 안 된 것:** 대상은 규칙이 고르고 쿠폰만 AI 가 고른 전략은 기존 규칙보다 낮았습니다(95% 구간 −695만 ~ −233만 원).
 - AI ② 의 숫자가 더 크지만, 결과를 보기 전에 AI ④ 를 주 비교로 정했고 결과를 보고 바꾸지 않았습니다.
 
-같은 실행의 다른 결과입니다(모두 가상 고객).
+미리 정한 규칙과 기록 전체: [`docs/decisions/DR-226-gate3-freeze.md`](docs/decisions/DR-226-gate3-freeze.md)
 
-| | 값 | 자세한 문서 |
+**위 전략 비교와 같은 가상 세계의 실행에서 기록한 관찰값입니다**(모두 가상 고객 · 정식 판정 아님).
+
+| | 관찰값 | 자세한 문서 |
 |---|---|---|
-| 떠날 고객 예측 — 과제 공식 시험 | ROC-AUC 0.871(개발에 쓰지 않은 가상 고객 1,611명, 1회 평가) · 과제 기준 0.78 이상 | [#218](https://github.com/72offsuit/AI_ROI/issues/218) |
 | 쿠폰 · 알림 4종의 효과(무작위 실험 25,905명) | 남은 고객 비율 +4.9 ~ +7.1%p, 네 종류 모두 보정 뒤에도 유의 | [`docs/ab_test_report.md`](docs/ab_test_report.md) |
 | 쿠폰 효과 예측 | 모델이 고른 상위 10% 고객의 실제 효과가 평균의 약 3 ~ 5.5배 | [`docs/uplift_analysis.md`](docs/uplift_analysis.md) |
 | 고객군별 전략 | 값싼 알림은 넓게, 비싼 쿠폰은 좁게, 역효과가 예측된 고객에게는 보내지 않는다 | [`docs/retention_strategy.md`](docs/retention_strategy.md) |
 
-미리 정한 규칙과 기록 전체: [`docs/decisions/DR-226-gate3-freeze.md`](docs/decisions/DR-226-gate3-freeze.md)
+**이탈 예측의 과제 공식 시험은 위와 별도의 평가입니다.** 전략 비교를 실행한 명령이 낸 값이 아닙니다. 평가 계획(대상 고객 · 모델 · 기준 · 명령)을
+먼저 등록하고 리드 승인을 받은 뒤, 전용 명령으로 **한 번** 실행했습니다.
+
+| | 값 | 근거 |
+|---|---|---|
+| 떠날 고객 예측 — 과제 공식 시험(1회) | ROC-AUC 0.871(0.87134) · 개발에 쓰지 않은 가상 고객 1,611명 · 과제 기준 0.78 이상 | [#218 결과 기록](https://github.com/72offsuit/AI_ROI/issues/218#issuecomment-7381396058) |
 
 ## 결과 화면
 
@@ -115,6 +121,7 @@ flowchart LR
 | `/sprint/churn` | 이탈 예측 | 모델 성적 · 예측에 영향이 큰 특성 · 고객 가치 예측 |
 | `/sprint/uplift` | 쿠폰 효과 | 쿠폰 종류별 평균 효과 · 효과 예측 모델 성적 |
 | `/sprint/segments` | 고객 분류 | 고객군별 인원 · 떠날 확률 · 쿠폰 효과 · 가치 |
+| `/sprint/customers` | 고객 대조 | 예측 분류의 예시 두 명 — 쿠폰을 받아야 살 것으로 예측된 고객 한 명과 역효과가 예측된 고객 한 명의 예측값과 이유를 나란히 |
 | `/sprint/ab` | 실험 | 무작위 배정 점검 · 쿠폰 종류별 효과와 구간 |
 | `/sprint/strategy` | 전략 비교 | 일곱 전략의 대상 · 비용 · 이익 · 기존 규칙 대비 차이 |
 
@@ -133,12 +140,14 @@ flowchart LR
 | | 가상 고객 유형이 무리마다 고른가(시뮬레이터 팀 확인) | 충족 — 다만 결과를 연 **뒤에** 확인했습니다(절차 누락, 기록에 남김) | [DR-226 기록](docs/decisions/DR-226-gate3-freeze.md#동결-실행-뒤-기록) |
 | | 결과가 없어 분석에서 빠진 고객 | 25,905명 중 0명 | [A/B 리포트 3절](docs/ab_test_report.md#3-실험이-제대로-나뉘었나) |
 | | 쿠폰을 받지 않은 고객의 기록이 일곱 세계에서 같은가 | 29,163명 대조, 다른 고객 0명 | 실행 결과 `branch_invariance.json` |
-| **정답이 새지 않았나** | 두 팀이 서로의 파일을 열지 못하게 자동 시험으로 검사 | 금지 경로 35개(예측 팀 29 · 시뮬레이터 팀 6, 2026-12-05 기준) | [`docs/team_boundaries.json`](docs/team_boundaries.json) · `tests/test_isolation.py` · `tests/test_team_boundaries.py` |
+| **정답이 새지 않았나** | **코드**가 상대 팀 영역을 불러오거나(import) 그 데이터 경로를 읽는지, 변경이 팀 경계를 넘는지를 자동 시험이 검사합니다 | PR 마다 자동 실행 | `tests/test_isolation.py` · `tests/test_team_boundaries.py` |
+| | **사람과 에이전트**가 상대 팀 파일을 여는 것은 자동 시험이 막지 못합니다 — 열람 금지 목록을 팀 규칙으로 정하고 리뷰와 노출 기록으로 지킵니다 | 금지 패턴 35개(예측 팀 29 · 시뮬레이터 팀 6, 2026-12-05 기준) | [`docs/team_boundaries.json`](docs/team_boundaries.json) · [`docs/TEAM_SETUP.md`](docs/TEAM_SETUP.md) |
 | | 평가 묶음의 지문을 결과보다 먼저 공개 | 지문 3개 — 2026-12-03 19:26:51 공개 → 19:35:56 결과 개봉, 대조 일치 | [DR-226 기록](docs/decisions/DR-226-gate3-freeze.md#동결-실행-뒤-기록) |
 | | 과제 공식 시험은 한 번만 | 평가 계획을 먼저 등록하고 승인받은 뒤 1회 실행 | [#218](https://github.com/72offsuit/AI_ROI/issues/218) |
 
-실행 결과 파일(`results/` 아래)은 실행할 때 만들어지는 생성물이라 저장소에 올리지 않습니다. 같은 값을 직접 보려면
-[실행 방법](#실행-방법)대로 돌린 뒤 그 폴더의 파일을 열면 됩니다(규모가 다르면 값도 다릅니다).
+실행 결과 파일(`results/` 아래)은 실행할 때 만들어지는 생성물이라 저장소에 올리지 않습니다. 위 값은 최종 평가 실행의 기록에서
+옮긴 것이고, 근거는 표의 문서와 이슈에 있습니다. 아래 [실행 방법](#실행-방법)의 명령은 흐름과 출력 형식을 확인하는 용도라,
+돌려도 이 값이 다시 나오지는 않습니다.
 
 결과를 믿을 수 있게 한 장치는 다음과 같습니다.
 
@@ -151,6 +160,10 @@ flowchart LR
 
 ## 실행 방법
 
+> **아래 명령은 흐름과 출력 형식을 확인하는 용도입니다.** 이 문서의 [결과](#결과) 숫자는 봉인 절차를 거친 별도의 평가
+> 실행(다른 seed · 저장해 둔 모델을 불러와 평가)과 별도의 공식 시험에서 나온 것입니다. 여기 명령을 돌려도 — 고객 수를 5만 명으로
+> 맞춰도 — 같은 숫자가 나오지 않습니다. 공개한 숫자의 근거는 [결과](#결과)와 [검증 근거](#데이터와-결과를-어떻게-검증했나)의 문서 · 이슈에 있습니다.
+
 ### 한 번에 실행 — Docker
 
 ```bash
@@ -161,9 +174,12 @@ docker compose up --build     # 이미지 빌드 → 파이프라인 → 대시�
 끝나면 http://localhost:3001/sprint 에서 결과를 봅니다. 가상 고객 2,000명으로 고객 생성 → 이탈 · 쿠폰 효과 · 고객 가치
 예측 → 예산 배분 → 전략 일곱 가지 비교까지 돌고, 빌드 뒤 5~6분쯤 걸립니다.
 
-- **이 화면의 숫자는 빠른 확인용입니다.** 위 [결과](#결과)의 숫자는 가상 고객 5만 명 실행(약 3시간)의 것입니다.
+- **이 화면의 숫자는 가상 고객 2,000명 스모크 실행의 것입니다.** 위 [결과](#결과)의 숫자와 다릅니다.
 - 포트는 3001 입니다(과제 예시 8501 대신). 이미 쓰고 있으면 `AIROI_DASHBOARD_PORT=3101 docker compose up --build`.
-- 화면만 다시 띄우기: `docker compose up --no-deps dashboard` · 결과까지 지우기: `docker compose down --volumes`.
+- 화면만 다시 띄우기: `docker compose up --no-deps dashboard`. 이때는 파이프라인 성공 여부를 확인하지 않습니다 — 파이프라인이
+  실패해도 그 실행이 최신 실행으로 남기 때문에, 이미 떠 있는 대시보드나 이 명령으로 띄운 대시보드에는 **실패한 실행이 보일 수
+  있습니다.** 파이프라인이 성공해야만 대시보드를 새로 띄우는 것은 `docker compose up` 전체 실행뿐입니다. 화면의 단계 상태를 확인해 주세요.
+- 모두 지우기: `docker compose down --volumes` — 결과뿐 아니라 **데이터 · 모델 볼륨(`results` · `data` · `models`)까지 전부** 지웁니다.
 
 > `Plan/` 폴더는 팀 비공개 기획 문서(서브모듈)입니다. **받지 않아도 됩니다** — 코드 · 대시보드 · Docker 빌드는 `Plan/` 없이
 > 그대로 돕니다. `git submodule update --init` 은 권한이 없으면 GitHub 로그인을 묻고 실패하므로 실행하지 않습니다.
@@ -177,7 +193,7 @@ pip install -r requirements.txt
 
 python src/main.py --mode train --customers 2000 --profile small   # 작은 규모로 이탈 예측만 (약 3분)
 python src/main.py --mode full  --customers 2000 --profile small   # 작은 규모로 전체 흐름
-python src/main.py --mode full                                     # 가상 고객 5만 명 전체 (약 3시간)
+python src/main.py --mode full                                     # 가상 고객 5만 명 · 개발용 seed (약 3시간) — 최종 평가 실행과 seed 가 다르다
 python src/main.py --help                                          # 모드별 입력 · 출력 · 종료 코드
 ```
 
@@ -185,14 +201,15 @@ python src/main.py --help                                          # 모드별 �
 |---|---|---|
 | `train` | 떠날 고객 · 쿠폰 효과 · 고객 가치 모델을 학습하고 평가합니다 | `churn_eval.json` · `uplift_eval.json` · `clv_eval.json` · `shap_summary.png` |
 | `uplift` | 고객별 쿠폰 효과 점수를 매기고 고객을 분류합니다 | `uplift_scores.csv` · `segments.json` |
-| `optimize --budget <원>` | 예산 안에서 대상과 쿠폰을 배정합니다 | `budget_allocation.json` |
+| `optimize --budget 금액` | 예산(원) 안에서 대상과 쿠폰을 배정합니다 | `budget_allocation.json` |
 | `evaluate` | 무작위 실험 분석과 뒤 시점 평가를 합니다 | `ab_test.json` |
-| `full` | 위 전체 + 일곱 전략 비교 | `results/sprint-v0/<run_id>/` 아래 전부 |
+| `full` | 위 전체 + 일곱 전략 비교 | `results/sprint-v0/` 아래 실행 번호 폴더에 전부 |
 
-학습한 모델은 `models/<run_id>/` 에 남고, 다른 가상 세계에서 **다시 학습하지 않고** 불러와 평가할 수 있습니다.
+학습한 모델은 `models/` 아래 실행 번호 폴더에 남고, 다른 가상 세계에서 **다시 학습하지 않고** 불러와 평가할 수 있습니다.
 
 ```bash
-python src/main.py --mode full --seed 7 --load-models models/<run_id>
+RUN_ID="SP-20261205-101500-ab12cd34"      # 예시 값 — models/ 아래 자기 실행의 폴더 이름으로 바꿉니다
+python src/main.py --mode full --seed 7 --load-models "models/${RUN_ID}"
 ```
 
 ### 대시보드만 따로
@@ -209,14 +226,16 @@ npm run dev            # http://127.0.0.1:3001/sprint
 
 ### 모니터링 보고서
 
-끝난 실행의 기록으로 `monitoring_report.json`(특성 분포 변화 · 시점별 성능 · 경보)을 만듭니다. 모델을 다시 학습하거나
-다시 평가하지 않습니다.
+끝난 실행의 **저장된 기록**(결과 파일 · 저장된 특성 표)으로 `monitoring_report.json`(특성 분포 변화 · 시점별 성능 · 경보)을 만드는
+**별도 명령**입니다. `--mode full` 이 자동으로 만들지 않습니다. 라벨이나 모델로 새로 평가하지 않고, 그 실행이 이미 기록한 성능
+값을 옮겨 싣습니다. 과제가 정한 결과 파일 묶음 전체를 이 명령이 채우는 것은 아닙니다.
 
 ```bash
+RUN_ID="SP-20261205-101500-ab12cd34"      # 예시 값 — 끝난 전체 실행(--mode full)의 번호로 바꿉니다
 python -m src.decision.monitoring_report \
-  --results results/sprint-v0/<run_id> \
-  --feature-store data/processed/<run_id> \
-  --out results/sprint-v0/<run_id>/monitoring_report.json
+  --results "results/sprint-v0/${RUN_ID}" \
+  --feature-store "data/processed/${RUN_ID}" \
+  --out "results/sprint-v0/${RUN_ID}/monitoring_report.json"
 ```
 
 ### 테스트
@@ -242,21 +261,21 @@ pip install -r requirements.txt -r requirements-dev.txt && python3 -m unittest d
 ## 과제 요구사항 대조
 
 2026-12-05 기준입니다. 「있음」은 파일이나 기능이 있다는 뜻이고, 없는 것과 덜 된 것은 그대로 적습니다.
-`results/…` 는 실행하면 `results/sprint-v0/<run_id>/` 아래에 만들어지는 파일입니다.
+`results/…` 는 실행하면 `results/sprint-v0/` 아래 실행 번호 폴더에 만들어지는 파일입니다.
 
 | 과제 요구 | 상태 | 어디에 |
 |---|---|---|
-| 이탈 예측 파이프라인 | 있음 | `python src/main.py --mode train` — 모델 · 성적 · 예측 이유 그림. 과제 공식 시험 ROC-AUC 0.871([#218](https://github.com/72offsuit/AI_ROI/issues/218)) |
+| 이탈 예측 파이프라인 | 있음 | `python src/main.py --mode train` — 모델 · 성적 · 예측 이유 그림. 과제 공식 시험(별도 평가 1회) ROC-AUC 0.871([#218](https://github.com/72offsuit/AI_ROI/issues/218#issuecomment-7381396058)) |
 | Uplift 기반 고객 분류 | 있음 | `--mode uplift` — 고객별 점수 · 네 종류 분류 |
-| 예산 최적화 | 있음 | `--mode optimize --budget <원>` — 고객군별 배분 · 예상 수익 |
+| 예산 최적화 | 있음 | `--mode optimize --budget 금액` — 고객군별 배분 · 예상 수익 |
 | 통합 대시보드 | 있음 | `dashboard/` — 과제 예시(8501)와 달리 포트 3001 |
 | 명령 한 번으로 전체 실행 | 있음 | `docker compose up --build`(가상 고객 2,000명 기준) |
 | 피처 딕셔너리(30개 이상) | 있음 | [`docs/feature_dictionary.md`](docs/feature_dictionary.md) — 42개 정의 |
-| 모델 리포트(ML · 딥러닝 비교) | **일부** | [`docs/model_report.md`](docs/model_report.md) — 딥러닝 모델과의 실제 고객 비교는 미실행 |
+| 모델 리포트(ML · 딥러닝 비교) | **일부**(참고 비교) | [`docs/model_report.md`](docs/model_report.md) — 개발 세계의 검증 구간(가상 고객 12,978명)에서 한 번 잰 **참고 비교**: 지금 모델 ROC-AUC 0.861 · 딥러닝(LSTM) 0.765 로 **딥러닝이 낮았습니다.** LSTM 설정은 조정하지 않았습니다. 최종 평가 세계에서의 공식 비교는 하지 않았습니다 |
 | 리텐션 전략 제안서(6세그먼트) | 있음 | [`docs/retention_strategy.md`](docs/retention_strategy.md) |
 | CLV 예측 결과 | 있음 | `results/…/clv_predictions.csv` |
 | 6세그먼트 분류 결과 | 있음 | `results/…/segments_6plus.csv` |
-| 모니터링 리포트 | 있음 | `results/…/monitoring_report.json` — 위 [모니터링 보고서](#모니터링-보고서) 명령으로 생성. 성능 추이는 두 시점뿐입니다 |
+| 모니터링 리포트 | 있음(별도 명령) | `monitoring_report.json` — 끝난 실행의 기록에 [모니터링 보고서](#모니터링-보고서) 명령을 따로 돌려 만듭니다(실행이 자동으로 만들지 않음). 성능 추이는 기록된 두 시점뿐이고 새로 평가하지 않습니다 |
 | A/B 테스트 리포트 | 있음 | [`docs/ab_test_report.md`](docs/ab_test_report.md) |
 | Uplift 분석 문서 | 있음 | [`docs/uplift_analysis.md`](docs/uplift_analysis.md) |
 | SHAP Summary Plot | 있음 | `results/…/shap_summary.png` |
@@ -267,7 +286,8 @@ pip install -r requirements.txt -r requirements-dev.txt && python3 -m unittest d
 - **새 가상 세계는 한 번만 실행했습니다.** 세계가 달라질 때 결과가 얼마나 흔들리는지는 재지 못했습니다.
 - **전략 비교는 정식 판정이 아닌 관찰 결과입니다.** 미리 정한 확인 절차 하나를 기록하지 못해 판정을 보류했습니다.
 - **가상 세계의 규칙 일부는 조건부로 잠갔습니다**(이탈 기준 · 지표 정의). 결과에 그 사실을 함께 표시합니다.
-- **딥러닝 모델과의 비교는 하지 못했습니다.** 준비 구현까지만 있습니다.
+- **딥러닝 모델과는 참고 비교만 했습니다.** 개발 세계의 검증 구간에서 한 번 쟀고, 딥러닝(LSTM)이 지금 모델보다 낮았습니다
+  (ROC-AUC 0.765 대 0.861). LSTM 설정을 조정하지 않은 비교이고, 최종 평가 세계에서의 공식 비교는 하지 않았습니다.
 - 커머스 서비스(`Ecommerce_Service`)와의 실시간 연결은 없습니다. 같은 기록 형식을 공유하는 데까지입니다.
 
 전체 목록: [`docs/limitations.md`](docs/limitations.md)
