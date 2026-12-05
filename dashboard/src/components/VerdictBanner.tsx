@@ -46,7 +46,7 @@ const HEADLINE: Record<HeadlineCode, { state: VisualState; text: string; route?:
   SINK_EMPTY: {
     // info, not warning: an empty sink is today's expected state (F-3).
     state: "unconnected",
-    text: "수집된 이벤트 0건 — 커머스 미연결 · 시뮬레이터 미구현",
+    text: "수집된 이벤트 0건 — 이 게시물에는 기록된 이벤트가 없습니다",
     route: "/ingestion",
   },
   METRICS_UNAVAILABLE: { state: "gap", text: "계산 불가 지표가 있습니다", route: "/kpi" },
