@@ -707,6 +707,131 @@ class SecondReviewPerformanceDates(unittest.TestCase):
         self.assertIn("읽을 수 없다", period["reason"])
 
 
+@unittest.skipUnless(DEPS, REASON)
+class ThirdReviewIsoDates(unittest.TestCase):
+    """#361 3차 리뷰 — 기준일은 ISO 8601 만. 상대 시각 · 로캘 날짜를 실행 시각 · 날짜로 받아들였다."""
+
+    BAD = ("now", "today", "12/21/2025", "21.12.2025", "Dec 21 2025", "2025/12/21", "NaT", " 2025-12-21T00:00:00+09:00")
+
+    def _report(self, t2, auc2=0.70, brier2=0.15):
+        meta = _run_meta()
+        meta["timeline"]["t2"] = t2
+        body = _churn_eval(auc1=0.86, auc2=auc2)
+        body["temporal_holdout"]["brier"] = brier2
+        # 연결 기록이 없는 정상적인 부분 보고 경로 — 표가 하나도 없다
+        return mr.build_report(body, meta, {name: None for name in _tables()}, table_times={})
+
+    def test_relative_and_locale_dates_are_not_time_points(self):
+        # 리뷰 반례: t2="now" · ROC-AUC 0.70 이면 실행 시각을 기준일로 받아 시점 2개 · 「t2 now」 하한 경보가 났다.
+        for bad in self.BAD:
+            with self.subTest(t2=bad):
+                report = self._report(bad)
+                kinds = [a["type"] for a in report["alerts"]]
+                self.assertNotIn("performance_floor", kinds)
+                self.assertNotIn("performance", kinds)
+                self.assertEqual(report["performance_over_time_status"]["n_points"], 1)
+                row = report["performance_over_time"][1]
+                self.assertEqual((row["status"], row["invalid"]), ("partial", ["time"]))
+                self.assertIn("ISO 8601 시각이 아니다", row["reason"])
+                skipped = report["alert_rule_evaluation"]["performance_not_evaluable"]
+                self.assertEqual({c["cause"] for c in skipped}, {"invalid_time"})
+                self.assertEqual({c["rule"] for c in skipped},
+                                 {"roc_auc_floor", "roc_auc_drop", "pr_auc_drop", "brier_rise"})
+                self.assertTrue(all(c["reason"].startswith("기준일 오류 — ISO 8601") for c in skipped))
+                self.assertEqual(report["status"], "partial")
+
+    def test_iso_control_restores_the_time_point(self):
+        # 리뷰 대조군: 정상 ISO 시각을 되돌리면 성능 시점과 하한 경보가 정상으로 돌아온다. 같은 순간의 다른 오프셋도 같다.
+        for good in ("2025-12-21T00:00:00+09:00", "2025-12-20T15:00:00+00:00", "2025-12-20T15:00:00Z",
+                     "2025-12-21T00:00:00", "2025-12-21"):
+            with self.subTest(t2=good):
+                report = self._report(good)
+                self.assertEqual(report["performance_over_time_status"]["n_points"], 2)
+                self.assertEqual(report["performance_over_time"][1]["invalid"], [])
+                fired = sorted(a["type"] for a in report["alerts"] if a["type"].startswith("performance"))
+                self.assertEqual(fired, ["performance", "performance_floor"])
+                self.assertEqual(report["alert_rule_evaluation"]["performance_not_evaluable"], [])
+
+    def test_checker_rejects_non_iso_and_keeps_same_instants_equal(self):
+        for bad in self.BAD:
+            stamp, problem = mr.checked_time(bad)
+            self.assertIsNone(stamp, bad)
+            self.assertTrue(problem, bad)
+        self.assertIn("ISO 8601", mr.checked_time("now")[1])
+        same = [mr.checked_time(v)[0] for v in ("2025-12-21T00:00:00+09:00", "2025-12-20T15:00:00+00:00",
+                                                 "2025-12-20T15:00:00Z", "2025-12-21T00:00:00")]
+        self.assertEqual(len(set(same)), 1)  # 시간대 없는 값은 KST 로 읽는다(기존 정규화)
+        self.assertTrue(mr._same_time("2025-12-21T00:00:00+09:00", "2025-12-20T15:00:00Z"))
+        self.assertFalse(mr._same_time("now", "now"))
+
+
+@unittest.skipUnless(DEPS, REASON)
+class ThirdReviewRulesByMetric(unittest.TestCase):
+    """#361 3차 리뷰 — ROC-AUC 가 비어도 값이 있는 Brier 규칙은 평가한다. 기준일 오류와 지표 결손을 가른다."""
+
+    def _report(self, *, auc2=None, pr2=None, brier1=0.15, brier2=0.18, t2=None):
+        body = _churn_eval()
+        body["models"][1]["temporal_validation"]["brier"] = brier1
+        body["temporal_holdout"].update(roc_auc=auc2, pr_auc=pr2, brier=brier2)
+        meta = _run_meta()
+        if t2 is not None:
+            meta["timeline"]["t2"] = t2
+        return mr.build_report(body, meta, _tables(), table_times=TIMES)
+
+    @staticmethod
+    def _check(report, rule, label="t2"):
+        return next(c for c in report["alert_rule_evaluation"]["performance"]
+                    if c["rule"] == rule and c["time"].startswith(label))
+
+    def test_brier_rule_is_evaluated_when_both_aucs_are_missing(self):
+        # 리뷰 반례: t1 Brier 0.15 · t2 0.18 · t2 두 AUC null 이면 brier_rise 가 「이 시점 값 결손」으로 빠져 +0.03 경보가 누락됐다.
+        report = self._report()
+        brier = self._check(report, "brier_rise")
+        self.assertEqual((brier["status"], brier["fired"], brier["cause"]), ("evaluated", True, None))
+        self.assertAlmostEqual(brier["change"], 0.03)
+        fired = [(a["type"], a["metric"]) for a in report["alerts"] if a["type"] == "performance"]
+        self.assertEqual(fired, [("performance", "brier")])
+        # AUC 를 읽는 규칙은 지표 결손으로 평가하지 못한다 — 사유가 기준일 오류와 다르다.
+        for rule in ("roc_auc_drop", "pr_auc_drop"):
+            check = self._check(report, rule)
+            self.assertEqual((check["status"], check["cause"], check["reason"]),
+                             ("not_evaluable", "missing_metric", "이 시점 값 결손"))
+        self.assertEqual(self._check(report, "roc_auc_floor")["cause"], "missing_metric")
+        self.assertEqual(self._check(report, "roc_auc_floor", "t1")["status"], "evaluated")
+        # MON-002 의 ROC-AUC 시점 집계는 그대로 — t2 는 시점으로 세지 않는다.
+        self.assertEqual(report["performance_over_time_status"]["n_points"], 1)
+        self.assertEqual(report["performance_over_time"][1]["status"], "not_run")
+        self.assertIn("performance_trend_insufficient", [a["type"] for a in report["alerts"]])
+        self.assertEqual((report["alert_rule_evaluation"]["status"], report["status"]), ("partial", "partial"))
+
+    def test_brier_control_below_threshold_is_evaluated_and_quiet(self):
+        brier = self._check(self._report(brier2=0.165), "brier_rise")
+        self.assertEqual((brier["status"], brier["fired"]), ("evaluated", False))
+        self.assertAlmostEqual(brier["change"], 0.015)
+
+    def test_time_error_and_missing_metric_have_different_causes(self):
+        # 같은 Brier 값이 있어도 기준일을 쓸 수 없으면 평가하지 않고, 사유는 「기준일 오류」다.
+        broken_time = self._report(t2="now")
+        brier = self._check(broken_time, "brier_rise")
+        self.assertEqual((brier["status"], brier["cause"]), ("not_evaluable", "invalid_time"))
+        self.assertTrue(brier["reason"].startswith("기준일 오류 — ISO 8601"))
+        self.assertNotIn("performance", [a["type"] for a in broken_time["alerts"]])
+        missing_metric = self._check(self._report(brier2=None), "brier_rise")
+        self.assertEqual((missing_metric["status"], missing_metric["cause"], missing_metric["reason"]),
+                         ("not_evaluable", "missing_metric", "이 시점 값 결손"))
+        flagged = {a["metric"]: a["cause"] for a in broken_time["alerts"] if a["type"] == "performance_not_evaluable"}
+        self.assertEqual(flagged, {"roc_auc": "invalid_time", "pr_auc": "invalid_time", "brier": "invalid_time"})
+
+    def test_reference_time_error_blocks_every_change_rule(self):
+        meta = _run_meta()
+        meta["timeline"]["t1"] = "today"
+        report = mr.build_report(_churn_eval(), meta, _tables(), table_times=TIMES)
+        changes = [c for c in report["alert_rule_evaluation"]["performance"] if c["rule"] != "roc_auc_floor"]
+        self.assertEqual({(c["status"], c["cause"]) for c in changes}, {("not_evaluable", "invalid_time")})
+        self.assertTrue(all(c["reason"].startswith("기준 시점 기준일 오류") for c in changes))
+        self.assertEqual(self._check(report, "roc_auc_floor", "t2")["status"], "evaluated")
+
+
 def _observed_churn_eval(**fitted):
     """다른 세계 실행이 남긴 기록 — 이 실행(RUN_ID)에서 학습한 모델을 불러와 평가한 값."""
     return {
@@ -1183,10 +1308,23 @@ class EndToEnd(unittest.TestCase):
         report = self._report()
         first, second = report["drift_periods"]
         self.assertEqual((first["status"], second["status"]), ("ok", "not_run"))
-        self.assertIn("읽을 수 없다", second["reason"])
+        self.assertIn("ISO 8601 시각이 아니다", second["reason"])
         self.assertEqual(report["inputs"]["linkage"]["tables"]["features_t2"]["status"], "time_unverified")
         self.assertEqual(report["performance_over_time"][1]["invalid"], ["time"])
         self.assertEqual(report["performance_over_time_status"]["n_points"], 1)
+
+    def test_relative_run_date_is_held_back_not_taken_as_now(self):
+        # 3차 리뷰: "now" 를 실행 시각으로 받지 않는다 — 연결된 표는 쓰지 않고 성능 시점에서도 뺀다.
+        body = _churn_eval(auc1=0.86, auc2=0.70)
+        (self.results / "churn_eval.json").write_text(json.dumps(body), encoding="utf-8")
+        for bad in ("now", "12/21/2025"):
+            with self.subTest(t2=bad):
+                self._edit_meta(lambda meta: meta["timeline"].update(t2=bad))
+                report = self._report()
+                self.assertEqual([p["status"] for p in report["drift_periods"]], ["ok", "not_run"])
+                self.assertIn("ISO 8601 시각이 아니다", report["drift_periods"][1]["reason"])
+                self.assertEqual(report["performance_over_time_status"]["n_points"], 1)
+                self.assertNotIn("performance_floor", [a["type"] for a in report["alerts"]])
 
     def test_run_date_in_another_timezone_matches_the_store(self):
         self._edit_meta(lambda meta: meta["timeline"].update(t2="2025-12-20T15:00:00+00:00"))

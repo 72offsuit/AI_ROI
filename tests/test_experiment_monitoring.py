@@ -340,5 +340,37 @@ class TestRuleEvaluationIsVisible(unittest.TestCase):
         self.assertEqual([("t1", ["roc_auc_floor"]), ("t2", ["roc_auc_drop"])], [(a["time"], a["rules"]) for a in first])
 
 
+@unittest.skipUnless(DEPS, REASON)
+class TestRulesAreEvaluatedPerMetric(unittest.TestCase):
+    """#361 3차 리뷰 — 규칙마다 「유효한 기준일 + 그 규칙이 읽는 지표」로 평가하고, 못 한 이유를 가른다."""
+
+    def test_missing_auc_does_not_block_brier(self):
+        trend = pd.DataFrame({"roc_auc": [0.86, None], "pr_auc": [0.85, None], "brier": [0.15, 0.18]}, index=["t1", "t2"])
+        checks = {c["rule"] + "@" + c["time"]: c for c in performance_rule_checks(trend, {"roc_auc_floor": 0.78})}
+        self.assertEqual((checks["brier_rise@t2"]["status"], checks["brier_rise@t2"]["fired"]), ("evaluated", True))
+        self.assertEqual((checks["roc_auc_drop@t2"]["cause"], checks["pr_auc_drop@t2"]["cause"],
+                          checks["roc_auc_floor@t2"]["cause"]), ("missing_metric",) * 3)
+        self.assertEqual([("performance", "brier")], [(a["type"], a["metric"]) for a in alerts(None, trend)
+                                                       if a["type"] == "performance"])
+
+    def test_time_problem_column_blocks_with_its_own_cause(self):
+        trend = pd.DataFrame({"time_problem": [None, "ISO 8601 시각이 아니다('now')"], "roc_auc": [0.86, None],
+                              "pr_auc": [0.85, None], "brier": [0.15, None]}, index=["t1", "t2 now"])
+        checks = [c for c in performance_rule_checks(trend, {"roc_auc_floor": 0.78}) if c["time"] == "t2 now"]
+        self.assertEqual({(c["status"], c["cause"]) for c in checks}, {("not_evaluable", "invalid_time")})
+        self.assertTrue(all("기준일 오류" in c["reason"] for c in checks))
+        found = [a for a in alerts(None, trend, {"roc_auc_floor": 0.78}) if a["type"] == "performance_not_evaluable"]
+        self.assertEqual({a["cause"] for a in found}, {"invalid_time"})
+
+    def test_trend_without_the_column_is_unchanged(self):
+        # 기존 호출자(performance_trend 의 출력)에는 time_problem 칸이 없다 — 동작이 그대로다.
+        y = np.array([0, 0, 1, 1] * 50)
+        trend = performance_trend({"t1": (y, np.where(y == 1, 0.8, 0.2).astype(float)),
+                                   "t2": (y, np.array([0.6, 0.4, 0.4, 0.6] * 50))}, threshold=0.5)
+        checks = performance_rule_checks(trend)
+        self.assertEqual({c["status"] for c in checks}, {"evaluated"})
+        self.assertTrue(all(c["cause"] is None for c in checks))
+
+
 if __name__ == "__main__":
     unittest.main()

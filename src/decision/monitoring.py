@@ -305,44 +305,66 @@ PERFORMANCE_RULES = (("roc_auc", "roc_auc_drop", -1), ("pr_auc", "pr_auc_drop", 
 CHECK_EVALUATED, CHECK_NOT_EVALUABLE = "evaluated", "not_evaluable"
 
 
+CAUSE_INVALID_TIME, CAUSE_MISSING_METRIC = "invalid_time", "missing_metric"
+
+
+def _time_issue(row: Any) -> str | None:
+    """추이 표의 ``time_problem`` 칸 — 그 시점의 기준일을 쓸 수 없는 이유. 칸이 없으면(기존 호출자) None."""
+    value = row.get("time_problem") if hasattr(row, "get") else None
+    return value if isinstance(value, str) and value else None
+
+
 def performance_rule_checks(trend: pd.DataFrame | None,
                             thresholds: Mapping[str, float] | None = None) -> list[dict[str, Any]]:
     """MON-003 성능 규칙을 **평가했는지** — 규칙 · 시점마다 한 줄. ``alerts`` 가 이 목록에서 경보를 만든다.
 
-    ``status`` 는 ``evaluated``(``fired`` 가 참 · 거짓) 또는 ``not_evaluable``(``reason`` 에 어느 쪽 값이 없는지).
+    ``status`` 는 ``evaluated``(``fired`` 가 참 · 거짓) 또는 ``not_evaluable``. 평가 여부는 **규칙마다** 「유효한
+    기준일 + 그 규칙이 읽는 지표」로 정한다(#361 3차 리뷰 — ROC-AUC 가 비었다고 Brier 규칙까지 건너뛰지 않는다).
+    평가하지 못한 이유는 ``cause`` 로 가른다 — ``invalid_time``(추이 표의 ``time_problem`` 칸: 기준일 오류) ·
+    ``missing_metric``(그 규칙이 읽는 지표의 값이 없다). ``reason`` 은 사람이 읽는 같은 내용이다.
     하한(``roc_auc_floor``)은 임계에 있을 때만, 모든 시점에 대해 낸다. 변화 규칙은 첫 시점 대비 그 뒤 시점마다 낸다.
     """
     th = {**DEFAULT_THRESHOLDS, **(thresholds or {})}
     checks: list[dict[str, Any]] = []
     if trend is None or not len(trend):
         return checks
+
+    def blocked(cause: str | None, reason: str | None) -> dict[str, Any]:
+        return {"status": CHECK_NOT_EVALUABLE, "fired": None, "cause": cause, "reason": reason}
+
     floor = th.get("roc_auc_floor")
     if floor is not None:
         for t, row in trend.iterrows():
-            cur = _finite(row.get("roc_auc"))
-            checks.append({
-                "rule": "roc_auc_floor", "metric": "roc_auc", "time": str(t), "reference_time": None,
-                "threshold": float(floor), "value": cur, "reference_value": None, "change": None,
-                "status": CHECK_EVALUATED if cur is not None else CHECK_NOT_EVALUABLE,
-                "fired": below(cur, floor) if cur is not None else None,
-                "reason": None if cur is not None else "이 시점 값 결손"})
+            issue, cur = _time_issue(row), _finite(row.get("roc_auc"))
+            check = {"rule": "roc_auc_floor", "metric": "roc_auc", "time": str(t), "reference_time": None,
+                     "threshold": float(floor), "value": cur, "reference_value": None, "change": None}
+            if issue:
+                check.update(blocked(CAUSE_INVALID_TIME, f"기준일 오류 — {issue}"))
+            elif cur is None:
+                check.update(blocked(CAUSE_MISSING_METRIC, "이 시점 값 결손"))
+            else:
+                check.update(status=CHECK_EVALUATED, fired=below(cur, floor), cause=None, reason=None)
+            checks.append(check)
     ref_time, ref = trend.index[0], trend.iloc[0]
+    ref_issue = _time_issue(ref)
     for t, row in trend.iloc[1:].iterrows():
+        issue = _time_issue(row)
         for metric, key, sign in PERFORMANCE_RULES:
             base, cur = _finite(ref.get(metric)), _finite(row.get(metric))
-            ready = base is not None and cur is not None
-            if ready:
-                reason = None
+            check = {"rule": key, "metric": metric, "time": str(t), "reference_time": str(ref_time),
+                     "threshold": th[key], "value": cur, "reference_value": base, "change": None}
+            if issue:
+                check.update(blocked(CAUSE_INVALID_TIME, f"기준일 오류 — {issue}"))
+            elif ref_issue:
+                check.update(blocked(CAUSE_INVALID_TIME, f"기준 시점 기준일 오류 — {ref_issue}"))
+            elif base is None or cur is None:
+                check.update(blocked(CAUSE_MISSING_METRIC,
+                                     "두 시점 값 결손" if base is None and cur is None
+                                     else "기준 시점 값 결손" if base is None else "이 시점 값 결손"))
             else:
-                reason = ("두 시점 값 결손" if base is None and cur is None
-                          else "기준 시점 값 결손" if base is None else "이 시점 값 결손")
-            checks.append({
-                "rule": key, "metric": metric, "time": str(t), "reference_time": str(ref_time),
-                "threshold": th[key], "value": cur, "reference_value": base,
-                "change": cur - base if ready else None,
-                "status": CHECK_EVALUATED if ready else CHECK_NOT_EVALUABLE,
-                "fired": reaches((cur - base) * sign, th[key]) if ready else None,  # 양수 = 나빠짐
-                "reason": reason})
+                check.update(change=cur - base, status=CHECK_EVALUATED, cause=None, reason=None,
+                             fired=reaches((cur - base) * sign, th[key]))  # 양수 = 나빠짐
+            checks.append(check)
     return checks
 
 
@@ -381,7 +403,7 @@ def alerts(drift_df: pd.DataFrame | None, trend: pd.DataFrame | None,
                 alert = pending[(t, metric)] = {
                     "type": "performance_not_evaluable", "time": t, "metric": metric,
                     "reference_time": check["reference_time"], "severity": LEVEL_NA, "rules": [],
-                    "message": f"{t} {metric} 비교 불가 — {check['reason']}"}
+                    "cause": check["cause"], "message": f"{t} {metric} 비교 불가 — {check['reason']}"}
                 out.append(alert)
             alert["rules"].append(check["rule"])
             if check["reference_time"] is not None:

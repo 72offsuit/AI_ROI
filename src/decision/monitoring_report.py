@@ -129,19 +129,27 @@ def checked_time(value: Any) -> tuple[Any, str | None]:
     """기준일 검증의 **한 곳** → (정규화한 시각 또는 None, 문제 또는 None).
 
     Feature 표 대조 · 성능 시점 · 관찰 비교가 모두 이 함수를 쓴다(#361 2차 리뷰 — 성능 시점만 ``None`` 여부만 봤다).
-    쓸 수 있는 기준일은 ISO 8601 문자열뿐이다. ``None`` · 빈 문자열 · ``"NaT"`` · 해석할 수 없는 값 · 문자열이 아닌
-    값은 쓰지 않는다. 시간대가 달라도 같은 순간이면 같은 시각으로 정규화한다.
+    쓸 수 있는 기준일은 **ISO 8601 문자열뿐**이다(#361 3차 리뷰). 프로젝트 ISO 파서(``measurement.timeparse.
+    parse_datetime`` — ``datetime.fromisoformat`` + 끝의 ``Z``)를 먼저 통과해야 하고, 그 뒤에 기존 시간대 정규화
+    (``to_index_time`` — 시간대 없는 값은 KST)를 한다. 그래서 상대 시각(``"now"`` · ``"today"``) · 로캘 날짜
+    (``"12/21/2025"``) · ``"NaT"`` · 빈 문자열 · 문자열이 아닌 값은 쓰지 않는다. 같은 순간의 다른 오프셋은 같은
+    시각이다.
     """
     import pandas as pd
 
     from src.decision.features.sprint_table import to_index_time
+    from src.measurement.timeparse import parse_datetime
 
     if value is None:
         return None, "기록이 없다"
     if not isinstance(value, str) or not value.strip():
         return None, f"읽을 수 없다({value!r})"
     try:
-        stamp = to_index_time(value)
+        parsed = parse_datetime(value)
+    except ValueError:
+        return None, f"ISO 8601 시각이 아니다({value!r}) — 상대 시각 · 로캘 날짜는 받지 않는다"
+    try:
+        stamp = to_index_time(parsed)
     except (TypeError, ValueError) as error:
         return None, f"읽을 수 없다({value!r} — {error})"
     if pd.isna(stamp):
@@ -306,17 +314,35 @@ def performance_rows(churn_eval: Mapping[str, Any], run_meta: Mapping[str, Any])
 
 
 def _evaluable(row: Mapping[str, Any]) -> bool:
-    """추이 비교에 쓸 수 있는 시점 — ROC-AUC 가 기록돼 있고 기준일을 읽을 수 있다(``checked_time``)."""
-    return row["roc_auc"] is not None and row["time"] is not None and "time" not in row["invalid"]
+    """MON-002 의 성능 시점 — ROC-AUC 가 기록돼 있고 기준일을 쓸 수 있다(``checked_time``). 시점 집계에 쓴다."""
+    return row["roc_auc"] is not None and _row_time_problem(row) is None
+
+
+def _row_time_problem(row: Mapping[str, Any]) -> str | None:
+    """그 성능 행의 기준일을 쓸 수 없는 이유 — 기록 없음 · ISO 8601 아님 · 순서 오류. 쓸 수 있으면 None."""
+    _, problem = checked_time(row["time"])
+    if problem:
+        return problem
+    if "time" in row["invalid"]:
+        return "기준일 순서가 t1 < t2 가 아니다"
+    return None
 
 
 def _trend_frame(rows: list[dict[str, Any]]):
+    """MON-003 규칙 평가의 입력 — 시점마다 기준일 문제(``time_problem``)와 지표 값.
+
+    ROC-AUC 가 없다고 그 시점의 다른 지표를 비우지 않는다(#361 3차 리뷰): 규칙마다 「유효한 기준일 + 그 규칙이
+    읽는 지표」로 평가한다(``monitoring.performance_rule_checks``). 기준일을 쓸 수 없는 시점은 값을 싣지 않고
+    ``time_problem`` 으로 그 이유를 넘긴다 — 지표 결손과 다른 사유로 남는다.
+    """
     import pandas as pd
 
-    frame = pd.DataFrame([{"time": f"{r['label']} {r['time']}",
-                           **{k: (r[k] if _evaluable(r) else None) for k in ("roc_auc", "pr_auc", "brier")}}
-                          for r in rows])
-    return frame.set_index("time")
+    records = []
+    for r in rows:
+        problem = _row_time_problem(r)
+        records.append({"time": f"{r['label']} {r['time']}", "time_problem": problem,
+                        **{k: (None if problem else r[k]) for k in ("roc_auc", "pr_auc", "brier")}})
+    return pd.DataFrame(records).set_index("time")
 
 
 # ── 드리프트 (MON-001) ─────────────────────────────────────────────────────────────
@@ -586,7 +612,7 @@ def build_report(churn_eval: Mapping[str, Any], run_meta: Mapping[str, Any],
             "scope": "MON-003 규칙을 실제로 평가했는가 — 평가하지 못한 규칙은 「경보 없음」이 아니다",
             "performance": rule_checks,
             "performance_not_evaluable": [{"rule": c["rule"], "metric": c["metric"], "time": c["time"],
-                                           "reason": c["reason"]} for c in skipped],
+                                           "cause": c["cause"], "reason": c["reason"]} for c in skipped],
             "drift": drift_rules,
         },
         "alerts": [a for p in periods for a in p["alerts"]] + performance_alerts,
