@@ -14,6 +14,15 @@ verify · 게시 · 테스트는 `gate1_lock_items(record)` 로 **기록의 상�
 declaration 은 인자가 아니라 항목에서 유도한다 — SERVICE_v1 을 뺀 8종이 LOCKED 일
 때만 FULL_FREEZE 다. 근거: `docs/decisions/DR-163-gate1-lock-evidence.md`.
 
+## #339 — 시뮬레이터 코드는 git 으로 대조한다
+
+시뮬레이터 4종의 정본은 config 해시와 기록의 `simulator_commit`(src/simulator 코드)
+둘이다. `verify()` 는 config 를 해시로, 코드를 `git diff --quiet <simulator_commit>
+-- src/simulator` 와 추적 안 된 새 파일 목록으로 대조한다(`simulator_code_verification`).
+`src/simulator` 아래의 Markdown 운영 문서(AGENTS.md · CLAUDE.md 등)는 대조하지
+않는다(`SIMULATOR_CODE_PATHSPEC`). git 을 실행할 수 없거나 기록 커밋이 저장소에
+없으면 `not_run` 이다 — 통과로 적지 않는다. 측정 계층은 `src.simulator` 를 import 하지 않고 내용도 읽지 않는다. 경로 문자열만 쓴다.
+
 ## ★ 탐지 3층이 **같은 함수**를 쓴다
 
     1층  tests/test_freeze.py      → verify() 를 부른다. **실패한다.** 경고가 아니다
@@ -36,7 +45,9 @@ declaration 은 인자가 아니라 항목에서 유도한다 — SERVICE_v1 을
 from __future__ import annotations
 
 import hashlib
+import os
 import re
+import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -82,9 +93,23 @@ CHURN_ITEM = "CHURN_DEFINITION_v1"
 #: 모두 여기 있다. src/simulator 코드는 해시가 아니라 기록의 simulator_commit 으로 남는다.
 SIMULATOR_CANONICAL_FILE = Path("config/simulator_config.yaml")
 
+#: 시뮬레이터 코드 정본 — 기록의 simulator_commit 과 git 으로 대조하는 경로 (#339).
+#: git 인자와 게시물 canonical_files 의 path 로만 쓴다. 이 경로의 파일을 열거나
+#: import 하지 않는다 — 측정 계층은 시뮬레이터 내용에 의존하지 않는다.
+SIMULATOR_CODE_PATH = "src/simulator"
+#: 대조에서 빼는 경로 — src/simulator 아래의 Markdown 운영 문서(AGENTS.md · CLAUDE.md
+#: 등). 정본은 시뮬레이터 **코드**이고, 운영 문서만 고친 변경이 FREEZE-003(전 전략
+#: 재실행) 경보를 띄우면 안 된다. `**/` 는 0개 이상의 폴더라 바로 아래 파일도 포함한다.
+SIMULATOR_CODE_EXCLUDES: tuple[str, ...] = (f":(exclude,glob){SIMULATOR_CODE_PATH}/**/*.md",)
+#: git diff · ls-files 에 그대로 넘기는 pathspec. 범위를 바꿀 때는 위 두 상수만 고친다.
+SIMULATOR_CODE_PATHSPEC: tuple[str, ...] = (SIMULATOR_CODE_PATH, *SIMULATOR_CODE_EXCLUDES)
+
 ITEM_STATUSES = ("LOCKED", "PARTIAL", "PENDING", "BLOCKED", "OUT_OF_SCOPE")
 OVERALL_STATES = ("not_started", "partial", "sealed", "violated")
 VERIFICATION_STATES = ("match", "mismatch", "missing", "not_run")
+#: 시뮬레이터 코드 대조가 낼 수 있는 상태. `missing` 은 없다 — 대조 대상이 아니면
+#: 상태를 만들지 않는다(`FreezeVerification.simulator_code is None`).
+_SIMULATOR_CODE_STATES = ("match", "mismatch", "not_run")
 
 RECORD_UNREADABLE = object()
 """★ Lock 기록 **파일은 있으나 이 환경에서 읽을 수 없다**는 표시.
@@ -208,12 +233,34 @@ class FreezeVerification:
 
     게시물의 항목별 `canonical_files[]` 가 이것을 읽는다 — 항목마다 다시 해시하면
     한 번의 판정 안에서 같은 파일의 답이 둘이 될 수 있다."""
+    simulator_code: tuple[str, str] | None = None
+    """시뮬레이터 코드 대조 결과 `(state, detail)` (#339). state 는 `match` ·
+    `mismatch` · `not_run` 중 하나다.
+
+    `None` 은 *"대조 대상이 아니다"* 다 — LOCKED 시뮬레이터 항목이 없거나 Lock 기록이
+    없다. 게시물은 이때 `src/simulator` 칸을 싣지 않는다. LOCKED 시뮬레이터 항목이
+    있는데 기록에 `simulator_commit` 이 없으면 `None` 이 아니라 `mismatch` 다."""
 
     def __post_init__(self) -> None:
         if self.overall not in OVERALL_STATES:
             raise ValueError(f"알 수 없는 overall: {self.overall!r}")
         if self.verification not in VERIFICATION_STATES:
             raise ValueError(f"알 수 없는 verification: {self.verification!r}")
+        if self.simulator_code is not None:
+            code_state = self.simulator_code[0]
+            if code_state not in _SIMULATOR_CODE_STATES:
+                raise ValueError(f"알 수 없는 simulator_code 상태: {code_state!r}")
+            # 최상위 verification 은 코드 대조까지 합친 값이다. 코드를 대조하지 못했거나
+            # 코드가 바뀌었는데 match 로 적으면 봉인이 지켜진 것처럼 보인다.
+            if code_state != "match" and self.verification == "match":
+                raise ValueError(
+                    f"simulator_code={code_state} 인데 verification=match 다. "
+                    "match 는 정본 파일과 시뮬레이터 코드가 모두 일치할 때만 쓴다"
+                )
+            if code_state == "mismatch" and self.verification != "mismatch":
+                raise ValueError(
+                    "시뮬레이터 코드가 바뀌었는데 verification 이 mismatch 가 아니다"
+                )
         # ★ C1 에서 도달 가능한 최대치는 partial 이다 (gate1-lock-scope.md §1).
         #   sealed 는 EXPERIMENT_ENVIRONMENT_v1 선언과 함께만 쓴다.
         if self.overall == "sealed" and not self.detail:
@@ -776,6 +823,129 @@ assert all(str(a.get("error_direction", "")).strip() for a in _GATE1_ASSUMPTIONS
 
 # ── 판정 — 세 층이 공유하는 유일한 자리 ─────────────────────────────────────
 
+_GIT_TIMEOUT_SECONDS = 10
+#: `_git` 이 상속 환경에서 지우는 변수. 대조 시험의 git 도우미도 같은 목록을 쓴다.
+#: 위치 변수 — git 훅 안에서 테스트를 돌리면 상속되어 `-C <repo_root>` 대신 다른
+#: 저장소 · 인덱스를 가리킨다.
+#: pathspec 변수 — 상속되면 `SIMULATOR_CODE_PATHSPEC` 의 `:(exclude,glob)` 이 꺼지거나
+#: 뜻이 바뀐다.
+GIT_SCRUBBED_ENV = frozenset({
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+    "GIT_COMMON_DIR", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+})
+
+
+def git_env() -> dict[str, str]:
+    """`GIT_SCRUBBED_ENV` 를 뺀 현재 환경. 대조와 그 시험이 같은 규칙으로 git 을 부른다."""
+    return {key: value for key, value in os.environ.items() if key not in GIT_SCRUBBED_ENV}
+
+
+def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """`git -C <repo_root> ...` 을 셸 없이 실행한다. 종료 코드 해석은 호출자 몫이다.
+
+    GIT_OPTIONAL_LOCKS=0 은 `status` 류의 선택적 인덱스 갱신만 끈다. `git diff` 는
+    stat 정보만 바뀐(내용은 같은) 파일이 있으면 그래도 인덱스의 stat 캐시를 다시 쓸 수
+    있다 — 판정은 바뀌지 않지만 그 순간 다른 git 작업이 index.lock 과 부딪힐 수 있다.
+    출력은 UTF-8 로 읽고 깨진 바이트는 치환한다 — 파일 이름 인코딩 때문에 판정이
+    예외로 끝나지 않게 한다(건수만 쓰므로 치환해도 결과가 같다).
+    """
+    env = git_env()
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    return subprocess.run(
+        ["git", "-C", str(repo_root), *args],
+        capture_output=True, encoding="utf-8", errors="replace",
+        timeout=_GIT_TIMEOUT_SECONDS, check=False, env=env,
+    )
+
+
+def simulator_code_verification(
+    simulator_commit: str, repo_root: Path,
+) -> tuple[str, str]:
+    """현재 `src/simulator` 코드를 기록의 `simulator_commit` 과 대조한다 (#339). `(state, detail)`.
+
+    대조 범위는 `SIMULATOR_CODE_PATHSPEC` 이다 — `src/simulator` 아래에서 Markdown
+    운영 문서(`AGENTS.md` · `CLAUDE.md` 등)는 대조하지 않는다.
+
+    | state | 뜻 |
+    |---|---|
+    | `match` | 추적 파일이 그 커밋과 같고 추적 안 된 새 파일도 없다 |
+    | `mismatch` | 커밋 · 작업 트리 변경(커밋 안 한 수정 포함)이나 추적 안 된 새 파일이 있다 |
+    | `not_run` | ★ 대조하지 못했다 — git 실행 실패 · 작업 트리 최상위가 아님 · 커밋이 저장소에 없음 · 그 커밋에 `src/simulator` 가 없음 |
+
+    diff 내용은 읽지 않는다 — 종료 코드(`--quiet`)와 새 파일 이름 목록의 건수만 본다.
+
+    한계: git 이 일부러 보지 않게 한 변경은 잡지 못한다 — `assume-unchanged` ·
+    `skip-worktree` 로 표시한 파일의 수정, `.gitignore` · `.git/info/exclude` · 전역
+    excludesFile 에 걸린 경로 아래의 새 파일.
+    """
+    if not _SIMULATOR_COMMIT.match(simulator_commit):
+        # git 인자로 넘기기 전에 거른다 — `-` 로 시작하는 값이 옵션으로 읽히지 않게.
+        return "not_run", f"simulator_commit={simulator_commit!r} 가 40자 git sha 가 아니다"
+    try:
+        toplevel = _git(repo_root, "rev-parse", "--show-toplevel")
+        if toplevel.returncode != 0:
+            return "not_run", (
+                f"{repo_root} 가 git 작업 트리가 아니다: {toplevel.stderr.strip()}"
+            )
+        # 상위 디렉터리의 다른 저장소를 대조하면 엉뚱한 src/simulator 를 보고 판정한다.
+        # 문자열이 아니라 파일 정체로 비교한다 — 대소문자를 무시하는 파일 시스템에서
+        # 대소문자만 다른 경로를 다른 디렉터리로 오판하지 않게.
+        try:
+            same = os.path.samefile(toplevel.stdout.strip(), repo_root)
+        except OSError as error:
+            return "not_run", f"git 작업 트리 최상위를 확인하지 못했다: {error}"
+        if not same:
+            return "not_run", (
+                f"{repo_root} 가 git 작업 트리의 최상위가 아니다 "
+                f"(최상위: {toplevel.stdout.strip()})"
+            )
+        present = _git(repo_root, "cat-file", "-e", f"{simulator_commit}^{{commit}}")
+        if present.returncode != 0:
+            return "not_run", (
+                f"기록 simulator_commit {simulator_commit[:12]}… 이 저장소에 없다 "
+                "(얕은 클론 등). 전체 이력을 받은 뒤 다시 대조한다"
+            )
+        # 기록 커밋에 경로가 없으면 대조할 것이 없다. 경로 이름이 바뀌었는데 상수가
+        # 낡은 경우 양쪽이 모두 비어 match 로 보이는 것을 막는다.
+        rooted = _git(repo_root, "cat-file", "-e", f"{simulator_commit}:{SIMULATOR_CODE_PATH}")
+        if rooted.returncode != 0:
+            return "not_run", (
+                f"기록 simulator_commit {simulator_commit[:12]}… 에 "
+                f"{SIMULATOR_CODE_PATH} 가 없다 — 대조할 코드가 없다"
+            )
+        # `git diff <commit>` 은 작업 트리와 비교하므로 커밋 안 한 수정도 잡는다.
+        # --no-ext-diff: 사용자 설정의 외부 diff 도구를 실행하지 않는다.
+        diff = _git(
+            repo_root, "diff", "--quiet", "--no-ext-diff", simulator_commit,
+            "--", *SIMULATOR_CODE_PATHSPEC,
+        )
+        if diff.returncode == 1:
+            return "mismatch", "추적 파일이 기록 simulator_commit 이후 변경됐다"
+        if diff.returncode != 0:
+            return "not_run", f"git diff 실패(종료 {diff.returncode}): {diff.stderr.strip()}"
+        untracked = _git(
+            repo_root, "ls-files", "--others", "--exclude-standard",
+            "--", *SIMULATOR_CODE_PATHSPEC,
+        )
+        if untracked.returncode != 0:
+            return "not_run", f"git ls-files 실패: {untracked.stderr.strip()}"
+        added = [line for line in untracked.stdout.splitlines() if line.strip()]
+        if added:
+            return "mismatch", f"추적 안 된 새 파일 {len(added)}건이 있다"
+    except (OSError, subprocess.SubprocessError) as error:
+        return "not_run", f"git 실행 실패: {error}"
+    return "match", f"기록 simulator_commit {simulator_commit[:12]}… 과 일치한다"
+
+
+def _simulator_code_applies(items: Sequence[LockItem]) -> bool:
+    """시뮬레이터 코드가 봉인 대상인가 — 시뮬레이터 4종 중 하나라도 LOCKED 다."""
+    return any(
+        item.status == "LOCKED" and item.item in SIMULATOR_LOCK_ITEMS for item in items
+    )
+
+
 def verify(
     *,
     preconditions: Sequence[Precondition],
@@ -788,13 +958,19 @@ def verify(
 
     | `verification` | 뜻 |
     |---|---|
-    | `match` | 대조했고 정본 파일 해시가 기록과 같다 |
-    | `mismatch` | ★ 대조했고 **다르다** — 봉인 이후 변경됐다 (`FREEZE-003`) |
+    | `match` | 대조했고 정본 파일 해시가 기록과 같다. 시뮬레이터 코드를 대조했으면 그것도 같다 |
+    | `mismatch` | ★ 대조했고 **다르다** — 정본 파일이나 시뮬레이터 코드가 봉인 이후 변경됐다 (`FREEZE-003`) |
     | `missing` | 대조했고 **Lock 기록이 없다** |
-    | `not_run` | ★ **대조하지 않았다.** `missing` 과 다르다 |
+    | `not_run` | ★ **대조하지 않았다.** `missing` 과 다르다. 정본 파일은 일치해도 시뮬레이터 코드를 대조하지 못했으면 여기다 |
 
     `missing` 과 `not_run` 을 나누는 이유: *"기록이 없음을 확인했다"* 와 *"확인하지
     않았다"* 는 다른 상태다. 후자를 전자로 적으면 확인했다는 주장이 된다.
+
+    시뮬레이터 코드 대조(#339)는 시뮬레이터 4종 중 하나라도 LOCKED 일 때 한다
+    (`simulator_code_verification`, Markdown 운영 문서 제외). 그런데 기록에
+    `simulator_commit` 이 없으면 파일 규칙처럼 `mismatch` 다. 코드가 바뀌었으면
+    `mismatches` 에 한 줄이 붙어 파일 불일치와 같은 경로(`violated`)로 간다. 대조하지
+    못했으면 `overall` 은 `partial` 에 머문다 — 대조하지 못한 봉인을 `sealed` 로 적지 않는다.
     """
     unmet = tuple(item for item in preconditions if item.met is not True)
 
@@ -832,6 +1008,12 @@ def verify(
             items=tuple(items),
             unmet=unmet,
             lock_record_path=lock_record_path,
+            # 기록을 못 읽으면 simulator_commit 도 모른다. 게시물의 다른 정본 칸과 같이
+            # not_run 으로 싣는다.
+            simulator_code=(
+                ("not_run", "Lock 기록을 읽지 못해 simulator_commit 을 알 수 없다")
+                if _simulator_code_applies(items) else None
+            ),
             detail=(
                 f"Lock 기록({DEFAULT_LOCK_RECORD})은 있으나 PyYAML 이 없어 이 "
                 "환경에서 해시를 대조하지 못했다 — 통과가 아니라 미실행이다. "
@@ -870,6 +1052,33 @@ def verify(
                 mismatches.append(
                     f"{relative}: LOCKED 항목 {item.item} 의 정본인데 기록에 해시가 없다"
                 )
+    file_mismatches = len(mismatches)
+
+    simulator_code: tuple[str, str] | None = None
+    simulator_commit = lock_record.get("simulator_commit")
+    if _simulator_code_applies(items) and simulator_commit is None:
+        # 파일 규칙("LOCKED 항목의 정본인데 기록에 해시가 없다")과 같다 — 대조할 기준이
+        # 없는 봉인을 일치로 적지 않는다. 운영 경로에서는 gate1_lock_items() 가 먼저
+        # ConfigError 를 내므로 기록과 항목을 따로 넘기는 직접 호출에서만 닿는다.
+        reason = "LOCKED 시뮬레이터 항목인데 기록에 simulator_commit 이 없다"
+        simulator_code = ("mismatch", reason)
+        mismatches.append(f"{SIMULATOR_CODE_PATH}: {reason}")
+    elif _simulator_code_applies(items):
+        simulator_code = simulator_code_verification(str(simulator_commit), repo_root)
+        if simulator_code[0] == "mismatch":
+            # freeze_mismatch 경보가 이 배열의 길이를 센다 — 파일 불일치와 같은 자리에 싣는다.
+            mismatches.append(
+                f"{SIMULATOR_CODE_PATH}: 기록 simulator_commit "
+                f"{str(simulator_commit)[:12]}… 이후 변경됐다 ({simulator_code[1]})"
+            )
+    code_not_run = False
+    code_note = ""
+    if simulator_code is not None and simulator_code[0] == "not_run":
+        code_not_run = True
+        code_note = (
+            f" 시뮬레이터 코드({SIMULATOR_CODE_PATH})는 기록 simulator_commit 과 대조하지 "
+            f"못했다 — 통과가 아니라 미실행이다({simulator_code[1]})."
+        )
 
     if mismatches:
         return FreezeVerification(
@@ -881,13 +1090,34 @@ def verify(
             lock_record_path=lock_record_path,
             mismatches=tuple(mismatches),
             file_hashes=file_hashes,
+            simulator_code=simulator_code,
             detail=(
-                f"봉인된 정본 파일 {len(mismatches)}건이 봉인 이후 변경됐다. "
-                "FREEZE-003 — Baseline 부터 전 전략을 재실행해야 한다"
+                f"봉인된 정본 {len(mismatches)}건(정본 파일 {file_mismatches}건 · "
+                f"시뮬레이터 코드 {len(mismatches) - file_mismatches}건)이 봉인 이후 "
+                "변경됐다. FREEZE-003 — Baseline 부터 전 전략을 재실행해야 한다."
+                + code_note
             ),
         )
 
     locked = sum(1 for item in items if item.status == "LOCKED")
+    if code_not_run:
+        # 정본 파일은 일치하지만 봉인 대상 일부를 대조하지 못했다. match 로 적지 않고,
+        # 8종이 전부 LOCKED 여도 sealed 로 올리지 않는다.
+        return FreezeVerification(
+            overall="partial",
+            verification="not_run",
+            lock_record=lock_record,
+            items=tuple(items),
+            unmet=unmet,
+            lock_record_path=lock_record_path,
+            file_hashes=file_hashes,
+            simulator_code=simulator_code,
+            detail=(
+                f"정본 파일 {len(recorded)}건은 기록과 일치한다." + code_note
+                + f" {locked}/{len(LOCK_ITEMS)} 종이 LOCKED 다"
+            ),
+        )
+
     return FreezeVerification(
         # build_record() 의 FULL_FREEZE 유도와 같은 규칙이다. 갈리면 기록은 FULL 인데
         # 화면은 partial 이 된다.
@@ -898,9 +1128,14 @@ def verify(
         unmet=unmet,
         lock_record_path=lock_record_path,
         file_hashes=file_hashes,
+        simulator_code=simulator_code,
         detail=(
             f"정본 파일 {len(recorded)}건이 기록과 일치한다. "
-            f"{locked}/{len(LOCK_ITEMS)} 종이 LOCKED 다"
+            + (
+                f"시뮬레이터 코드({SIMULATOR_CODE_PATH})도 기록 simulator_commit 과 "
+                "일치한다. " if simulator_code is not None else ""
+            )
+            + f"{locked}/{len(LOCK_ITEMS)} 종이 LOCKED 다"
         ),
     )
 
@@ -957,6 +1192,27 @@ def _canonical_file_entry(
     }
 
 
+def _canonical_files(
+    verification: FreezeVerification, item: LockItem,
+) -> list[dict[str, object]]:
+    """항목 하나의 `canonical_files[]`. LOCKED 시뮬레이터 4종에는 코드 대조 칸을 덧붙인다.
+
+    `src/simulator` 칸은 해시 없이 `path` + `verification` 만 싣는다 — 코드는 파일
+    해시가 아니라 simulator_commit 과 git 으로 대조하므로(#339) 실을 해시가 없다.
+    대조 대상이 아니면(`simulator_code is None`) 칸을 만들지 않는다.
+    """
+    entries = [_canonical_file_entry(verification, path) for path in item.canonical_files]
+    if (
+        verification.simulator_code is not None
+        and item.status == "LOCKED" and item.item in SIMULATOR_LOCK_ITEMS
+    ):
+        entries.append({
+            "path": SIMULATOR_CODE_PATH,
+            "verification": verification.simulator_code[0],
+        })
+    return entries
+
+
 def to_artifact(verification: FreezeVerification) -> dict[str, object]:
     """`results/measurement/freeze_status.json` 본문 (봉투는 `contracts.envelope`).
 
@@ -986,10 +1242,8 @@ def to_artifact(verification: FreezeVerification) -> dict[str, object]:
                 "scope_note": item.scope_note,
                 **({"reason_code": item.reason_code} if item.reason_code else {}),
                 **({"reason_detail": item.reason_detail} if item.reason_detail else {}),
-                **({"canonical_files": [
-                    _canonical_file_entry(verification, path)
-                    for path in item.canonical_files
-                ]} if item.canonical_files else {}),
+                **({"canonical_files": _canonical_files(verification, item)}
+                   if item.canonical_files else {}),
             }
             for item in verification.items
         ],
