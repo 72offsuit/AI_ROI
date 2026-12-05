@@ -18,8 +18,10 @@
  * ★ Only a literal `true` is "sealed". The loader already refuses a non-boolean `sealed` in the
  *   pipeline files; any other value that reaches here is reported as unstated — never as
  *   `sealed:false`, never as sealed.
- * ★ The sidebar reads no file, so its caption states no run's seal status — it says what the
- *   screens show and where the status is.
+ * ★ The sidebar reads no file and renders the same in both sources, so its caption states neither
+ *   a run's seal status nor what kind of values the screens hold: "관찰 결과" there sat next to the
+ *   mock badge's "실제 실행 결과가 아닙니다" (#367 review). It names the screen group and where the
+ *   status is; the header of each screen says results or mock.
  *
  * Pure; exercised by `npm run check:state-map`.
  */
@@ -60,5 +62,8 @@ export function sealNotice(sealed: unknown, source: "results" | "mock"): SealNot
   };
 }
 
-/** Caption of the sidebar's sprint group. It reads no file, so it names no run's seal status. */
-export const SPRINT_GROUP_CAPTION = "sprint-v0 · 관찰 결과 — 봉인 여부는 화면 머리에";
+/**
+ * Caption of the sidebar's sprint group. It reads no file and does not know the source, so it names
+ * neither a run's seal status nor results-vs-mock — both are in each screen's header.
+ */
+export const SPRINT_GROUP_CAPTION = "sprint-v0 · 실행 화면 — 봉인 여부는 화면 머리에";

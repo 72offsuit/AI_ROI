@@ -249,10 +249,28 @@ ok("seal: a value that is not a boolean -> unstated, never sealed and never 'sea
     assertNoOverclaim(sealText(n));
   }
 });
-ok("seal: sidebar caption names no run's status and makes no overclaim", () => {
-  assert.equal(SPRINT_GROUP_CAPTION, "sprint-v0 · 관찰 결과 — 봉인 여부는 화면 머리에");
+ok("seal: sidebar caption names no run's status, no source and makes no overclaim", () => {
+  assert.equal(SPRINT_GROUP_CAPTION, "sprint-v0 · 실행 화면 — 봉인 여부는 화면 머리에");
   assertNoOverclaim(SPRINT_GROUP_CAPTION);
   assert.ok(!SPRINT_GROUP_CAPTION.includes("sealed:"), "파일을 읽지 않는 사이드바가 sealed 값을 적는다");
+  // 사이드바는 결과 · 목업 어느 쪽에서도 같은 글자를 낸다 — 출처를 말하는 낱말을 쓰지 않는다 (#367 리뷰)
+  for (const word of ["관찰", "목업", "실측", "결과"]) {
+    assert.ok(!SPRINT_GROUP_CAPTION.includes(word), `출처를 모르는 사이드바가 「${word}」 라고 적는다`);
+  }
+});
+/* #367 review: in mock mode the sidebar said "관찰 결과" next to the badge "목업 — 실제 실행 결과가
+ * 아닙니다". What one mock screen shows is checked together — sidebar caption + mock badge + the
+ * header chip and overview note built from that set's own `run_meta` — for both hand-made sets. */
+const MOCK_BADGE_TEXT = "목업 — 실제 실행 결과가 아닙니다"; // StateChip.tsx MockBadge
+ok("seal: both mock sets — sidebar, badge, chip and note never call hand-made values observations", () => {
+  const badge = readFileSync(new URL("../src/components/StateChip.tsx", import.meta.url), "utf8");
+  assert.ok(badge.includes(MOCK_BADGE_TEXT), "MockBadge 문구가 바뀌었다 — 이 검사의 기준을 같이 고칠 것");
+  for (const set of ["sprint-v0", "sprint-v0-loaded"]) {
+    const meta = JSON.parse(readFileSync(new URL(`../fixtures/${set}/run_meta.json`, import.meta.url), "utf8"));
+    const screen = [SPRINT_GROUP_CAPTION, MOCK_BADGE_TEXT, sealText(sealNotice(meta.sealed, "mock"))].join("\n");
+    assert.ok(!screen.includes("관찰"), `${set} 목업 화면이 손으로 만든 값을 관찰 결과라 부른다: ${screen}`);
+    assertNoOverclaim(screen);
+  }
 });
 ok("seal: header chip, overview note and sidebar take their words from sprint-seal.ts (wiring)", () => {
   const read = (rel) =>
