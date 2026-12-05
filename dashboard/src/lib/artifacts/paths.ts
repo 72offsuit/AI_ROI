@@ -120,6 +120,43 @@ export function resolveArtifactPath(relative: string): string {
 }
 
 /**
+ * Where a results directory REALLY is, as a results-relative path — for pinning one request to
+ * one run folder (#363 review).
+ *
+ * `results/sprint-v0/latest` is a symlink the run loop re-points when a run finishes. A screen
+ * that reads several files through the link, one after another, can be handed the header of one
+ * run and the per-customer rows of the next — and those rows carry no run ID to notice it by.
+ * Resolving the link ONCE and reading every file of the request through the returned path keeps
+ * them in one folder.
+ *
+ *   results/sprint-v0/latest (a link)   ->  results/sprint-v0/SP-…   the folder it points at now
+ *   a real directory                    ->  the same path            nothing to follow
+ *   absent                              ->  the same path            the caller's read reports ENOENT
+ *
+ * ★ The whitelist is not relaxed. The input goes through `resolveArtifactPath()` — a link that
+ *   leaves `results/` throws here — and every later read of the returned path goes through it again.
+ */
+export function pinArtifactDir(relative: string): string {
+  const target = resolveArtifactPath(relative);
+  let real: string;
+  try {
+    // The comment is the bundler's documented opt-out: this path is a results folder outside the
+    // app, read at request time — there is nothing for the build to trace.
+    real = realpathSync(/* turbopackIgnore: true */ target);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return relative;
+    throw new IsolationError(`경로를 확인할 수 없어 읽지 않습니다 — ${relative}: ${String(error)}`);
+  }
+  const root = realResultsDir();
+  if (real === root) return relative;
+  if (!real.startsWith(root + sep)) {
+    throw new IsolationError(`허용 경로 밖 접근: ${relative} → ${real}`);
+  }
+  return RESULTS_PREFIX + real.slice(root.length + 1).split(sep).join("/");
+}
+
+/**
  * Real path of RESULTS_DIR, resolved once.
  *
  * Comparing against the literal string is not enough: the directory itself is

@@ -52,5 +52,34 @@
     { "feature": "days_since_signup", "mean_abs": 0.071 },
     { "feature": "category_diversity", "mean_abs": 0.054 }
   ],
-  "importance_method": "TreeSHAP 평균 |SHAP| (검증 폴드 합집합)"
+  "importance_method": "TreeSHAP 평균 |SHAP| (검증 폴드 합집합)",
+  "shap_local": {
+    "status": "ok",
+    "population": "candidates",
+    "n_pool": 5200,
+    "top_features": 3,
+    "model": "gradient_boosting",
+    "shap_unit": "log_odds",
+    "n": 2,
+    "rows": [
+      {
+        "customer_id": "M0000007",
+        "churn_proba": 0.84,
+        "top": [
+          { "feature": "days_since_last_order", "shap": 0.61, "value": 73.0, "direction": "raises_risk" },
+          { "feature": "order_count_90d", "shap": 0.33, "value": 0.0, "direction": "raises_risk" },
+          { "feature": "session_count_30d", "shap": -0.12, "value": 4.0, "direction": "lowers_risk" }
+        ]
+      },
+      {
+        "customer_id": "M0000003",
+        "churn_proba": 0.81,
+        "top": [
+          { "feature": "session_count_30d", "shap": 0.52, "value": 0.0, "direction": "raises_risk" },
+          { "feature": "days_since_last_order", "shap": 0.47, "value": 58.0, "direction": "raises_risk" },
+          { "feature": "cart_abandon_rate", "shap": 0.21, "value": 0.9, "direction": "raises_risk" }
+        ]
+      }
+    ]
+  }
 }

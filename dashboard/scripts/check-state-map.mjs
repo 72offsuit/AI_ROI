@@ -19,7 +19,37 @@ import {
   PENDING_CONTRACT_TEXT,
   formatMetricValue,
 } from "../src/lib/format/metric.ts";
-import { outcomeName } from "../src/lib/format/sprint.ts";
+import { fmtPp, fmtSigned, outcomeName } from "../src/lib/format/sprint.ts";
+import { readFileSync } from "node:fs";
+
+import {
+  abSupplement,
+  armRowList,
+  armRowState,
+  blockState,
+  isLoadedRun,
+  notOkLabel,
+  roiReason,
+  runMatch,
+  runMetaVerdict,
+  runSupplement,
+  showsArmQini,
+  sprintImageName,
+} from "../src/lib/format/sprint-run.ts";
+import {
+  QUADRANT_PERSUADABLE,
+  QUADRANT_SLEEPING_DOG,
+  armGloss,
+  csvNum,
+  customerIdParam,
+  dataFileName,
+  directionLabel,
+  parseCsvLine,
+  pickCustomer,
+  pickRuleSentence,
+  quadrantGloss,
+  segmentGloss,
+} from "../src/lib/format/sprint-customers.ts";
 
 let passed = 0;
 function ok(name, action) {
@@ -167,6 +197,418 @@ ok("missing outcome -> null label, never 이탈률", () => {
   for (const n of [undefined, null, "", "  ", 0, {}]) {
     assert.deepEqual(outcomeName(n, 42), { label: null, kind: "missing" });
   }
+});
+
+/* ── Loaded-model runs (DR-147-loaded-model-run-display) ────────────────────
+ * A `--load-models` run scores handed models: no `models` · `selection` · `ate`, but
+ * `fitted_evaluation` and the name of the training run. The screens once read only the
+ * training-run keys and drew such a run as rows of "계산 불가". These pin which block is
+ * drawn and that a block whose own status is not "ok" never reaches a number slot (DG-5). */
+
+ok("loaded run -> model_source or loaded_from says so", () => {
+  assert.equal(isLoadedRun({ model_source: "loaded (재학습 없음)" }), true);
+  assert.equal(isLoadedRun({ loaded_from: "models/SP-x" }), true);
+});
+ok("trained run / blank markers -> not a loaded run", () => {
+  for (const file of [{}, { model_source: null }, { model_source: "" }, { loaded_from: "  " }, { model_source: 0 }]) {
+    assert.equal(isLoadedRun(file), false);
+  }
+});
+ok("block with status ok -> drawn", () => {
+  assert.deepEqual(blockState({ status: "ok", roc_auc: 0.8 }), { kind: "ok" });
+});
+ok("block without a status key -> drawn (older blocks never had one)", () => {
+  assert.deepEqual(blockState({ name: "hist_gb", roc_auc: 0.8 }), { kind: "ok" });
+});
+ok("block with a non-ok status -> not drawn, reason kept", () => {
+  assert.deepEqual(blockState({ status: "not_run", reason: "불러온 모델", qini: 0.5 }), {
+    kind: "not_ok", status: "not_run", reason: "불러온 모델",
+  });
+  assert.deepEqual(blockState({ status: "failed" }), { kind: "not_ok", status: "failed", reason: null });
+  assert.deepEqual(blockState({ status: null, reason: "" }), { kind: "not_ok", status: "상태 미표기", reason: null });
+});
+ok("missing / non-object block -> absent, never an empty ok", () => {
+  for (const block of [undefined, null, 0, "ok", [], [{ status: "ok" }]]) {
+    assert.deepEqual(blockState(block), { kind: "absent" });
+  }
+});
+ok("undefined ROI -> the producer's status and case note, joined", () => {
+  assert.equal(
+    roiReason({ roi_status: "계산 불가 — 추가 마케팅비 ≤ 0", roi_case_note: "S1 보다 비용 절감 · 더 큰 이익 — ROI 는 정의상 계산 불가" }),
+    "계산 불가 — 추가 마케팅비 ≤ 0 · S1 보다 비용 절감 · 더 큰 이익 — ROI 는 정의상 계산 불가",
+  );
+  assert.equal(roiReason({ roi_status: "계산 불가 — 목업" }), "계산 불가 — 목업");
+});
+ok("ROI reason is never made up", () => {
+  for (const row of [{}, { roi_status: "ok" }, { roi_status: null, roi_case_note: "" }, { roi_status: 0 }]) {
+    assert.equal(roiReason(row), null);
+  }
+});
+ok("picture name -> bare *.png only", () => {
+  assert.equal(sprintImageName("shap_summary.png"), "shap_summary.png");
+  for (const name of [
+    undefined, null, "", "shap_summary.jpg", "../shap_summary.png", "a/b.png", "/etc/x.png",
+    ".hidden.png", "shap summary.png", "shap_summary.png/", "x.png.json", "C:\\x.png",
+  ]) {
+    assert.equal(sprintImageName(name), null);
+  }
+});
+
+/* ── Customer contrast screen (DR-147-customer-contrast) ────────────────────
+ * Two customers of one run, side by side. WHO is shown follows file order — never a score —
+ * and a blank CSV cell is an absence, never 0. These pin both. */
+
+ok("pick: the address names the customer -> that customer, whatever its class", () => {
+  assert.deepEqual(
+    pickCustomer({
+      param: { kind: "ok", id: "C9" }, quadrant: QUADRANT_PERSUADABLE,
+      explainedOrder: ["C1"], quadrantOf: () => QUADRANT_PERSUADABLE, firstInFile: "C0",
+    }),
+    { kind: "chosen", id: "C9", rule: "url" },
+  );
+});
+ok("pick: first explained customer of the class, in the list's order — not the 'best' one", () => {
+  const classes = { C5: "Lost Causes", C2: QUADRANT_PERSUADABLE, C8: QUADRANT_PERSUADABLE };
+  assert.deepEqual(
+    pickCustomer({
+      param: { kind: "absent" }, quadrant: QUADRANT_PERSUADABLE,
+      explainedOrder: ["C5", "C2", "C8"], quadrantOf: (id) => classes[id], firstInFile: "C0",
+    }),
+    { kind: "chosen", id: "C2", rule: "explained-first" },
+  );
+});
+ok("pick: class absent from the explained list -> first of the class in the customer file", () => {
+  assert.deepEqual(
+    pickCustomer({
+      param: { kind: "absent" }, quadrant: QUADRANT_SLEEPING_DOG,
+      explainedOrder: ["C5", "C2"], quadrantOf: () => QUADRANT_PERSUADABLE, firstInFile: "C7",
+    }),
+    { kind: "chosen", id: "C7", rule: "file-first" },
+  );
+});
+ok("pick: an explained customer missing from the customer file is not picked", () => {
+  assert.deepEqual(
+    pickCustomer({
+      param: { kind: "absent" }, quadrant: QUADRANT_PERSUADABLE,
+      explainedOrder: ["C5"], quadrantOf: () => undefined, firstInFile: undefined,
+    }),
+    { kind: "none" },
+  );
+});
+ok("pick: a malformed address is reported, not replaced by the default customer", () => {
+  assert.deepEqual(
+    pickCustomer({
+      param: { kind: "invalid", raw: "../x" }, quadrant: QUADRANT_PERSUADABLE,
+      explainedOrder: ["C2"], quadrantOf: () => QUADRANT_PERSUADABLE, firstInFile: "C0",
+    }),
+    { kind: "invalid-param", raw: "../x" },
+  );
+});
+ok("customer id in the address -> id-shaped values only", () => {
+  assert.deepEqual(customerIdParam("C00000015"), { kind: "ok", id: "C00000015" });
+  for (const v of [undefined, null, ""]) assert.deepEqual(customerIdParam(v), { kind: "absent" });
+  for (const v of ["../etc", "C 1", "a,b", "x".repeat(33), "고객"]) assert.equal(customerIdParam(v).kind, "invalid");
+  assert.equal(customerIdParam(["C1", "C2"]).kind, "invalid");
+  assert.equal(customerIdParam("y".repeat(200)).raw.length, 41);
+});
+ok("blank CSV cell -> absent, never 0", () => {
+  for (const cell of ["", " ", "nan", "NaN", "inf", "-inf", "1,234", "0x10", "+1", ".5", "1.", "1e", "T2", "None", "null"]) {
+    assert.equal(csvNum(cell), null);
+  }
+  for (const cell of [undefined, null, 0, 1.5, [], {}]) assert.equal(csvNum(cell), null);
+});
+ok("CSV number cell -> the number as written; 0 stays 0", () => {
+  assert.equal(csvNum("0"), 0);
+  assert.equal(csvNum("0.8458740216499424"), 0.8458740216499424);
+  assert.equal(csvNum("-11073.452898612464"), -11073.452898612464);
+  assert.equal(csvNum("-1e-05"), -0.00001);
+  assert.equal(csvNum("5E+3"), 5000);
+});
+ok("CSV line -> fields; quotes and empty cells kept", () => {
+  assert.deepEqual(parseCsvLine("C1,NEW,,0.5,"), ["C1", "NEW", "", "0.5", ""]);
+  assert.deepEqual(parseCsvLine('C1,"a,b","say ""hi""",x'), ["C1", "a,b", 'say "hi"', "x"]);
+  assert.deepEqual(parseCsvLine(""), [""]);
+  assert.deepEqual(parseCsvLine('""'), [""]);
+});
+ok("malformed CSV line -> null, not a guessed split", () => {
+  for (const line of ['C1,"unclosed', 'C1,"a"b,c', 'C1,a"b,c']) assert.equal(parseCsvLine(line), null);
+});
+ok("data file name -> bare name with the expected extension only", () => {
+  assert.equal(dataFileName("segments_6plus.csv", "csv"), "segments_6plus.csv");
+  assert.equal(dataFileName("cate.jsonl", "jsonl"), "cate.jsonl");
+  for (const name of [
+    undefined, null, "", "cate.jsonl/", "../cate.jsonl", "a/b.csv", "/etc/passwd", ".hidden.csv",
+    "segments 6plus.csv", "x.csv.json", "C:\\x.csv",
+  ]) {
+    assert.equal(dataFileName(name, "csv"), null);
+  }
+  assert.equal(dataFileName("cate.jsonl", "csv"), null);
+  assert.equal(dataFileName("segments_6plus.csv", "jsonl"), null);
+});
+ok("glosses -> listed codes only; an unlisted code is never guessed", () => {
+  assert.equal(quadrantGloss("Persuadables"), "쿠폰을 받아야 살 것으로 예측된 고객");
+  assert.equal(quadrantGloss("Sleeping Dogs"), "역효과가 예측된 고객");
+  assert.equal(segmentGloss("SLEEPING_DOG"), "역효과 예측 고객");
+  assert.equal(armGloss("T3"), "7,000원 쿠폰");
+  for (const code of [undefined, null, "", "toString", "constructor", "T9", "persuadables", 0]) {
+    assert.equal(quadrantGloss(code), null);
+    assert.equal(segmentGloss(code), null);
+    assert.equal(armGloss(code), null);
+  }
+});
+ok("SHAP direction -> words for the two known values only", () => {
+  assert.equal(directionLabel("raises_risk"), "이탈 위험을 높임");
+  assert.equal(directionLabel("lowers_risk"), "이탈 위험을 낮춤");
+  for (const d of [undefined, null, "", "up", 1]) assert.equal(directionLabel(d), null);
+});
+
+/* ── #359 review: values of another run, and a row whose status is null ────
+ * Two synthetic counterexamples the review rendered on the Uplift screen:
+ *   1. run_meta absent (so the loader shows each file on its own), uplift_eval and ab_test with
+ *      different run_ids — the other run's A/B value was drawn as "the same run's". The same
+ *      run_id and outcome name but a 42-day and a 28-day window mixed two different outcomes.
+ *   2. a per-arm row with `status: null` — the inline test `typeof status !== "string"` took it
+ *      for ok and drew its Qini, while `status: "not_run"` was hidden.
+ * The decisions now live in sprint-run.ts; the last block checks the page really calls them. */
+
+const upliftFile = { run_id: "SP-A", primary_outcome: "retention", outcome_window_days: 42 };
+
+ok("A/B supplement: same run, outcome and window -> copied", () => {
+  assert.deepEqual(abSupplement(upliftFile, { ...upliftFile }), { kind: "ok" });
+});
+ok("A/B supplement: different run_id -> refused (review case 1a)", () => {
+  const r = abSupplement(upliftFile, { ...upliftFile, run_id: "SP-B" });
+  assert.equal(r.kind, "refused");
+  assert.match(r.why, /run_id/);
+});
+ok("A/B supplement: same run and name, 42 vs 28 days -> refused (review case 1b)", () => {
+  const r = abSupplement(upliftFile, { ...upliftFile, outcome_window_days: 28 });
+  assert.equal(r.kind, "refused");
+  assert.match(r.why, /outcome_window_days/);
+});
+ok("A/B supplement: different or missing outcome name -> refused", () => {
+  assert.equal(abSupplement(upliftFile, { ...upliftFile, primary_outcome: "churn" }).kind, "refused");
+  for (const name of ["", "  ", null, undefined, 0]) {
+    assert.equal(abSupplement(upliftFile, { ...upliftFile, primary_outcome: name }).kind, "refused");
+    // 양쪽이 똑같이 비어 있어도 "같다"가 아니다 — 적혀 있지 않은 것은 근거가 아니다.
+    assert.equal(abSupplement({ ...upliftFile, primary_outcome: name }, { ...upliftFile, primary_outcome: name }).kind, "refused");
+  }
+});
+ok("A/B supplement: blank or missing run_id on either side -> refused, never a match", () => {
+  for (const id of ["", "  ", null, undefined, 0]) {
+    assert.equal(abSupplement({ ...upliftFile, run_id: id }, { ...upliftFile, run_id: id }).kind, "refused");
+    assert.equal(abSupplement(upliftFile, { ...upliftFile, run_id: id }).kind, "refused");
+  }
+});
+ok("A/B supplement: missing or non-positive window on either side -> refused, never a match", () => {
+  for (const w of [undefined, null, 0, -42, "42", Number.NaN]) {
+    assert.equal(abSupplement({ ...upliftFile, outcome_window_days: w }, { ...upliftFile, outcome_window_days: w }).kind, "refused");
+    assert.equal(abSupplement(upliftFile, { ...upliftFile, outcome_window_days: w }).kind, "refused");
+  }
+});
+ok("A/B supplement: A/B file not readable -> refused", () => {
+  for (const file of [null, undefined]) assert.equal(abSupplement(upliftFile, file).kind, "refused");
+});
+
+ok("per-arm row: status null -> not drawn (review case 2)", () => {
+  assert.deepEqual(armRowState({ arm: "T1", status: null, qini: 0.731 }), {
+    kind: "not_ok", status: "상태 미표기", reason: null,
+  });
+  assert.equal(showsArmQini([{ arm: "T1", status: null, qini: 0.731 }]), false);
+});
+ok("per-arm row: not_run -> not drawn, reason kept", () => {
+  assert.deepEqual(armRowState({ arm: "T3", status: "not_run", reason: "표본 부족", qini: 0.731 }), {
+    kind: "not_ok", status: "not_run", reason: "표본 부족",
+  });
+});
+ok("per-arm row: no status key (older row) -> drawn", () => {
+  assert.deepEqual(armRowState({ arm: "T1", qini: 0.02 }), { kind: "ok" });
+});
+ok("per-arm row: status ok with a measured 0 -> drawn, and counts as a shown Qini", () => {
+  assert.deepEqual(armRowState({ arm: "T1", status: "ok", qini: 0 }), { kind: "ok" });
+  assert.equal(showsArmQini([{ arm: "T1", status: "ok", qini: 0 }]), true);
+});
+ok("per-arm row: not an object -> absent, never an empty ok", () => {
+  for (const row of [null, undefined, "T1", 3, []]) assert.deepEqual(armRowState(row), { kind: "absent" });
+});
+ok("Qini hint: only when a drawable row has a finite Qini", () => {
+  assert.equal(showsArmQini([]), false);
+  assert.equal(showsArmQini([{ status: "ok", qini: null }, { status: "ok" }, { status: "ok", qini: Number.NaN }]), false);
+  assert.equal(showsArmQini([{ status: "not_run", qini: 0.5 }, { status: null, qini: 0.5 }, null]), false);
+  assert.equal(showsArmQini([{ status: "not_run", qini: 0.5 }, { status: "ok", qini: 0.03 }]), true);
+});
+ok("by_arm that is not a list -> no rows (the keyed form other blocks use is not iterated)", () => {
+  for (const v of [undefined, null, {}, { T1: { qini: 0.1 } }, "T1"]) assert.deepEqual(armRowList(v), []);
+  assert.deepEqual(armRowList([{ arm: "T1" }]), [{ arm: "T1" }]);
+});
+ok("not-ok label: 미실행 for not_run, the file's status otherwise, no doubled word", () => {
+  assert.equal(notOkLabel("not_run"), "미실행");
+  assert.equal(notOkLabel("failed"), "상태 failed");
+  assert.equal(notOkLabel("상태 미표기"), "상태 미표기");
+});
+ok("Uplift page decides through sprint-run.ts, not inline (wiring)", () => {
+  const page = readFileSync(new URL("../src/app/(sprint)/sprint/uplift/page.tsx", import.meta.url), "utf8");
+  for (const call of ["abSupplement(", "armRowState(", "armRowList", "showsArmQini("]) {
+    assert.ok(page.includes(call), `uplift/page.tsx 가 ${call} 를 부르지 않는다`);
+  }
+  assert.ok(!/typeof\s+\w+(\?)?\.status\s*!==\s*"string"/.test(page), "status 를 화면에서 직접 판정한다");
+  assert.ok(!/\.primary_outcome\s*===/.test(page), "A/B 보충 조건을 화면에서 직접 비교한다");
+});
+
+/* ── #363 review: SHAP · CATE of another run on a customer card ─────────────
+ * The customer contrast screen draws customers of segments.json and attaches the explanation of
+ * churn_eval.json and the per-arm effects named by uplift_eval.json. The review rendered two
+ * synthetic counterexamples — run_meta.json MISSING, and run_meta.json MALFORMED — and in both
+ * another run's SHAP · CATE appeared on "this run's" card: the loader compares a file with
+ * run_meta only when run_meta is readable, and otherwise lets every file through as "ok".
+ * `viaLoader` below is that loader rule (the real `runMetaVerdict`, as `loadSprint` applies it);
+ * the cases then run what it lets through into the screen's gate, `runSupplement`. */
+
+const segFile = { run_id: "SP-A", index_time: "2026-11-20T00:00:00+09:00" };
+const foreignChurn = {
+  run_id: "SP-B",
+  shap_local: {
+    status: "ok",
+    rows: [{ customer_id: "FOREIGN-1", churn_proba: 0.987, top: [{ feature: "foreign_feature", shap: 0.654, value: 3 }] }],
+  },
+};
+const foreignUplift = {
+  run_id: "SP-B", primary_outcome: "retention", outcome_window_days: 42,
+  cate_file: { status: "ok", file: "foreign_cate.jsonl", note: "FOREIGN-NOTE" },
+};
+const CHURN_NAMES = { anchor: "segments.json", other: "churn_eval.json" };
+const UPLIFT_NAMES = { anchor: "segments.json", other: "uplift_eval.json" };
+const META_OK = { kind: "ok", artifact: { run_id: "SP-A" } };
+const META_MISSING = { kind: "missing" };
+const META_MALFORMED = { kind: "violation", message: "공통 머리 키 누락: run_id" };
+
+/** What `loadSprint` hands a screen for one file, given how run_meta.json loaded. */
+function viaLoader(meta, file) {
+  const verdict = runMetaVerdict(meta, file.run_id);
+  return verdict.kind === "mismatch"
+    ? { kind: "run-id-mismatch", expected: verdict.expected, found: verdict.found }
+    : { kind: "ok", artifact: file };
+}
+
+/** A refused join hands on nothing of the file: no artifact, none of its ids, names or numbers. */
+function assertNothingHandedOn(result) {
+  assert.equal(result.kind, "refused");
+  assert.deepEqual(Object.keys(result).sort(), ["kind", "why"]);
+  for (const leak of ["FOREIGN", "foreign", "0.987", "0.654", "SP-B"]) {
+    assert.ok(!JSON.stringify(result).includes(leak), `거부된 결과에 다른 실행의 값이 남아 있다: ${leak}`);
+  }
+}
+
+ok("run identity: same only when both state the same non-empty id", () => {
+  assert.equal(runMatch("SP-A", "SP-A"), "same");
+  assert.equal(runMatch("SP-A", "SP-B"), "different");
+  for (const blank of ["", "  ", null, undefined, 0, {}]) {
+    assert.equal(runMatch(blank, blank), "unstated"); // 둘 다 비어 있어도 "같다"가 아니다
+    assert.equal(runMatch("SP-A", blank), "unstated");
+    assert.equal(runMatch(blank, "SP-A"), "unstated");
+  }
+});
+ok("loader rule: run_meta missing or malformed -> unchecked (the file is let through, nothing established)", () => {
+  for (const meta of [META_MISSING, META_MALFORMED, { kind: "ok", artifact: null }, { kind: "ok" }]) {
+    assert.deepEqual(runMetaVerdict(meta, "SP-B"), { kind: "unchecked" });
+  }
+  assert.deepEqual(runMetaVerdict(META_OK, "SP-A"), { kind: "same" });
+  assert.deepEqual(runMetaVerdict(META_OK, "SP-B"), { kind: "mismatch", expected: "SP-A", found: "SP-B" });
+});
+ok("customer card · run_meta 미생성: another run's SHAP · CATE are not attached (review case 1)", () => {
+  for (const [file, names] of [[foreignChurn, CHURN_NAMES], [foreignUplift, UPLIFT_NAMES]]) {
+    const load = viaLoader(META_MISSING, file);
+    assert.equal(load.kind, "ok"); // 로더는 통과시킨다 — 리뷰가 짚은 구멍이 여기다
+    const joined = runSupplement(segFile, load, names);
+    assertNothingHandedOn(joined);
+    assert.match(joined.why, /run_id/);
+    assert.match(joined.why, /다른 실행/);
+  }
+});
+ok("customer card · run_meta 계약 위반: another run's SHAP · CATE are not attached (review case 2)", () => {
+  for (const [file, names] of [[foreignChurn, CHURN_NAMES], [foreignUplift, UPLIFT_NAMES]]) {
+    const load = viaLoader(META_MALFORMED, file);
+    assert.equal(load.kind, "ok");
+    const joined = runSupplement(segFile, load, names);
+    assertNothingHandedOn(joined);
+    assert.match(joined.why, /run_id/);
+  }
+});
+ok("customer card · run_meta readable: another run's file is stopped by the loader, and stays refused", () => {
+  const load = viaLoader(META_OK, foreignChurn);
+  assert.equal(load.kind, "run-id-mismatch");
+  const joined = runSupplement(segFile, load, CHURN_NAMES);
+  assertNothingHandedOn(joined);
+  assert.match(joined.why, /run_meta\.json/);
+});
+ok("customer card · same run: SHAP · CATE attached, with or without run_meta — an observed 0 included", () => {
+  const churn = {
+    run_id: "SP-A",
+    shap_local: { status: "ok", rows: [{ customer_id: "C1", churn_proba: 0, top: [{ feature: "f", shap: 0, value: 0 }] }] },
+  };
+  const uplift = { run_id: "SP-A", cate_file: { status: "ok", file: "cate.jsonl" } };
+  for (const meta of [META_OK, META_MISSING, META_MALFORMED]) {
+    const shap = runSupplement(segFile, viaLoader(meta, churn), CHURN_NAMES);
+    assert.equal(shap.kind, "ok");
+    assert.equal(shap.file, churn); // 파일 그대로 — 값을 바꾸지 않는다
+    assert.equal(shap.file.shap_local.rows[0].top[0].shap, 0);
+    const cate = runSupplement(segFile, viaLoader(meta, uplift), UPLIFT_NAMES);
+    assert.deepEqual(cate, { kind: "ok", file: uplift });
+  }
+  // 0 은 정직한 값이다 — 카드의 숫자 칸에서 「계산 불가」로 바뀌지 않는다.
+  assert.equal(fmtSigned(0, 3), "0.000");
+  assert.equal(fmtPp(0), "0.0%p");
+  assert.equal(csvNum("0"), 0);
+});
+ok("customer card: run id blank or missing on either side -> refused, two blanks are not a match", () => {
+  for (const id of ["", "  ", null, undefined, 0]) {
+    assertNothingHandedOn(runSupplement({ run_id: id }, { kind: "ok", artifact: { ...foreignChurn, run_id: id } }, CHURN_NAMES));
+    assertNothingHandedOn(runSupplement(segFile, { kind: "ok", artifact: { ...foreignChurn, run_id: id } }, CHURN_NAMES));
+    assertNothingHandedOn(runSupplement({ run_id: id }, { kind: "ok", artifact: { ...foreignChurn, run_id: "SP-A" } }, CHURN_NAMES));
+  }
+});
+ok("customer card: the other file absent or unreadable -> refused with the reason, never an empty ok", () => {
+  assert.deepEqual(runSupplement(segFile, { kind: "missing" }, CHURN_NAMES), {
+    kind: "refused", why: "churn_eval.json 이 없습니다",
+  });
+  assert.deepEqual(runSupplement(segFile, { kind: "violation", message: "최상위가 객체가 아닙니다." }, UPLIFT_NAMES), {
+    kind: "refused", why: "uplift_eval.json 을 읽지 못했습니다 — 최상위가 객체가 아닙니다.",
+  });
+  for (const artifact of [null, undefined, "SP-A", 0]) {
+    assert.equal(runSupplement(segFile, { kind: "ok", artifact }, CHURN_NAMES).kind, "refused");
+  }
+});
+ok("pick sentence: no usable explained list -> it does not claim the list was searched", () => {
+  const searched = pickRuleSentence("file-first", QUADRANT_PERSUADABLE, true);
+  const unsearched = pickRuleSentence("file-first", QUADRANT_PERSUADABLE, false);
+  assert.match(searched, /목록에는 이 분류의 고객이 없습니다/);
+  assert.ok(!unsearched.includes("목록에는 이 분류의 고객이 없습니다"));
+  assert.match(unsearched, /쓸 수 있는 개별 설명 목록이 없습니다/);
+  // 개별 설명 목록이 거부되면 다른 실행의 목록이 「누구를 보일지」도 정하지 못한다 — 고객 파일 순서로 간다.
+  assert.deepEqual(
+    pickCustomer({
+      param: { kind: "absent" }, quadrant: QUADRANT_PERSUADABLE,
+      explainedOrder: [], quadrantOf: () => undefined, firstInFile: "C7",
+    }),
+    { kind: "chosen", id: "C7", rule: "file-first" },
+  );
+});
+ok("customers page joins through runSupplement, on one pinned folder (wiring)", () => {
+  const page = readFileSync(new URL("../src/app/(sprint)/sprint/customers/page.tsx", import.meta.url), "utf8");
+  const code = page.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  assert.equal(code.split("runSupplement(").length - 1, 2, "churn_eval · uplift_eval 둘 다 runSupplement 를 거쳐야 한다");
+  assert.equal(code.split("pinSprintDir(").length - 1, 1, "실행 폴더는 요청마다 한 번만 정한다");
+  // 로더 결과의 artifact 를 직접 꺼내 쓰는 길이 없다 — 보충 파일은 runSupplement 의 ok 가지로만 닿는다.
+  assert.ok(!/(churnLoad|upliftLoad)\s*\.\s*artifact/.test(code), "보충 파일을 대조 없이 직접 읽는다");
+  assert.ok(!/\.run_id\s*[!=]==/.test(code), "실행 ID 를 화면에서 직접 비교한다");
+  // 이 요청의 모든 읽기가 같은 폴더를 받는다.
+  assert.ok(!/loadSprint\(\s*"[a-z_]+"\s*\)/.test(code), "loadSprint 를 폴더 고정 없이 부른다");
+  for (const call of code.match(/load(?:SegmentRows|CateRows)\([^;]*;/g) ?? []) {
+    assert.match(call, /,\s*dir\s*\)\s*;$/, `고객별 파일을 폴더 고정 없이 읽는다: ${call}`);
+  }
+  assert.equal((code.match(/load(?:SegmentRows|CateRows)\(/g) ?? []).length, 2);
+  const loader = readFileSync(new URL("../src/lib/artifacts/sprint.ts", import.meta.url), "utf8");
+  assert.ok(loader.includes("runMetaVerdict("), "loadSprint 가 runMetaVerdict 를 쓰지 않는다 — 위 시험의 viaLoader 와 어긋난다");
 });
 
 console.log(`\n${passed} assertions passed.`);

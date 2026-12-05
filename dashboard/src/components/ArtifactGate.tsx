@@ -12,6 +12,8 @@
  * ★ None of these render partial data. Drawing "whatever parsed" next to a warning is
  *   how a wrong number reaches a screenshot.
  */
+import Link from "next/link";
+
 import type { IndexLoadResult, LoadResult } from "@/lib/artifacts/read";
 import { StateChip } from "./StateChip";
 
@@ -68,13 +70,12 @@ function Refusal({ title, lines }: { title: string; lines: string[] }) {
  * No artifacts at all.
  *
  * DB-013 requires telling the reader how to produce results; AGENTS.md forbids
- * writing commands that do not exist. Both hold at once only if the guidance names
- * what is needed without presenting a runnable command line — the publish entry point
- * is created by M-06 and, as of 2026-09-11, cannot be executed.
+ * writing commands that do not exist. The publish entry point now exists
+ * (`python3 -m src.measurement.publish`, README "실행"), so the guidance names it.
  *
- * ponytail: the "게시 명령은 아직 없습니다" sentence is accurate only until M-06 ships
- * `python3 -m src.measurement.publish`; replace it with the real command once that
- * module exists and has been run, not before.
+ * This state is about the measurement-layer screens only. A run started with
+ * `docker compose up` writes sprint results and no measurement publish, so the reader
+ * lands here first and needs to be told where the results they just produced are.
  */
 function EmptyState({ resultsDir }: { resultsDir: string }) {
   return (
@@ -84,7 +85,14 @@ function EmptyState({ resultsDir }: { resultsDir: string }) {
         측정 계층이 아직 산출물을 게시하지 않았습니다. 게시가 필요합니다.
       </p>
       <p className="mt-xs text-body-sm text-text">
-        게시 명령은 W5-A 에서 신설됩니다 — 2026-09-11 현재 실행할 수 없습니다.
+        게시 명령: <code>python3 -m src.measurement.publish</code> (저장소 루트에서 실행 — README 「실행」).
+      </p>
+      <p className="mt-xs text-body-sm text-text">
+        예측 · 전략 비교 같은 스프린트 실행 결과는 이 게시물과 별개입니다 —{" "}
+        <Link href="/sprint" className="text-primary underline">
+          스프린트 결과 화면
+        </Link>
+        에서 봅니다.
       </p>
       <p className="mt-sm text-caption text-text-secondary">
         읽는 위치: <code>{resultsDir}</code> · 환경변수 <code>AIROI_RESULTS_DIR</code> 로 바꿉니다.
