@@ -5,6 +5,9 @@
  *
  *   unset / anything else   `results/sprint-v0/latest/` through the DB-014 whitelist
  *   `mock`                  the hand-made files in `dashboard/fixtures/sprint-v0/`
+ *                           — or `dashboard/fixtures/sprint-v0-loaded/` when `AIROI_SPRINT_MOCK_SET=loaded`:
+ *                           the same screens fed by a run that scored loaded models (`--load-models`)
+ *                           instead of fitting them (DR-147-loaded-model-run-display)
  *
  * ★ There is no automatic fallback from results to mock. A missing real file renders
  *   as "미생성"; it never quietly turns into a mock value. The two are only ever mixed
@@ -22,6 +25,7 @@
  */
 import { readFile } from "node:fs/promises";
 
+import { sprintImageName } from "../format/sprint-run";
 import { resolveArtifactPath } from "./paths";
 import type { RunMeta, SprintFileName, SprintFiles } from "./sprint-types";
 
@@ -32,6 +36,13 @@ import mockUplift from "../../../fixtures/sprint-v0/uplift_eval.json";
 import mockSegments from "../../../fixtures/sprint-v0/segments.json";
 import mockStrategy from "../../../fixtures/sprint-v0/strategy_comparison.json";
 import mockAb from "../../../fixtures/sprint-v0/ab_test.json";
+import loadedRunMeta from "../../../fixtures/sprint-v0-loaded/run_meta.json";
+import loadedChurn from "../../../fixtures/sprint-v0-loaded/churn_eval.json";
+import loadedClv from "../../../fixtures/sprint-v0-loaded/clv_eval.json";
+import loadedUplift from "../../../fixtures/sprint-v0-loaded/uplift_eval.json";
+import loadedSegments from "../../../fixtures/sprint-v0-loaded/segments.json";
+import loadedStrategy from "../../../fixtures/sprint-v0-loaded/strategy_comparison.json";
+import loadedAb from "../../../fixtures/sprint-v0-loaded/ab_test.json";
 
 export type SprintSource = "results" | "mock";
 
@@ -52,6 +63,29 @@ const MOCK: Partial<Record<SprintFileName, unknown>> = {
   strategy_comparison: mockStrategy,
   ab_test: mockAb,
 };
+
+/**
+ * The second hand-made set: a run that scored loaded models. Its churn · clv · uplift files have no
+ * `models` · `selection` · `ate` and carry `fitted_evaluation` instead; every ROI is undefined and
+ * says why. The values are made up — nothing here is copied from a real run.
+ */
+const MOCK_LOADED: Partial<Record<SprintFileName, unknown>> = {
+  run_meta: loadedRunMeta,
+  churn_eval: loadedChurn,
+  clv_eval: loadedClv,
+  uplift_eval: loadedUplift,
+  segments: loadedSegments,
+  strategy_comparison: loadedStrategy,
+  ab_test: loadedAb,
+};
+
+/** Which hand-made set `mock` reads. Chosen explicitly, like the source itself — never inferred. */
+function mockSet(): { dir: string; files: Partial<Record<SprintFileName, unknown>> } {
+  const flag = process.env.AIROI_SPRINT_MOCK_SET;
+  return typeof flag === "string" && flag.trim() === "loaded"
+    ? { dir: "dashboard/fixtures/sprint-v0-loaded", files: MOCK_LOADED }
+    : { dir: "dashboard/fixtures/sprint-v0", files: MOCK };
+}
 
 /** Files produced by the pipeline run. `realism_report` is the run loop's copy of the public research version. */
 const RUN_FILES: ReadonlySet<SprintFileName> = new Set([
@@ -80,13 +114,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function pathOf(file: SprintFileName, source: SprintSource): string {
-  return source === "mock"
-    ? `dashboard/fixtures/sprint-v0/${file}.json`
-    : `${SPRINT_DIR}/${file}.json`;
+  return source === "mock" ? `${mockSet().dir}/${file}.json` : `${SPRINT_DIR}/${file}.json`;
 }
 
 async function readRaw(file: SprintFileName, source: SprintSource): Promise<unknown | undefined> {
-  if (source === "mock") return MOCK[file];
+  if (source === "mock") return mockSet().files[file];
   const relative = pathOf(file, source);
   let text: string;
   try {
@@ -147,4 +179,47 @@ export async function loadSprint<K extends SprintFileName>(file: K): Promise<Spr
     return { kind: "run-id-mismatch", source, path: result.path, expected, found };
   }
   return result;
+}
+
+/**
+ * A picture the run wrote next to its JSON files (`shap_summary.png`), for a server-rendered `<img>`.
+ *
+ * ★ The file name comes from a result file (`churn_eval.shap_summary.file`), so it is checked twice:
+ *   `sprintImageName()` accepts only a bare `*.png` name, and `resolveArtifactPath()` then applies
+ *   the `results/` whitelist and the symlink guard of issue #64. Nothing outside the run folder
+ *   can be named.
+ * ★ The bytes are shown as they are. The size cap and the PNG signature check only refuse a file
+ *   that is not what the result file said it was — they do not alter it.
+ * ★ Mock sets carry no pictures, so mock mode reports "missing" instead of reading from disk (DG-1).
+ */
+export type SprintImage =
+  | { kind: "ok"; path: string; dataUri: string }
+  | { kind: "missing"; path: string }
+  | { kind: "unavailable"; path: string; message: string };
+
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+export async function loadSprintImage(name: string): Promise<SprintImage> {
+  const source = sprintSource();
+  const safe = sprintImageName(name);
+  if (source === "mock") return { kind: "missing", path: `${mockSet().dir}/${name}` };
+  const path = `${SPRINT_DIR}/${name}`;
+  if (safe === null) {
+    return { kind: "unavailable", path, message: "그림 파일 이름이 허용 형식(이름.png)이 아닙니다." };
+  }
+  let bytes: Buffer;
+  try {
+    bytes = await readFile(resolveArtifactPath(path));
+  } catch (error) {
+    if (isRecord(error) && error.code === "ENOENT") return { kind: "missing", path };
+    return { kind: "unavailable", path, message: (error as Error).message };
+  }
+  if (bytes.length > MAX_IMAGE_BYTES) {
+    return { kind: "unavailable", path, message: "그림 파일이 2MB 를 넘어 싣지 않습니다." };
+  }
+  if (!PNG_SIGNATURE.every((byte, i) => bytes[i] === byte)) {
+    return { kind: "unavailable", path, message: "PNG 파일이 아닙니다." };
+  }
+  return { kind: "ok", path, dataUri: `data:image/png;base64,${bytes.toString("base64")}` };
 }

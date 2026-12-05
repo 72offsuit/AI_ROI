@@ -1,0 +1,25 @@
+{
+  "sprint": "sprint-v0",
+  "sealed": false,
+  "run_id": "mock-20261205-loaded",
+  "generated_at": "2026-12-05T10:00:00+09:00",
+  "mock": true,
+  "population": "목업 — 탐색 실험 전 군",
+  "n": 20000,
+  "target": "t1 이후 42일 매출(원) — 12개월 CLV 가 아니다",
+  "model_source": "loaded (재학습 없음)",
+  "loaded_from": "models/mock-20261022-0001",
+  "trained_run": "mock-20261022-0001",
+  "model_version": "clv-lightgbm-mock-20261022-0001",
+  "fitted_evaluation": {
+    "status": "ok",
+    "name": "LightGBM",
+    "scheme": "fitted_model_evaluation",
+    "model_source": "loaded (재학습 없음)",
+    "n": 20000,
+    "mae": 41000,
+    "rmse": 72000,
+    "spearman": 0.45,
+    "top20_hit": 0.55
+  }
+}

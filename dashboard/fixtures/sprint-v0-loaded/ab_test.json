@@ -1,0 +1,69 @@
+{
+  "sprint": "sprint-v0",
+  "sealed": false,
+  "run_id": "mock-20261205-loaded",
+  "generated_at": "2026-12-05T10:00:00+09:00",
+  "mock": true,
+  "primary_outcome": "retention",
+  "outcome_window_days": 42,
+  "srm": {
+    "chi2": 0.84,
+    "p": 0.84,
+    "ok": true
+  },
+  "arms": [
+    {
+      "arm": "T0",
+      "n": 5000,
+      "rate": 0.716,
+      "diff_vs_control": null,
+      "ci95": null,
+      "p_raw": null,
+      "p_holm": null
+    },
+    {
+      "arm": "T1",
+      "n": 5000,
+      "rate": 0.737,
+      "diff_vs_control": 0.021,
+      "ci95": [
+        0.003,
+        0.039
+      ],
+      "p_raw": 0.012,
+      "p_holm": 0.024
+    },
+    {
+      "arm": "T2",
+      "n": 5000,
+      "rate": 0.75,
+      "diff_vs_control": 0.034,
+      "ci95": [
+        0.016,
+        0.052
+      ],
+      "p_raw": 0.0002,
+      "p_holm": 0.0006
+    },
+    {
+      "arm": "T3",
+      "n": 5000,
+      "rate": 0.722,
+      "diff_vs_control": 0.006,
+      "ci95": [
+        -0.012,
+        0.024
+      ],
+      "p_raw": 0.51,
+      "p_holm": 0.51
+    }
+  ],
+  "power": {
+    "alpha": 0.05,
+    "target_power": 0.8,
+    "mde_abs": 0.026,
+    "n_per_arm": 5000,
+    "achieved_power": 0.83
+  },
+  "control": "T0"
+}
