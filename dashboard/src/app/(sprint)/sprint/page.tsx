@@ -1,6 +1,6 @@
 /**
- * Sprint result overview (issue 147): run identity, stage states, the `sealed:false`
- * warning, and which of the eight files exist.
+ * Sprint result overview (issue 147): run identity, stage states, the note that the record
+ * carries no seal verdict (`sealNotice`), and which of the eight files exist.
  *
  * Stage order is the file's order (DG-11 — no sorting that pushes failures down).
  */
@@ -10,6 +10,7 @@ import Link from "next/link";
 import { loadRunMeta, loadSprint, SPRINT_DIR, sprintSource } from "@/lib/artifacts/sprint";
 import type { SprintFileName } from "@/lib/artifacts/sprint-types";
 import { fmtId, fmtInt, fmtSeconds } from "@/lib/format/sprint";
+import { sealNotice } from "@/lib/format/sprint-seal";
 import { StateChip } from "@/components/StateChip";
 import { Section, SprintGate, SprintHeader, TableWrap, TD, TDR, TH, THR } from "@/components/sprint/SprintFrame";
 import { SPRINT_ROUTES } from "@/components/sprint/routes";
@@ -29,6 +30,7 @@ export default async function SprintOverviewPage() {
   const source = sprintSource();
   const meta = await loadRunMeta();
   const header = meta.kind === "ok" ? meta.artifact : null;
+  const sealNote = header === null ? null : sealNotice(header.sealed, source).note;
 
   const files: SprintFileName[] = [
     "run_meta",
@@ -52,14 +54,16 @@ export default async function SprintOverviewPage() {
         header={header}
       />
 
-      {header !== null && !header.sealed ? (
+      {sealNote === null ? null : (
         <section className="rounded-lg border border-(--obs-provisional-border) bg-(--obs-gap-surface) px-base py-md" role="note">
-          <StateChip state="provisional" label="봉인 전 결과 · sealed:false" />
-          <p className="mt-xs text-body-md text-text">
-            이 결과는 봉인(GATE)되지 않았습니다. 파라미터·라벨 정의가 확정되기 전의 잠정 값이며, 최종 성능 주장에 쓰지 않습니다.
-          </p>
+          <StateChip state={sealNote.state} label={sealNote.label} />
+          {sealNote.lines.map((line) => (
+            <p key={line} className="mt-xs text-body-md text-text">
+              {line}
+            </p>
+          ))}
         </section>
-      ) : null}
+      )}
 
       {meta.kind !== "ok" ? (
         <SprintGate result={meta} />
