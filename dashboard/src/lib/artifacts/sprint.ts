@@ -36,6 +36,7 @@ import mockUplift from "../../../fixtures/sprint-v0/uplift_eval.json";
 import mockSegments from "../../../fixtures/sprint-v0/segments.json";
 import mockStrategy from "../../../fixtures/sprint-v0/strategy_comparison.json";
 import mockAb from "../../../fixtures/sprint-v0/ab_test.json";
+import mockCohort from "../../../fixtures/sprint-v0/cohort_journey.json";
 import loadedRunMeta from "../../../fixtures/sprint-v0-loaded/run_meta.json";
 import loadedChurn from "../../../fixtures/sprint-v0-loaded/churn_eval.json";
 import loadedClv from "../../../fixtures/sprint-v0-loaded/clv_eval.json";
@@ -43,6 +44,7 @@ import loadedUplift from "../../../fixtures/sprint-v0-loaded/uplift_eval.json";
 import loadedSegments from "../../../fixtures/sprint-v0-loaded/segments.json";
 import loadedStrategy from "../../../fixtures/sprint-v0-loaded/strategy_comparison.json";
 import loadedAb from "../../../fixtures/sprint-v0-loaded/ab_test.json";
+import loadedCohort from "../../../fixtures/sprint-v0-loaded/cohort_journey.json";
 
 export type SprintSource = "results" | "mock";
 
@@ -62,6 +64,7 @@ const MOCK: Partial<Record<SprintFileName, unknown>> = {
   segments: mockSegments,
   strategy_comparison: mockStrategy,
   ab_test: mockAb,
+  cohort_journey: mockCohort,
 };
 
 /**
@@ -77,6 +80,7 @@ const MOCK_LOADED: Partial<Record<SprintFileName, unknown>> = {
   segments: loadedSegments,
   strategy_comparison: loadedStrategy,
   ab_test: loadedAb,
+  cohort_journey: loadedCohort,
 };
 
 /** Name of the hand-made set `mock` reads — also used by the customer rows loader (sprint-customers.ts). */
@@ -101,6 +105,9 @@ const RUN_FILES: ReadonlySet<SprintFileName> = new Set([
   "segments",
   "strategy_comparison",
   "ab_test",
+  // Not written by the run loop: `python -m src.decision.cohort_report` writes it into the run folder (#221).
+  // It carries the same header and run_id, so it is checked against run_meta like the others.
+  "cohort_journey",
 ]);
 
 export function sprintSource(): SprintSource {

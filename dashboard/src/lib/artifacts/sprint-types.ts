@@ -371,6 +371,112 @@ export interface RealismReport {
   }[];
 }
 
+/**
+ * `cohort_journey.json` — signup-month cohorts, pre-churn behaviour and the customer journey (#221 · SRS ANA-001~006).
+ * Written by a separate command (`python -m src.decision.cohort_report`), not by the run loop, so a results run without
+ * it shows "미생성". Every rate the producer could not compute is `null` — never 0.
+ */
+export interface CohortSectionBase {
+  status?: "ok" | "not_run" | string | null;
+  reason?: string | null;
+  definition?: string | null;
+}
+
+export interface CohortRetention extends CohortSectionBase {
+  observed?: { start?: string | null; end?: string | null } | null;
+  max_offset?: number | null;
+  cohorts?: {
+    cohort: string;
+    size?: number | null;
+    /** Months since signup ("1".."12") → share with an order that month; `null` = month not observed. `null` as a whole = not computable. */
+    retention?: Record<string, number | null> | null;
+    reason?: string | null;
+  }[];
+  ana001?: Record<string, { value?: number | null; n_cohorts?: number | null; n_customers?: number | null } | null> | null;
+  /** Months since signup ("1".."12") → size-weighted mean over the cohorts observed that month. */
+  average_by_month?: Record<string, { value?: number | null; n_cohorts?: number | null; n_customers?: number | null } | null> | null;
+  flagged_months?: string[] | null;
+  n_purchasers_outside_roster?: number | null;
+}
+
+export interface CohortChurn extends CohortSectionBase {
+  cohorts?: { cohort: string; n_roster?: number | null; n_population?: number | null; n_churn?: number | null; churn_rate?: number | null }[];
+  overall?: { n_population?: number | null; n_churn?: number | null; churn_rate?: number | null } | null;
+  n_population_outside_roster?: number | null;
+  n_excluded?: number | null;
+}
+
+export interface PreChurnPatterns extends CohortSectionBase {
+  window?: { start?: string | null; end?: string | null; days?: number | null } | null;
+  n_churned?: number | null;
+  n_retained?: number | null;
+  n_patterns_churned?: number | null;
+  top?: {
+    pattern: string;
+    n_churned?: number | null;
+    share_churned?: number | null;
+    n_retained?: number | null;
+    share_retained?: number | null;
+    ratio?: number | null;
+  }[];
+}
+
+export interface PreChurnFrequency extends CohortSectionBase {
+  window?: { start?: string | null; end?: string | null; days?: number | null } | null;
+  n_churned?: number | null;
+  n_retained?: number | null;
+  items?: {
+    item: string;
+    name?: string | null;
+    churned?: { mean?: number | null; share_any?: number | null } | null;
+    retained?: { mean?: number | null; share_any?: number | null } | null;
+    mean_ratio?: number | null;
+  }[];
+}
+
+export interface JourneyFunnel extends CohortSectionBase {
+  loyal_rule?: { min_orders?: number | null; basis?: string | null } | null;
+  index_time?: string | null;
+  n_population?: number | null;
+  n_purchase_before_signup?: number | null;
+  stages?: {
+    stage: string;
+    name?: string | null;
+    n?: number | null;
+    conversion_from_previous?: number | null;
+    drop_off?: number | null;
+    overall_from_signup?: number | null;
+    days_from_previous?: { n?: number | null; mean_days?: number | null; median_days?: number | null } | null;
+  }[];
+  churn_by_last_stage?: {
+    last_stage: string;
+    name?: string | null;
+    n?: number | null;
+    n_population?: number | null;
+    n_excluded?: number | null;
+    n_outside_label_population?: number | null;
+    n_churn?: number | null;
+    churn_rate?: number | null;
+  }[];
+  censoring_note?: string | null;
+}
+
+export interface CohortJourney extends SprintHeader {
+  report?: string | null;
+  decision?: string | null;
+  status?: "ok" | "partial" | "not_run" | string | null;
+  status_reasons?: string[] | null;
+  timeline?: { start?: string | null; t1?: string | null; t2?: string | null; end?: string | null } | null;
+  inputs?: Record<string, unknown> | null;
+  retention?: CohortRetention | null;
+  cohort_churn?: CohortChurn | null;
+  pre_churn_patterns?: PreChurnPatterns | null;
+  pre_churn_frequency?: PreChurnFrequency | null;
+  journey_funnel?: JourneyFunnel | null;
+  retention_curve?: { file?: string | null; status?: string | null; reason?: string | null } | null;
+  not_done?: { item: string; reason?: string | null }[] | null;
+}
+
 export interface SprintFiles {
   run_meta: RunMeta;
   churn_eval: ChurnEval;
@@ -380,6 +486,7 @@ export interface SprintFiles {
   strategy_comparison: StrategyComparison;
   ab_test: AbTest;
   realism_report: RealismReport;
+  cohort_journey: CohortJourney;
 }
 
 export type SprintFileName = keyof SprintFiles;

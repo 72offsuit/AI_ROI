@@ -123,6 +123,7 @@ flowchart LR
 | `/sprint/customers` | 고객 대조 | 예측 분류의 예시 두 명 — 쿠폰을 받아야 살 것으로 예측된 고객 한 명과 역효과가 예측된 고객 한 명의 예측값과 이유를 나란히. 누구를 보일지는 결과 파일의 순서가 정합니다 |
 | `/sprint/strategy` | 전략·ROI | 일곱 전략의 대상 · 비용 · 이익 · 기존 규칙 대비 차이. ROI 를 계산하지 못한 전략은 0 이 아니라 「계산 불가」와 그 사유 |
 | `/sprint/ab` | A/B(실험) | 무작위 배정 점검 · 쿠폰 종류별 효과와 구간 |
+| `/sprint/cohort` | 코호트 · 여정 | 가입한 달이 같은 고객이 몇 달 뒤에도 주문하는지, 떠난 고객이 떠나기 전 30일에 한 일, 가입 → 첫 구매 → 재구매 → 충성 → 이탈 단계. [별도 명령](#코호트--여정-보고서)으로 만든 파일을 읽습니다 |
 | `/sprint/grounding` | 데이터 근거 | 만든 가상 고객이 공개된 실제 쇼핑 데이터와 얼마나 비슷한지 |
 
 최종 평가 실행처럼 **저장한 모델을 불러와 평가만 한 실행**도 이탈 예측 · Uplift 화면에 그 실행의 평가 값을 그대로 보여 줍니다.
@@ -255,6 +256,25 @@ python -m src.decision.monitoring_report \
 두 시점(ROC-AUC 0.861 → 0.844) 모두 기준 안입니다. 최종 평가 세계에서 기록된 ROC-AUC 0.857 은 관찰로만 덧붙였습니다.
 기준을 정한 순서와 전체 결과: [`docs/decisions/DR-222-monitoring-report.md`](docs/decisions/DR-222-monitoring-report.md)
 
+### 코호트 · 여정 보고서
+
+끝난 실행의 **관측 기록**(이벤트 · 고객 명부의 가입일 · 실험 배정표)으로 `cohort_journey.json` 과 잔존 곡선 그림
+`cohort_retention.png` 을 만드는 **별도 명령**입니다. `--mode full` 이 자동으로 만들지 않습니다. 모델을 학습하거나 평가하지 않고,
+읽는 기록이 그 실행이 남긴 것과 같은지(파일 지문 · 행 수) 먼저 대조합니다.
+
+```bash
+RUN_ID="SP-20261205-101500-ab12cd34"      # 예시 값 — 끝난 전체 실행(--mode full)의 번호로 바꿉니다
+python -m src.decision.cohort_report \
+  --results "results/sprint-v0/${RUN_ID}" \
+  --out "results/sprint-v0/${RUN_ID}/cohort_journey.json"
+```
+
+- 가입한 달이 같은 고객 묶음(코호트)마다 1 · 3 · 6 · 12개월 뒤 그 달에 주문한 고객의 비율. 관측 기간 밖의 달은 0 이 아니라 「관측 안 됨」.
+- 코호트별 이탈률 · 떠난 고객의 마지막 30일 행동 패턴 상위 5개 · 주요 행동 빈도 — 실험에서 쿠폰 · 메시지를 받은 고객은 뺍니다.
+- 가입 → 첫 구매 → 재구매 → 충성 → 이탈. 「충성」(주문 3회 이상)은 프로젝트에 정한 규칙이 없어 이 분석이 정한 가정입니다.
+
+정의와 하지 않은 것: [`docs/decisions/DR-221-cohort-journey.md`](docs/decisions/DR-221-cohort-journey.md)
+
 ### 테스트
 
 ```bash
@@ -294,6 +314,7 @@ pip install -r requirements.txt -r requirements-dev.txt && python3 -m unittest d
 | 6세그먼트 분류 결과 | 있음 | `results/…/segments_6plus.csv` |
 | 모니터링 리포트 | 있음 | `monitoring_report.json` — **별도 명령**: 끝난 실행의 기록에 [모니터링 보고서](#모니터링-보고서) 명령을 따로 돌려 만듭니다(실행이 자동으로 만들지 않음). 성능 추이는 기록된 두 시점뿐이고 새로 평가하지 않습니다 |
 | A/B 테스트 리포트 | 있음 | [`docs/ab_test_report.md`](docs/ab_test_report.md) |
+| 코호트 · 여정 분석(가입월 M1/M3/M6/M12 · 이탈 직전 30일 · 여정 단계) | 있음 | [별도 명령](#코호트--여정-보고서) `python -m src.decision.cohort_report` — `results/…/cohort_journey.json` · `cohort_retention.png`, 대시보드 `/sprint/cohort` |
 | Uplift 분석 문서 | 있음 | [`docs/uplift_analysis.md`](docs/uplift_analysis.md) |
 | SHAP Summary Plot | 있음 | `results/…/shap_summary.png` |
 

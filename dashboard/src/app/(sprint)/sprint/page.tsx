@@ -38,6 +38,7 @@ export default async function SprintOverviewPage() {
     "segments",
     "strategy_comparison",
     "ab_test",
+    "cohort_journey",
     "realism_report",
   ];
   const fileStates = await Promise.all(files.map(async (f) => ({ file: f, result: await loadSprint(f) })));
