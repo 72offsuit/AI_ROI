@@ -89,6 +89,15 @@ grep -rn '?? 0\|\|\| 0\|Number(\|parseFloat(\|toFixed(\|toLocaleString(' src   #
 M-06 §4.16 이 추가한다. **그 전까지 `ok`·`unconfirmed` 셀은 `계약 준비 중` 으로 렌더된다** (`src/lib/format/metric.ts`).
 **`m.value` 를 직접 포맷해 이 자리를 메우지 않는다** — 그 순간 DG-3 을 어기고 `?? 0` 이 따라온다.
 
+### 스프린트 결과 — 봉인 표시 (`sealed`)
+
+`sealed` 는 실행 루프가 모든 스프린트 결과 파일 머리에 **상수로** 쓰는 값이다(`src/orchestration/run_sprint.py` `_header` — #154 부터 `false`).
+GATE 기록에서 계산한 값이 아니고, 결과 파일에는 GATE 1 · 2 봉인 상태나 GATE 4 판정을 적는 칸이 없다. 그래서 화면은 `false` 를
+**「봉인 판정 기록 없음」** 으로만 적는다 — 「잠정 값」 · 「파라미터 · 라벨 확정 전」 · 「성능 주장에 쓰지 않는다」처럼 실행마다 사실이 다른
+단정을 붙이지 않고, 없는 상태 필드를 지어내지 않는다. **판정이 없다는 사실은 경고 톤(`provisional`)으로 계속 보인다** — 화면 머리 칩 ·
+개요 상자 모두. `true` 만 봉인이고, boolean 이 아니면 「sealed 표기 없음」이다. 사이드바는 파일을 읽지 않으므로 어느 실행의 봉인 상태도
+적지 않는다. 문구는 `src/lib/format/sprint-seal.ts` 한 곳에 있고 `npm run check:state-map` 이 검사한다.
+
 ### 스프린트 결과 — 불러온 모델 실행 (`--load-models`)
 
 최종 평가 실행처럼 **모델을 불러와 평가만 한 실행**은 `churn_eval` · `clv_eval` · `uplift_eval` 에 `models` · `selection` · `ate` 가 없고
