@@ -75,8 +75,9 @@ async function openLines(
   name: string,
   extension: "csv" | "jsonl",
   source: SprintSource,
+  dir: string,
 ): Promise<{ kind: "lines"; path: string; lines: AsyncIterable<string>; close: () => void } | Failure> {
-  const path = `${SPRINT_DIR}/${name}`;
+  const path = `${dir}/${name}`;
   if (dataFileName(name, extension) === null) {
     return { kind: "violation", source, path, message: `파일 이름이 허용 형식(이름.${extension})이 아닙니다.` };
   }
@@ -111,11 +112,15 @@ async function openLines(
  *
  * The scan stops as soon as every wanted id and every wanted class has been met; when a wanted id
  * is simply not in the file the whole file is read once and the id is absent from `rows`.
+ *
+ * `dir` is the folder the JSON file that named this file was read from (`pinSprintDir`) — the rows
+ * carry no run ID, so being in the same folder as that JSON is all that ties them to its run.
  */
 export async function loadSegmentRows(
   name: string,
   ids: ReadonlySet<string>,
   quadrants: readonly string[],
+  dir: string = SPRINT_DIR,
 ): Promise<SegmentRowsLoad> {
   const source = sprintSource();
   const rows = new Map<string, CsvRow>();
@@ -169,7 +174,7 @@ export async function loadSegmentRows(
     return { kind: "ok", source, path, columns, rows, firstByQuadrant };
   }
 
-  const opened = await openLines(name, "csv", source);
+  const opened = await openLines(name, "csv", source, dir);
   if (opened.kind !== "lines") return opened;
   const { path } = opened;
   let columns: string[] | null = null;
@@ -217,8 +222,16 @@ export async function loadSegmentRows(
  * `cate.jsonl` carries a customer once per scoring moment (the experiment's t1 and the strategy
  * comparison's t2), so the moment is part of the key: only rows whose `t0` equals the one the
  * segments file was built at are taken. Both strings come from the files and are compared as written.
+ *
+ * `dir` — see `loadSegmentRows`. The caller reads this file only after `uplift_eval.json`, which
+ * names it, has been shown to be of the same run as the customers (`runSupplement`).
  */
-export async function loadCateRows(name: string, ids: ReadonlySet<string>, t0: string): Promise<CateRowsLoad> {
+export async function loadCateRows(
+  name: string,
+  ids: ReadonlySet<string>,
+  t0: string,
+  dir: string = SPRINT_DIR,
+): Promise<CateRowsLoad> {
   const source = sprintSource();
   const rows = new Map<string, CateRow>();
 
@@ -245,7 +258,7 @@ export async function loadCateRows(name: string, ids: ReadonlySet<string>, t0: s
     return { kind: "ok", source, path, rows };
   }
 
-  const opened = await openLines(name, "jsonl", source);
+  const opened = await openLines(name, "jsonl", source, dir);
   if (opened.kind !== "lines") return opened;
   const { path } = opened;
   const needles = Array.from(ids, (id) => JSON.stringify(id));

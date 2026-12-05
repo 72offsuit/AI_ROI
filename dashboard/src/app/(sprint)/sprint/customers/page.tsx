@@ -8,11 +8,16 @@
  *   `pickCustomer` and is printed on the screen), or the address names the customer (`?a=`·`?b=`).
  * ★ The classes are predictions. No customer's own treatment effect was observed — the screen
  *   says so next to the cards, not in a tooltip (DG-14).
+ * ★ A card is a customer of `segments.json`. The explanation (`churn_eval.json`) and the per-arm
+ *   effects (`uplift_eval.json` → CATE file) are attached only when that file states the SAME run
+ *   ID as segments.json (`runSupplement`, #363 review) — the loader's "ok" does not establish that
+ *   when run_meta.json is missing or malformed. Otherwise the block shows the reason and no value.
+ *   Every file of one request is read from one run folder (`pinSprintDir`).
  */
 import type { Metadata } from "next";
 import Link from "next/link";
 
-import { loadSprint, sprintSource } from "@/lib/artifacts/sprint";
+import { loadSprint, pinSprintDir, sprintSource } from "@/lib/artifacts/sprint";
 import {
   loadCateRows,
   loadSegmentRows,
@@ -37,7 +42,7 @@ import {
   type CustomerPick,
   type IdParam,
 } from "@/lib/format/sprint-customers";
-import { blockState, type BlockState } from "@/lib/format/sprint-run";
+import { blockState, runSupplement, type BlockState } from "@/lib/format/sprint-run";
 import { BarChart } from "@/components/sprint/charts";
 import { Section, SprintGate, SprintHeader, TableWrap, TD, TDR, TH, THR } from "@/components/sprint/SprintFrame";
 import { StateChip } from "@/components/StateChip";
@@ -63,8 +68,16 @@ function refProblem(ref: DataFileRef | null | undefined, state: BlockState, key:
 
 type CateState =
   | { kind: "ok"; path: string; rows: Map<string, CateRow>; t0: string }
-  /** The CATE file was not read; `reason` says why. */
-  | { kind: "unavailable"; reason: string };
+  /**
+   * The CATE file was not read; `reason` says why. `refused` — uplift_eval.json, which names the
+   * file, was not shown to be of the same run as the customers (as opposed to a file that is absent).
+   */
+  | { kind: "unavailable"; reason: string; refused?: boolean };
+
+/** Chip words for a CATE block that is not drawn: "not used" (another or an unconfirmed run) is not "not there". */
+function cateAbsentLabel(cate: { refused?: boolean }): string {
+  return cate.refused === true ? "미표시 · 처치별 예상 효과를 쓰지 않았습니다" : "미생성 · 처치별 예상 효과를 읽지 못했습니다";
+}
 
 interface CardData {
   slot: "A" | "B";
@@ -82,10 +95,13 @@ export default async function CustomersPage({
 }) {
   const params = await searchParams;
   const source = sprintSource();
-  const [seg, churn, uplift] = await Promise.all([
-    loadSprint("segments"),
-    loadSprint("churn_eval"),
-    loadSprint("uplift_eval"),
+  // One run folder for the whole request: `latest` is a link the run loop re-points when a run
+  // finishes, and the per-customer rows carry no run ID that would reveal a switch mid-request.
+  const dir = pinSprintDir();
+  const [seg, churnLoad, upliftLoad] = await Promise.all([
+    loadSprint("segments", dir),
+    loadSprint("churn_eval", dir),
+    loadSprint("uplift_eval", dir),
   ]);
 
   // The customer file is named by segments.json. Without that file nothing says which file to read.
@@ -115,9 +131,19 @@ export default async function CustomersPage({
   }
   const segName = segRef?.file as string;
 
-  // Customers the run explained, in the run's own order.
-  const local: ShapLocal | null | undefined = churn.kind === "ok" ? churn.artifact.shap_local : undefined;
-  const localState: BlockState = churn.kind === "ok" ? blockState(local) : { kind: "absent" };
+  // The two files whose values are attached to a card. Each is used only through this gate: it is
+  // handed on when it states the same run ID as segments.json, and refused — with nothing of it
+  // reachable — when it does not or cannot be shown to (run_meta missing or malformed lets files of
+  // any run through the loader as "ok").
+  const churn = runSupplement(seg.artifact, churnLoad, { anchor: "segments.json", other: "churn_eval.json" });
+  const uplift = runSupplement(seg.artifact, upliftLoad, { anchor: "segments.json", other: "uplift_eval.json" });
+  const churnFile = churn.kind === "ok" ? churn.file : null;
+  const upliftFile = uplift.kind === "ok" ? uplift.file : null;
+
+  // Customers the run explained, in the run's own order — none when churn_eval.json was refused,
+  // so another run's list never decides who is shown either.
+  const local: ShapLocal | null | undefined = churnFile === null ? undefined : churnFile.shap_local;
+  const localState: BlockState = churnFile === null ? { kind: "absent" } : blockState(local);
   const explained: ShapLocalRow[] =
     localState.kind === "ok" && Array.isArray(local?.rows)
       ? local.rows.filter((r) => typeof r?.customer_id === "string" && r.customer_id.length > 0)
@@ -129,7 +155,7 @@ export default async function CustomersPage({
   const wanted = new Set(explainedOrder);
   for (const param of [paramA, paramB]) if (param.kind === "ok") wanted.add(param.id);
 
-  const segRows = await loadSegmentRows(segName, wanted, [QUADRANT_PERSUADABLE, QUADRANT_SLEEPING_DOG]);
+  const segRows = await loadSegmentRows(segName, wanted, [QUADRANT_PERSUADABLE, QUADRANT_SLEEPING_DOG], dir);
   if (segRows.kind !== "ok") {
     return (
       <div className="flex flex-col gap-lg">
@@ -167,11 +193,12 @@ export default async function CustomersPage({
   // Per-arm CATE of the shown customers, at the moment the segments file was built.
   const shownIds = new Set<string>();
   for (const c of cards) if (c.row !== undefined) shownIds.add(c.row.customer_id);
-  const cateRef = uplift.kind === "ok" ? uplift.artifact.cate_file : undefined;
+  const cateRef = upliftFile === null ? undefined : upliftFile.cate_file;
   const indexTime = seg.artifact.index_time;
   let cate: CateState;
   if (uplift.kind !== "ok") {
-    cate = { kind: "unavailable", reason: `uplift_eval.json 을 읽을 수 없습니다(${uplift.kind}) — CATE 파일 이름을 알 수 없습니다.` };
+    // Not read at all: the CATE file is named by uplift_eval.json, and that file was refused.
+    cate = { kind: "unavailable", refused: true, reason: `처치별 예상 효과 파일을 읽지 않았습니다 — ${uplift.why}.` };
   } else {
     const problem = refProblem(cateRef, blockState(cateRef), "uplift_eval.json 의 cate_file", "jsonl");
     if (problem !== null) {
@@ -181,7 +208,7 @@ export default async function CustomersPage({
     } else if (shownIds.size === 0) {
       cate = { kind: "unavailable", reason: "보일 고객이 없습니다." };
     } else {
-      const loaded = await loadCateRows(cateRef?.file as string, shownIds, indexTime);
+      const loaded = await loadCateRows(cateRef?.file as string, shownIds, indexTime, dir);
       cate =
         loaded.kind === "ok"
           ? { kind: "ok", path: loaded.path, rows: loaded.rows, t0: indexTime }
@@ -192,7 +219,7 @@ export default async function CustomersPage({
     }
   }
 
-  const outcome = uplift.kind === "ok" ? outcomeName(uplift.artifact.primary_outcome, uplift.artifact.outcome_window_days) : null;
+  const outcome = upliftFile === null ? null : outcomeName(upliftFile.primary_outcome, upliftFile.outcome_window_days);
   const cateOf = (c: CardData, arm: string): number | null => {
     if (cate.kind !== "ok" || c.row === undefined) return null;
     const value = cate.rows.get(c.row.customer_id)?.[`cate_${arm}`];
@@ -223,7 +250,8 @@ export default async function CustomersPage({
             cate={cate}
             local={local}
             localState={localState}
-            churnKind={churn.kind}
+            shapRefusal={churn.kind === "refused" ? churn.why : null}
+            listSearched={explainedOrder.length > 0}
             cateOf={(arm) => cateOf(c, arm)}
           />
         ))}
@@ -238,7 +266,7 @@ export default async function CustomersPage({
       >
         {cate.kind !== "ok" ? (
           <>
-            <StateChip state="not_run" label="미생성 · 처치별 예상 효과를 읽지 못했습니다" />
+            <StateChip state="not_run" label={cateAbsentLabel(cate)} />
             <p className="text-body-sm text-text">{cate.reason}</p>
           </>
         ) : (
@@ -277,8 +305,14 @@ export default async function CustomersPage({
             분류가 무엇이든 그대로 보입니다.
           </li>
           <li>
-            고객별 파일({segName} · CATE 파일)에는 run_id 가 없습니다. 이 화면은 run_id 가 확인된 segments.json · uplift_eval.json 이
-            이름을 적은, 같은 폴더의 파일만 읽습니다.
+            카드는 segments.json 의 고객입니다. 개별 설명(churn_eval.json)과 처치별 예상 효과(uplift_eval.json 이 이름을 적은 CATE
+            파일)는 그 파일에 segments.json 과 같은 실행 ID(run_id)가 적혀 있을 때만 카드에 붙입니다. 적혀 있지 않거나 다르면 그
+            자리에 사유를 적고 값은 보이지 않습니다.
+          </li>
+          <li>
+            고객별 파일({segName} · CATE 파일)에는 run_id 가 없습니다. 그래서 요청마다 실행 폴더를 한 번 정하고(이번 요청:{" "}
+            <code className="font-mono">{source === "mock" ? "목업 — 폴더를 읽지 않음" : dir}</code>), segments.json ·
+            uplift_eval.json 과 그 파일들이 이름을 적은 고객별 파일을 모두 그 폴더에서 읽습니다.
           </li>
           <li>처치 이름(배송비 면제 등)은 config/economic_config.yaml 기준이고, 결과 파일에는 코드(T1~T4)만 있습니다.</li>
         </ul>
@@ -311,7 +345,11 @@ export default async function CustomersPage({
           <div>
             <dt className="text-caption text-text-secondary">uplift_eval.json · cate_file.note</dt>
             <dd>
-              <Txt text={cateRef?.note} />
+              {uplift.kind === "refused" ? (
+                <span className="text-(--obs-absent-ink)">싣지 않음 — {uplift.why}</span>
+              ) : (
+                <Txt text={cateRef?.note} />
+              )}
             </dd>
           </div>
         </dl>
@@ -347,14 +385,18 @@ function CustomerCard({
   cate,
   local,
   localState,
-  churnKind,
+  shapRefusal,
+  listSearched,
   cateOf,
 }: {
   card: CardData;
   cate: CateState;
   local: ShapLocal | null | undefined;
   localState: BlockState;
-  churnKind: string;
+  /** Why churn_eval.json was not used at all (not shown to be of this run), or null when it was. */
+  shapRefusal: string | null;
+  /** Whether a usable explained-customer list existed to pick from. */
+  listSearched: boolean;
   cateOf: (arm: string) => number | null;
 }) {
   const { slot, pick, row } = card;
@@ -408,7 +450,7 @@ function CustomerCard({
         <p className="text-body-sm text-text">
           고객 ID <code className="font-mono">{row.customer_id}</code> · 4분면 <Txt text={quadrant} className="font-mono" />
         </p>
-        <p className="text-caption text-text-secondary">{pickRuleSentence(pick.rule, card.wanted)}</p>
+        <p className="text-caption text-text-secondary">{pickRuleSentence(pick.rule, card.wanted, listSearched)}</p>
       </div>
 
       <TableWrap label={`${heading} 예측 요약`}>
@@ -459,7 +501,7 @@ function CustomerCard({
       <h3 className="text-label-md text-text">쿠폰 종류별 예상 효과(CATE)</h3>
       {cate.kind !== "ok" ? (
         <>
-          <StateChip state="not_run" label="미생성 · 처치별 예상 효과를 읽지 못했습니다" />
+          <StateChip state="not_run" label={cateAbsentLabel(cate)} />
           <p className="text-body-sm text-text">{cate.reason}</p>
         </>
       ) : !cate.rows.has(row.customer_id) ? (
@@ -500,18 +542,23 @@ function CustomerCard({
       )}
 
       <h3 className="text-label-md text-text">예측 이유 — 떠날 확률을 움직인 상위 Feature</h3>
-      {explained === undefined ? (
+      {explained === undefined && shapRefusal !== null ? (
+        <>
+          <StateChip state="not_run" label="미표시 · 개별 설명을 쓰지 않았습니다" />
+          <p className="text-body-sm text-text">
+            개별 설명(churn_eval.json 의 shap_local)을 이 카드에 붙이지 않았습니다 — {shapRefusal}.
+          </p>
+        </>
+      ) : explained === undefined ? (
         <>
           <StateChip state="not_run" label="개별 설명 없음 · 이 고객은 실행이 설명을 남긴 목록에 없습니다" />
           <p className="text-body-sm text-text">
-            {churnKind !== "ok"
-              ? `churn_eval.json 을 읽을 수 없습니다(${churnKind}).`
-              : localState.kind === "absent"
-                ? "이 실행의 churn_eval.json 에 개별 설명(shap_local)이 없습니다."
-                : localState.kind === "not_ok"
-                  ? `개별 설명(shap_local) 상태 ${localState.status}${localState.reason === null ? "" : ` — ${localState.reason}`}`
-                  : null}
-            {churnKind === "ok" && localState.kind === "ok" ? (
+            {localState.kind === "absent"
+              ? "이 실행의 churn_eval.json 에 개별 설명(shap_local)이 없습니다."
+              : localState.kind === "not_ok"
+                ? `개별 설명(shap_local) 상태 ${localState.status}${localState.reason === null ? "" : ` — ${localState.reason}`}`
+                : null}
+            {localState.kind === "ok" ? (
               <>
                 실행은 <Txt text={local?.population} className="font-mono" /> <Val text={fmtInt(local?.n_pool)} />명 가운데{" "}
                 <Val text={fmtInt(local?.n)} />명에게만 개별 설명을 남겼습니다(누구에게 남길지는 실행이 정했습니다). 이 고객은 그 안에

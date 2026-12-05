@@ -112,6 +112,8 @@ M-06 §4.16 이 추가한다. **그 전까지 `ok`·`unconfirmed` 셀은 `계약
 | 규칙 | 내용 |
 |---|---|
 | **누구를 보일지는 파일 순서가 정한다** | ① 주소(`?a=` · `?b=`)가 고객을 지정했으면 그 고객 ② 아니면 `churn_eval.shap_local.rows` 의 순서로 처음 나오는 해당 분류 고객 ③ 그 목록에 없으면 고객 파일의 순서로 처음 나오는 해당 분류 고객. **점수를 비교해 고르지 않는다** — 그것은 계산(DG-3)이자 결과를 본 뒤의 선별이다. 규칙 문장을 화면에 적는다 |
+| **같은 실행의 값만 카드에 붙인다** | 카드는 `segments.json` 의 고객이다. 개별 설명(`churn_eval.json`)과 처치별 예상 효과(`uplift_eval.json` → CATE 파일)는 **그 파일과 `segments.json` 에 비어 있지 않은 같은 `run_id` 가 적혀 있을 때만** 붙인다(`runSupplement` — `abSupplement` 와 같은 규칙 `runMatch`). 미확인 · 불일치면 그 블록에 사유를 적고 값은 그리지 않으며, 다른 실행의 개별 설명 목록은 「누구를 보일지」도 정하지 못한다. ★ **읽기 계층의 "ok" 를 같은 실행의 증거로 쓰지 않는다** — `run_meta.json` 이 없거나 깨져 있으면 읽기 계층은 대조 없이 통과시킨다(`runMetaVerdict` → `unchecked`). 화면에서 `run_id` 를 직접 비교하지 않는다 |
+| **한 요청은 한 실행 폴더에서 읽는다** | `latest` 는 실행이 끝날 때 바뀌는 링크다. 화면은 요청마다 `pinSprintDir()` 를 **한 번** 불러 실제 실행 폴더를 정하고, 그 요청의 모든 읽기(`loadSprint` · `loadSegmentRows` · `loadCateRows`)에 그 폴더를 넘긴다 — 고객별 줄에는 `run_id` 가 없어 도중에 바뀌면 드러나지 않는다. 화이트리스트는 그대로다(`pinArtifactDir` 가 `resolveArtifactPath` 를 지난다 · `npm run check:isolation`) |
 | **JSON 이 이름을 적은 파일만 읽는다** | 고객 파일은 `segments.json` 의 `segments_file.file`, CATE 파일은 `uplift_eval.json` 의 `cate_file.file`. 이름은 `dataFileName()`(맨 이름 · 확장자)과 `resolveArtifactPath()`(`results/` 화이트리스트)를 둘 다 지난다. CATE 는 `t0` 가 `segments.index_time` 과 같은 행만 |
 | **보일 행만 읽는다** | 5만 줄 파일을 줄 단위로 흘려 읽고 필요한 고객의 줄만 해석한다(`src/lib/artifacts/sprint-customers.ts`). 집계 · 정렬 · 검색 화면을 만들지 않는다 — 고객 목록 · 검색 상자는 범위 밖이다 |
 | **빈 칸은 결손이다** | CSV 의 빈 칸은 `csvNum()` 가 `null` 로 돌려 「계산 불가」로 그린다. 문자열을 숫자로 바꾸는 흔한 방법은 빈 칸을 0 으로 만든다(DG-9) |

@@ -214,11 +214,23 @@ export function pickCustomer(options: {
   return { kind: "none" };
 }
 
-/** The printed sentence of a pick rule — the reader must be able to see how a customer got here. */
-export function pickRuleSentence(rule: "url" | "explained-first" | "file-first", quadrant: string): string {
+/**
+ * The printed sentence of a pick rule — the reader must be able to see how a customer got here.
+ *
+ * `listSearched` is false when the screen had no explained-customer list it was allowed to use:
+ * the run kept none, or `churn_eval.json` could not be shown to be of the same run (`runSupplement`).
+ * "The list has no customer of this class" would then be a claim about a list nobody looked at.
+ */
+export function pickRuleSentence(
+  rule: "url" | "explained-first" | "file-first",
+  quadrant: string,
+  listSearched: boolean,
+): string {
   if (rule === "url") return "주소의 고객 ID 로 지정한 고객입니다.";
   if (rule === "explained-first") {
     return `실행이 개별 설명을 남긴 고객 목록(churn_eval.shap_local)에서, 파일 순서로 처음 나오는 ${quadrant} 고객입니다.`;
   }
-  return `고객 파일의 순서로 처음 나오는 ${quadrant} 고객입니다 — 개별 설명 목록에는 이 분류의 고객이 없습니다.`;
+  return listSearched
+    ? `고객 파일의 순서로 처음 나오는 ${quadrant} 고객입니다 — 개별 설명 목록에는 이 분류의 고객이 없습니다.`
+    : `고객 파일의 순서로 처음 나오는 ${quadrant} 고객입니다 — 이 화면이 쓸 수 있는 개별 설명 목록이 없습니다.`;
 }

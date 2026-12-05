@@ -25,8 +25,8 @@
  */
 import { readFile } from "node:fs/promises";
 
-import { sprintImageName } from "../format/sprint-run";
-import { resolveArtifactPath } from "./paths";
+import { runMetaVerdict, sprintImageName } from "../format/sprint-run";
+import { pinArtifactDir, resolveArtifactPath } from "./paths";
 import type { RunMeta, SprintFileName, SprintFiles } from "./sprint-types";
 
 import mockRunMeta from "../../../fixtures/sprint-v0/run_meta.json";
@@ -118,13 +118,38 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function pathOf(file: SprintFileName, source: SprintSource): string {
-  return source === "mock" ? `${mockSet().dir}/${file}.json` : `${SPRINT_DIR}/${file}.json`;
+/**
+ * The run folder `latest` points at right now, as a results-relative path — resolved ONCE so that
+ * a request which reads several files reads all of them from the same folder (#363 review).
+ *
+ * `latest` is a symlink the run loop re-points atomically when a run finishes. Read through the
+ * link file by file, a request that straddles that moment gets files of two runs; the JSON files
+ * would give that away by their `run_id`, the per-customer CSV · JSONL rows cannot. A screen that
+ * joins files therefore calls this once and hands the result to every loader of the request.
+ *
+ * ★ When `latest` is a real directory (the run loop's fallback where links cannot be made: it
+ *   copies the files in), there is nothing to follow and the path comes back unchanged — a copy
+ *   rewritten in place mid-request is not covered. The `run_id` comparison of `runSupplement` still is.
+ * ★ Never turns an error into a different one: if the link cannot be resolved (absent, or it
+ *   leaves `results/`), the `latest` path is returned and each read reports what it reports today.
+ * ★ Mock mode reads nothing from disk, so there is nothing to pin.
+ */
+export function pinSprintDir(): string {
+  if (sprintSource() === "mock") return SPRINT_DIR;
+  try {
+    return pinArtifactDir(SPRINT_DIR);
+  } catch {
+    return SPRINT_DIR;
+  }
 }
 
-async function readRaw(file: SprintFileName, source: SprintSource): Promise<unknown | undefined> {
+function pathOf(file: SprintFileName, source: SprintSource, dir: string): string {
+  return source === "mock" ? `${mockSet().dir}/${file}.json` : `${dir}/${file}.json`;
+}
+
+async function readRaw(file: SprintFileName, source: SprintSource, dir: string): Promise<unknown | undefined> {
   if (source === "mock") return mockSet().files[file];
-  const relative = pathOf(file, source);
+  const relative = pathOf(file, source, dir);
   let text: string;
   try {
     text = await readFile(resolveArtifactPath(relative), "utf8");
@@ -137,11 +162,15 @@ async function readRaw(file: SprintFileName, source: SprintSource): Promise<unkn
 }
 
 /** Steps 1 and 2 for one file, without the run_id comparison. */
-async function loadOne<K extends SprintFileName>(file: K, source: SprintSource): Promise<SprintLoad<K>> {
-  const path = pathOf(file, source);
+async function loadOne<K extends SprintFileName>(
+  file: K,
+  source: SprintSource,
+  dir: string = SPRINT_DIR,
+): Promise<SprintLoad<K>> {
+  const path = pathOf(file, source, dir);
   let raw: unknown | undefined;
   try {
-    raw = await readRaw(file, source);
+    raw = await readRaw(file, source, dir);
   } catch (error) {
     return { kind: "violation", source, path, message: (error as Error).message };
   }
@@ -170,18 +199,29 @@ export async function loadRunMeta(): Promise<SprintLoad<"run_meta">> {
  * Loads one file and, for pipeline files, checks it belongs to the same run as
  * `run_meta.json`. If run_meta itself is absent the comparison cannot be made; the file
  * is still shown, and the page header says run_meta is 미생성.
+ *
+ * ★ "ok" therefore does NOT mean "of the same run as the other files" — with run_meta missing or
+ *   malformed nothing was compared (`runMetaVerdict` → "unchecked"). A screen that puts values of
+ *   two files together compares the two files itself (`abSupplement` · `runSupplement`).
+ *
+ * `dir` is the folder to read from — `latest` unless the caller pinned the request to the run
+ * folder behind it (`pinSprintDir`). run_meta.json is read from the same folder.
  */
-export async function loadSprint<K extends SprintFileName>(file: K): Promise<SprintLoad<K>> {
+export async function loadSprint<K extends SprintFileName>(
+  file: K,
+  dir: string = SPRINT_DIR,
+): Promise<SprintLoad<K>> {
   const source = sprintSource();
-  const result = await loadOne(file, source);
+  const result = await loadOne(file, source, dir);
   if (result.kind !== "ok" || file === "run_meta" || !RUN_FILES.has(file)) return result;
 
-  const meta = await loadOne("run_meta", source);
-  if (meta.kind !== "ok") return result;
-  const expected = (meta.artifact as RunMeta).run_id;
-  const found = (result.artifact as { run_id: string }).run_id;
-  if (expected !== found) {
-    return { kind: "run-id-mismatch", source, path: result.path, expected, found };
+  const meta = await loadOne("run_meta", source, dir);
+  const verdict = runMetaVerdict(
+    meta.kind === "ok" ? { kind: "ok", artifact: meta.artifact as RunMeta } : { kind: meta.kind },
+    (result.artifact as { run_id?: unknown }).run_id,
+  );
+  if (verdict.kind === "mismatch") {
+    return { kind: "run-id-mismatch", source, path: result.path, expected: verdict.expected, found: verdict.found };
   }
   return result;
 }

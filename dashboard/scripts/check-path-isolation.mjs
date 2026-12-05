@@ -20,7 +20,7 @@
  *   survived review.
  */
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -39,7 +39,7 @@ symlinkSync(join(hidden, "secret.json"), join(results, "measurement", "leak.json
 symlinkSync(hidden, join(results, "escape"));
 
 process.env.AIROI_RESULTS_DIR = results;
-const { resolveArtifactPath, IsolationError } = await import(
+const { resolveArtifactPath, pinArtifactDir, IsolationError } = await import(
   "../src/lib/artifacts/paths.ts"
 );
 
@@ -89,9 +89,47 @@ rejects("절대 경로", "/etc/passwd");
 rejects("results/ 접두사 없음", "measurement/x.json");
 rejects("data/processed (C1 미게시)", "data/processed/x.json");
 
+// ── 실행 폴더 고정 (#363 리뷰) ────────────────────────────────────────────
+// `sprint-v0/latest` 는 실행이 끝날 때 다른 실행으로 바뀌는 링크다. 한 요청이 여러 파일을 링크를 거쳐
+// 차례로 읽으면 앞 파일과 뒤 파일이 서로 다른 실행의 것일 수 있다 — 고객별 줄에는 실행 ID 가 없어 드러나지도
+// 않는다. `pinArtifactDir` 는 링크를 한 번만 따라가 실제 폴더 경로를 돌려준다. 화이트리스트는 그대로다.
+function pins(name, action) {
+  action();
+  passed += 1;
+  console.log(`PASS  고정  ${name}`);
+}
+
+const sprint = join(results, "sprint-v0");
+mkdirSync(join(sprint, "SP-1"), { recursive: true });
+mkdirSync(join(sprint, "SP-2"), { recursive: true });
+mkdirSync(join(sprint, "copied"), { recursive: true });
+symlinkSync("SP-1", join(sprint, "latest"));
+
+pins("링크는 지금 가리키는 실행 폴더로", () => {
+  assert.equal(pinArtifactDir("results/sprint-v0/latest"), "results/sprint-v0/SP-1");
+});
+pins("고정한 뒤 링크가 바뀌어도 읽는 폴더는 그대로", () => {
+  const pinned = pinArtifactDir("results/sprint-v0/latest");
+  // 실행 루프와 같은 방식: 새 링크를 만들어 원자적으로 바꾼다.
+  symlinkSync("SP-2", join(sprint, ".latest-next"));
+  renameSync(join(sprint, ".latest-next"), join(sprint, "latest"));
+  assert.ok(resolveArtifactPath(`${pinned}/segments.json`).endsWith(join("sprint-v0", "SP-1", "segments.json")));
+  assert.ok(resolveArtifactPath("results/sprint-v0/latest/segments.json").endsWith(join("latest", "segments.json")));
+  assert.equal(pinArtifactDir("results/sprint-v0/latest"), "results/sprint-v0/SP-2"); // 다음 요청은 새 실행
+});
+pins("링크가 아닌 실제 폴더 · 아직 없는 폴더는 그대로", () => {
+  assert.equal(pinArtifactDir("results/sprint-v0/copied"), "results/sprint-v0/copied");
+  assert.equal(pinArtifactDir("results/sprint-v0/absent"), "results/sprint-v0/absent");
+});
+pins("results/ 밖을 가리키는 링크는 고정하지 않고 거부", () => {
+  assert.throws(() => pinArtifactDir("results/escape"), IsolationError);
+  assert.throws(() => pinArtifactDir("results/../data/hidden"), IsolationError);
+  assert.throws(() => pinArtifactDir("/etc"), IsolationError);
+});
+
 // ── 검사 자체가 비어 있지 않은지 ─────────────────────────────────────────
 // 0 건을 검사하고 통과하는 것이 이 저장소가 반복해 겪은 실패 양식이다.
-assert.ok(passed >= 10, `검사 건수가 ${passed} 건이다 — 벡터가 사라졌다`);
+assert.ok(passed >= 14, `검사 건수가 ${passed} 건이다 — 벡터가 사라졌다`);
 
 rmSync(sandbox, { recursive: true, force: true });
 console.log(`\n${passed} 건 통과 — DB-014 런타임 강제가 살아 있다.`);
