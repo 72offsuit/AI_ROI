@@ -20,7 +20,7 @@ import {
   actionFor,
   formatMetricValue,
 } from "../src/lib/format/metric.ts";
-import { fmtPp, fmtSigned, outcomeName } from "../src/lib/format/sprint.ts";
+import { fmtId, fmtPp, fmtSigned, outcomeName } from "../src/lib/format/sprint.ts";
 import { readFileSync } from "node:fs";
 
 import {
@@ -198,6 +198,19 @@ ok("missing outcome -> null label, never 이탈률", () => {
   for (const n of [undefined, null, "", "  ", 0, {}]) {
     assert.deepEqual(outcomeName(n, 42), { label: null, kind: "missing" });
   }
+});
+
+/* ── Identifiers are not quantities (2026-12-06) ── seed 20260910 was shown as "20,260,910". */
+ok("fmtId: a seed prints as digits only, never with a thousands separator", () => {
+  assert.equal(fmtId(20260910), "20260910");
+  assert.equal(fmtId(42), "42");
+  assert.equal(fmtId(0), "0");
+  for (const v of [null, undefined, "20260910", 1.5, NaN, Infinity]) assert.equal(fmtId(v), null, String(v));
+});
+ok("fmtId: the overview's seed cell uses fmtId, not fmtInt (wiring)", () => {
+  const page = readFileSync(new URL("../src/app/(sprint)/sprint/page.tsx", import.meta.url), "utf8");
+  assert.ok(page.includes("fmtId(meta.artifact.seed)"), "개요의 seed 칸이 fmtId 를 쓰지 않는다");
+  assert.ok(!page.includes("fmtInt(meta.artifact.seed)"), "개요의 seed 칸이 천 단위 쉼표로 찍힌다");
 });
 
 /* ── Loaded-model runs (DR-147-loaded-model-run-display) ────────────────────

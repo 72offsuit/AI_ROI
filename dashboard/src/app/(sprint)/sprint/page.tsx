@@ -9,7 +9,7 @@ import Link from "next/link";
 
 import { loadRunMeta, loadSprint, SPRINT_DIR, sprintSource } from "@/lib/artifacts/sprint";
 import type { SprintFileName } from "@/lib/artifacts/sprint-types";
-import { fmtInt, fmtSeconds } from "@/lib/format/sprint";
+import { fmtId, fmtInt, fmtSeconds } from "@/lib/format/sprint";
 import { StateChip } from "@/components/StateChip";
 import { Section, SprintGate, SprintHeader, TableWrap, TD, TDR, TH, THR } from "@/components/sprint/SprintFrame";
 import { SPRINT_ROUTES } from "@/components/sprint/routes";
@@ -69,7 +69,7 @@ export default async function SprintOverviewPage() {
             <dl className="grid grid-cols-1 gap-x-base gap-y-sm md:grid-cols-3">
               {[
                 ["run_id", <code key="r" className="font-mono text-body-md break-all">{meta.artifact.run_id}</code>],
-                ["seed", <Val key="s" text={fmtInt(meta.artifact.seed)} />],
+                ["seed", <Val key="s" text={fmtId(meta.artifact.seed)} />],
                 ["고객 수 N", <Val key="n" text={fmtInt(meta.artifact.N)} />],
                 ["profile", <Txt key="p" text={meta.artifact.profile} />],
                 ["simulator_version", <Txt key="v" text={meta.artifact.simulator_version} />],
