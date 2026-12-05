@@ -26,7 +26,9 @@ ML 고객별 점수는 원래 실행이 저장하지 않았다. 구간 · 평균
 **다시 적합한 점수**다 — ROC-AUC 가 기록과 같을 때만 쓰지만, 그것이 점수 배열이 같다는 증명은 아니다.
 
 이 스크립트가 잰 검증 ROC-AUC 중 하나라도 0.95 를 넘으면 결과를 내지 않는다 — 출력 폴더를 만들지 않고 ``<출력>.aborted/`` 에
-중단 기록만 남긴 뒤 종료 코드 3 으로 끝난다.
+중단 기록만 남긴 뒤 종료 코드 3 으로 끝난다. 다시 적합한 ML 의 점수는 **채택되지 않은 시도까지** 모두 본다(LSTM 학습 전에 먼저).
+``churn_eval.json`` 에 ``best_params`` · ``seed`` 기록이 없으면 다시 적합하지 않고 재현 판정을 보류한다(빈 설정 ``{}`` 을 명시한
+기록과 구분한다).
 
     python scripts/dl_reference_comparison.py --results <결과 폴더> --feature-store <Feature Store 폴더> \\
         --raw-root <raw/main> --run-id <RUN_ID> --out <새 출력 폴더>
@@ -112,6 +114,11 @@ def guard_development_run(run_meta: dict, run_id: str, churn_eval: dict | None =
               "churn_eval.json 이 불러온 모델 실행의 모양이다 — 받지 않는다")
         _need(churn_eval.get("selection_basis") == "temporal_validation" and isinstance(churn_eval.get("models"), list),
               "churn_eval.json 에 시간 순서 검증으로 고른 기록이 없다")
+        chosen = churn_eval.get("best_proposed")
+        _need(isinstance(chosen, str) and any(isinstance(m, dict) and m.get("name") == chosen
+                                              and isinstance((m.get("temporal_validation") or {}).get("roc_auc"), float)
+                                              for m in churn_eval["models"]),
+              "churn_eval.json 에 선택 모델(best_proposed)과 그 시간 순서 검증 점수 기록이 없다")
 
 
 def verify_run_lineage(run_meta: dict, results: Path, feature_root: Path, tables) -> dict:
@@ -356,7 +363,7 @@ def verdict(difference: dict | None, point_diff: float, hold_reason: str | None 
         text = ("ML 이 높다" if high < 0 else "LSTM 이 높다" if low > 0 else "구분되지 않는다")
         return {"basis": "DeLong 95% 구간", "text": text}
     text = "ML 이 높다" if point_diff < -0.005 else "LSTM 이 높다" if point_diff > 0.005 else "비슷하다"
-    return {"basis": "점 차이 ±0.005(구간 없음 — ML 고객별 점수를 재현하지 못했다)", "text": text}
+    return {"basis": "점 차이 ±0.005(구간 없음 — 다시 적합한 ML 고객별 점수를 쓰지 못했다)", "text": text}
 
 
 def cover_exactly(frame, ids, name: str):
@@ -404,8 +411,16 @@ def reproduce_ml(churn_eval: dict, feature_root: Path, train_ids, validation_ids
     from src.decision import churn, feature_store
     from src.decision.features.sprint_table import model_columns
 
-    name, params, seed = churn_eval["best_proposed"], churn_eval.get("best_params") or {}, churn_eval["seed"]
+    name = churn_eval["best_proposed"]
     recorded = next(m for m in churn_eval["models"] if m["name"] == name)["temporal_validation"]
+    # 「명시적으로 기록한 빈 설정({})」과 「기록 누락」은 다르다 — 누락이면 어떤 설정으로 적합했는지 모르므로 재현을 판정하지 않는다.
+    missing = [key for key, ok in (("best_params", isinstance(churn_eval.get("best_params"), dict)),
+                                   ("seed", type(churn_eval.get("seed")) is int)) if not ok]
+    if missing:
+        return {"status": "withheld", "name": name, "recorded_roc_auc": recorded["roc_auc"], "attempts": [],
+                "scope": ML_SCORE_SCOPE,
+                "reason": f"churn_eval.json 에 {' · '.join(missing)} 기록이 없다 — 기록된 설정을 알 수 없어 다시 적합하지 않고 재현 판정을 보류한다"}, None
+    params, seed = dict(churn_eval["best_params"]), churn_eval["seed"]
     xp_all = feature_store.read_table(feature_root, "features_t_prior")
     x1_all = feature_store.read_table(feature_root, "features_t1")
     xp_rows = cover_exactly(xp_all, train_ids, "features_t_prior")
@@ -447,6 +462,12 @@ def aligned(validation_ids, **columns):
         frame[name] = series.loc[list(validation_ids)].to_numpy(dtype=float)
     _need(not frame.isna().any().any(), "고객별 점수에 빈 값이 있다")
     return frame
+
+
+def ml_attempt_scores(ml_report: dict, chosen: str) -> dict:
+    """다시 적합한 ML 의 **모든 시도** 검증 ROC-AUC — 채택됐는지와 무관하게 중단 검사에 넣는다(#364 2차 리뷰)."""
+    return {f"ml_{chosen}_refit_attempt[{attempt['row_order']}]": attempt["roc_auc"]
+            for attempt in ml_report.get("attempts") or []}
 
 
 def leak_check(scores: dict, threshold: float = LEAK_AUC) -> dict:
@@ -540,15 +561,18 @@ def run_reference(*, results: Path, feature_root: Path, raw_root: Path, run_id: 
     log(f"      끝 ({time.perf_counter() - started:.0f}s)")
 
     ml_report, ml_score = ({"status": "not_run", "reason": "--no-ml-reproduction", "scope": ML_SCORE_SCOPE}, None)
-    if reproduce and not population["comparable"]:
-        ml_report = {"status": "not_run", "reason": population["reason"], "scope": ML_SCORE_SCOPE}
-        log(f"[3/5] ML 재현 건너뜀 — {population['reason']}")
-    elif reproduce:
-        log("[3/5] 기록된 ML 선택 모델 재현")
-        ml_report, ml_score = reproduce_ml(churn_eval, feature_root, train_ids, validation_ids, y_train, y_validation)
-        log(f"      {ml_report['status']} — {ml_report['attempts']}")
-
     try:
+        if reproduce and not population["comparable"]:
+            ml_report = {"status": "not_run", "reason": population["reason"], "scope": ML_SCORE_SCOPE}
+            log(f"[3/5] ML 재현 건너뜀 — {population['reason']}")
+        elif reproduce:
+            log("[3/5] 기록된 ML 선택 모델 재현")
+            ml_report, ml_score = reproduce_ml(churn_eval, feature_root, train_ids, validation_ids, y_train, y_validation)
+            log(f"      {ml_report['status']} — {ml_report.get('attempts') or ml_report.get('reason')}")
+        # 채택되지 않은 시도의 점수도 이 실행이 잰 검증 ROC-AUC 다 — LSTM 을 학습하기 전에 먼저 본다.
+        ml_attempts = ml_attempt_scores(ml_report, chosen)
+        if ml_attempts:
+            leak_check(ml_attempts)
         with atomic_artifact_directory(out) as staging:
             lstm, predictions = {"strict": {}, "protocol": {}}, {}
             for seed in seeds:
@@ -583,7 +607,8 @@ def run_reference(*, results: Path, feature_root: Path, raw_root: Path, run_id: 
             if ml_score is not None:
                 predictions[f"ml_{chosen}_refit"] = ml_score
             frame = aligned(validation_ids, **predictions)
-            checked = {**{f"lstm_strict_seed{s}": v["roc_auc"] for s, v in lstm["strict"].items()},
+            checked = {**ml_attempts,
+                       **{f"lstm_strict_seed{s}": v["roc_auc"] for s, v in lstm["strict"].items()},
                        **{f"lstm_protocol_seed{s}": v["roc_auc"] for s, v in lstm["protocol"].items()}}
             difference = ensemble = None
             if ml_score is not None:
@@ -634,8 +659,10 @@ def run_reference(*, results: Path, feature_root: Path, raw_root: Path, run_id: 
             (staging / "dl_reference_comparison.json").write_text(
                 json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2), encoding="utf-8")
     except LeakStop as stop:
+        exceeded = {name: value if isinstance(value, float) and math.isfinite(value) else str(value)
+                    for name, value in stop.offenders.items()}
         folder = write_aborted(out, {"kind": KIND, "status": "aborted_leak_investigation", "official": False,
-                                     "run_id": run_id, "threshold": stop.threshold, "exceeded": stop.offenders,
+                                     "run_id": run_id, "threshold": stop.threshold, "exceeded": exceeded,
                                      "notice": "검증 ROC-AUC 가 기준을 넘어 결과를 내지 않았다 — 비교 결과 · 예측 · 모델을 게시하지 않는다",
                                      "record": RECORD})
         log(f"중단 기록: {folder}")

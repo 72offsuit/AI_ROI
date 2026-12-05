@@ -88,9 +88,13 @@ class Guards(unittest.TestCase):
                 self.assertIn("확인할 수 없", str(caught.exception))
 
     def test_churn_eval_must_be_the_trained_run(self):
-        ref.guard_development_run(_bare_meta(), RUN_ID, _churn_eval())
-        for bad in (_churn_eval(run_id="SP-OTHER"), _churn_eval(model_source="loaded (재학습 없음)"),
-                    _churn_eval(selection_basis="random_cv")):
+        models = [{"name": "hist_gb", "temporal_validation": {"roc_auc": 0.6}}]
+        ref.guard_development_run(_bare_meta(), RUN_ID, _churn_eval(models=models))
+        for bad in (_churn_eval(models=models, run_id="SP-OTHER"),
+                    _churn_eval(models=models, model_source="loaded (재학습 없음)"),
+                    _churn_eval(models=models, selection_basis="random_cv"),
+                    _churn_eval(models=[]),                                   # 선택 모델의 기록이 없다
+                    _churn_eval(models=models, best_proposed=None)):
             with self.subTest(bad=sorted(bad)):
                 with self.assertRaises(ref.ReferenceError):
                     ref.guard_development_run(_bare_meta(), RUN_ID, bad)
@@ -226,6 +230,72 @@ class Cohorts(unittest.TestCase):
         fitted.assert_not_called()
 
 
+@unittest.skipUnless(BASE, REASON)
+class MlRefit(unittest.TestCase):
+    """#364 2차 리뷰 — 다시 적합한 ML 의 모든 시도가 중단 검사에 들어가고, 기록에 없는 설정으로 적합하지 않는다."""
+
+    def _tables(self, train, validation):
+        import pandas as pd
+
+        return {"features_t_prior": pd.DataFrame({"f": 1.0}, index=list(train)),
+                "features_t1": pd.DataFrame({"f": 1.0}, index=list(validation))}
+
+    def _call(self, record, fitted):
+        from src.decision import churn, feature_store
+
+        train, validation = tuple(f"C{i:03d}" for i in range(6)), tuple(f"V{i:03d}" for i in range(4))
+        tables = self._tables(train, validation)
+        with mock.patch.object(feature_store, "read_table", side_effect=lambda root, name: tables[name]), \
+                mock.patch.object(churn, "temporal_validation", fitted):
+            return ref.reproduce_ml(record, Path("unused"), train, validation,
+                                    dict.fromkeys(train, 1), dict.fromkeys(validation, 0))
+
+    def test_every_attempt_is_listed_for_the_leak_check_even_when_not_adopted(self):
+        record = _churn_eval(models=[{"name": "hist_gb", "temporal_validation": {"roc_auc": 0.6}}])
+        report, score = self._call(record, _refit(1.0, 1.0))
+        self.assertEqual((report["status"], score), ("not_reproduced", None))
+        scores = ref.ml_attempt_scores(report, "hist_gb")
+        self.assertEqual(scores, {"ml_hist_gb_refit_attempt[feature_table]": 1.0,
+                                  "ml_hist_gb_refit_attempt[roster_sorted]": 1.0})
+        with self.assertRaises(ref.LeakStop):
+            ref.leak_check(scores)
+
+    def test_first_attempt_stays_in_the_check_when_the_second_is_adopted(self):
+        record = _churn_eval(models=[{"name": "hist_gb", "temporal_validation": {"roc_auc": 0.6}}])
+        report, score = self._call(record, _refit(0.99, 0.6))
+        self.assertEqual(report["status"], "reproduced")
+        self.assertIsNotNone(score)
+        scores = ref.ml_attempt_scores(report, "hist_gb")
+        self.assertEqual(scores["ml_hist_gb_refit_attempt[feature_table]"], 0.99)
+        with self.assertRaises(ref.LeakStop) as caught:
+            ref.leak_check(scores)
+        self.assertEqual(sorted(caught.exception.offenders), ["ml_hist_gb_refit_attempt[feature_table]"])
+        self.assertEqual(ref.ml_attempt_scores({"status": "not_run"}, "hist_gb"), {})
+
+    def test_missing_recorded_settings_withhold_reproduction_instead_of_defaulting(self):
+        """비차단 — `best_params` 가 기록에 없으면 `{}` 로 적합해 「재현」이라고 하지 않는다."""
+        models = [{"name": "hist_gb", "temporal_validation": {"roc_auc": 0.6}}]
+        for missing in ("best_params", "seed"):
+            with self.subTest(missing=missing):
+                record = _churn_eval(models=models)
+                record.pop(missing)
+                fitted = _refit(0.6)
+                report, score = self._call(record, fitted)
+                self.assertEqual((report["status"], score, report["attempts"]), ("withheld", None, []))
+                self.assertIn(missing, report["reason"])
+                fitted.assert_not_called()
+        wrong_type = _churn_eval(models=models, best_params=None)
+        self.assertEqual(self._call(wrong_type, _refit(0.6))[0]["status"], "withheld")
+
+    def test_explicit_empty_settings_are_a_record_and_are_refit(self):
+        record = _churn_eval(models=[{"name": "hist_gb", "temporal_validation": {"roc_auc": 0.6}}])   # best_params == {}
+        fitted = _refit(0.6)
+        report, score = self._call(record, fitted)
+        self.assertEqual((report["status"], report["params"]), ("reproduced", {}))
+        self.assertEqual(fitted.call_count, 1)
+        self.assertEqual(len(score), 4)
+
+
 def _seal(results: Path, store: Path, raw: Path, *, seed=7, **changes) -> dict:
     """실행 기록(run_meta)을 지금 파일의 지문으로 다시 쓴다 — 생산자가 남기는 모양."""
     manifest = json.loads((store / "manifest.json").read_text(encoding="utf-8"))["tables"]
@@ -293,6 +363,30 @@ def _write_world(root: Path, *, n_train=48, n_validation=24, skip_day=None, seed
             pd.DataFrame(rows).to_parquet(folder / "part-0000.parquet", index=False)
     _seal(results, store, raw, seed=seed)
     return results, store, raw
+
+
+def _add_feature_tables(results: Path, store: Path, raw: Path) -> None:
+    """ML 재현 경로용 — 명부 고객을 덮는 작은 Feature 표 두 개를 쓰고 실행 기록을 다시 봉한다."""
+    import pandas as pd
+
+    from src.decision import feature_store
+
+    roster = pd.read_csv(results / "split_roster.csv")
+    for name, origin, cutoff in (("features_t_prior", "t_prior", T_PRIOR), ("features_t1", "t1", T1)):
+        ids = roster.loc[(roster["origin"] == origin) & roster["role"].isin(["train", "validation"]), "customer_id"]
+        feature_store.write_table(store, name, pd.DataFrame({"f": 1.0}, index=pd.Index(ids, name="customer_id")),
+                                  feature_version="features-test", cutoff_time=cutoff)
+    _seal(results, store, raw)
+
+
+def _refit(*aucs):
+    """`churn.temporal_validation` 대역 — 부를 때마다 정해 둔 검증 ROC-AUC 와 고객별 점수를 돌려준다."""
+    queue = list(aucs)
+
+    def fake(name, params, X, y, seed, prior):
+        return {"roc_auc": queue.pop(0), "_predictions": {"score": [0.25 + 0.5 * (i % 2) for i in range(len(X))]}}
+
+    return mock.Mock(side_effect=fake)
 
 
 def _small_config():
@@ -430,6 +524,38 @@ class Lineage(unittest.TestCase):
             self._refused(root, results, store, raw, "라벨 관측 근거")
 
 
+@unittest.skipUnless(BASE, REASON)
+class MlRefitLeakStop(unittest.TestCase):
+    """#364 2차 리뷰 반례 — 기록 AUC 0.6 인데 다시 적합한 점수가 0.95 를 넘으면, 채택 여부와 무관하게 결과를 내지 않는다."""
+
+    def _aborts(self, fitted, expected):
+        from src.decision import churn, churn_lstm
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            results, store, raw = _write_world(root)
+            _add_feature_tables(results, store, raw)
+            lstm_fit = mock.Mock()
+            with mock.patch.object(churn, "temporal_validation", fitted), mock.patch.object(churn_lstm, "fit_lstm", lstm_fit):
+                with self.assertRaises(ref.LeakStop) as caught:
+                    ref.run_reference(results=results, feature_root=store, raw_root=raw, run_id=RUN_ID, out=root / "out",
+                                      config=_small_config(), reproduce=True, log=lambda *_: None)
+            self.assertEqual(sorted(caught.exception.offenders), expected)
+            lstm_fit.assert_not_called()                                   # LSTM 을 학습하기 전에 멈춘다
+            self.assertFalse((root / "out").exists())                      # 보고서 · 예측 · 모델 출력 폴더 없음
+            self.assertEqual(sorted(p.name for p in (root / "out.aborted").iterdir()), ["ABORTED.json"])
+            aborted = json.loads((root / "out.aborted" / "ABORTED.json").read_text(encoding="utf-8"))
+            self.assertEqual(aborted["status"], "aborted_leak_investigation")
+            self.assertEqual(sorted(aborted["exceeded"]), expected)
+            self.assertEqual([p.name for p in root.iterdir() if p.name.startswith(".")], [])
+
+    def test_unreproduced_refits_over_threshold_abort_with_only_the_abort_record(self):
+        self._aborts(_refit(1.0, 1.0), ["ml_hist_gb_refit_attempt[feature_table]", "ml_hist_gb_refit_attempt[roster_sorted]"])
+
+    def test_rejected_first_attempt_over_threshold_aborts_even_if_second_is_adopted(self):
+        self._aborts(_refit(0.99, 0.6), ["ml_hist_gb_refit_attempt[feature_table]"])
+
+
 @unittest.skipUnless(BASE and TORCH, TORCH_REASON if BASE else REASON)
 class EndToEnd(unittest.TestCase):
     def _run(self, root, results, store, raw, **changes):
@@ -501,16 +627,7 @@ class EndToEnd(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             results, store, raw = _write_world(root)
-            import pandas as pd
-
-            from src.decision import feature_store
-
-            roster = pd.read_csv(results / "split_roster.csv")
-            for name, origin, cutoff in (("features_t_prior", "t_prior", T_PRIOR), ("features_t1", "t1", T1)):
-                ids = roster.loc[roster["origin"] == origin, "customer_id"]
-                feature_store.write_table(store, name, pd.DataFrame({"f": 1.0}, index=pd.Index(ids, name="customer_id")),
-                                          feature_version="features-test", cutoff_time=cutoff)
-            _seal(results, store, raw)
+            _add_feature_tables(results, store, raw)
             record = json.loads((results / "churn_eval.json").read_text(encoding="utf-8"))
             record["n"] = record["models"][0]["temporal_validation"]["n_valid"] = 25
             (results / "churn_eval.json").write_text(json.dumps(record), encoding="utf-8")
@@ -522,6 +639,37 @@ class EndToEnd(unittest.TestCase):
             self.assertIsNone(report["difference_lstm_minus_ml"])
             self.assertIsNone(report["point_difference_lstm_minus_ml"])
             self.assertIsNone(report["ensemble_fixed_mean"])
+
+    def test_unreproduced_refits_below_threshold_are_checked_and_reported(self):
+        from src.decision import churn
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            results, store, raw = _write_world(root)
+            _add_feature_tables(results, store, raw)
+            with mock.patch.object(churn, "temporal_validation", _refit(0.7, 0.7)):
+                report = self._run(root, results, store, raw, reproduce=True)
+            self.assertEqual(report["ml_reproduction"]["status"], "not_reproduced")
+            self.assertEqual(report["leak_check"]["checked"],
+                             ["lstm_protocol_seed42", "lstm_strict_seed42",
+                              "ml_hist_gb_refit_attempt[feature_table]", "ml_hist_gb_refit_attempt[roster_sorted]"])
+            self.assertEqual(report["leak_check"]["max"], 0.7)
+            self.assertIsNone(report["difference_lstm_minus_ml"])
+            self.assertIn("구간 없음", report["verdict"]["basis"])
+
+    def test_unreproduced_refits_over_threshold_abort_with_nothing_else_mocked(self):
+        """#364 2차 리뷰 반례 그대로 — LSTM 은 실제로 돌 수 있는 상태에서, 기록 0.6 · 다시 적합한 점수 1.0 두 번."""
+        from src.decision import churn
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            results, store, raw = _write_world(root)
+            _add_feature_tables(results, store, raw)
+            with mock.patch.object(churn, "temporal_validation", _refit(1.0, 1.0)):
+                with self.assertRaises(ref.LeakStop):
+                    self._run(root, results, store, raw, reproduce=True)
+            self.assertFalse((root / "out").exists())
+            self.assertEqual(sorted(p.name for p in (root / "out.aborted").iterdir()), ["ABORTED.json"])
 
     def test_extra_strict_seed_over_leak_threshold_aborts_without_success_artifacts(self):
         """#364 리뷰 3 반례 — 주 결과 0.5, strict seed 43 이 1.0 이면 결과를 내지 않는다."""
