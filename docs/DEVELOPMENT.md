@@ -141,10 +141,11 @@ src/diagnostics/    시뮬 팀 — 정답 대비 사후 채점 (두 GATE 이후)
   - 쿠폰 효과(Uplift) — 메타러너 · 규제를 Validation Qini 로 선택, 공개 실험 데이터(Hillstrom · Lenta) 외부 검증(#217)
   - 고객 가치 — 42일 단기 · 12개월 생애가치(BG/NBD + Gamma-Gamma)(#217)
   - 세그먼트 · 전략 S0~S6 · 예산 최적화 · What-if · ROI
-  - 모니터링 — PSI · 시점별 성능 · 경보. 끝난 실행의 저장된 기록으로 `monitoring_report.json` 을 만드는 **별도 명령**이다 — 실행 루프가 자동으로 만들지 않고, 라벨 · 모델로 새로 평가하지 않는다(#222, `docs/decisions/DR-222-monitoring-report.md`)
+    - S5 가 고객을 고를 때 빼는 비용을 고르는 선택 사항 `--s5-objective-cost {planned,expected}` — 기본은 1판(`planned`, 계획 단가). 2판(`expected`)의 결과는 참고 재평가 중이다(#274 · `docs/decisions/DR-274-s5-expected-cost.md`)
+  - 모니터링 — PSI · 시점별 성능 · 경보. 끝난 실행의 저장된 기록으로 `monitoring_report.json` 을 만드는 **별도 명령**이다(`python -m src.decision.monitoring_report --results … --feature-store … --out …`, 선택 `--observe-feature-store` · `--observe-results` 는 다른 실행을 관찰로만 싣는다) — 실행 루프가 자동으로 만들지 않고, 라벨 · 모델로 새로 평가하지 않는다(#222, `docs/decisions/DR-222-monitoring-report.md`)
 - `src/orchestration/` — 실행 루프(`run_sprint`) · `src/main.py` 5개 모드 · 모델과 Feature 저장 · 불러오기(#214) · GATE 2 봉인 기록(`gate2_lock`)
 - `scripts/` — AI 대 규칙 증분이익 구간 · 균형 점검(`ai_vs_rule.py`, #220) · 과제 Test 1회 평가 진입점(`evaluate_ml004.py`, #218) · Qini 그림(`plot_qini.py`)
-- `dashboard/` — Next.js. 측정 게시물 화면과 실행 결과 화면(이탈 · Uplift · 세그먼트 · 고객 대조 · 전략·ROI · A/B · 데이터 근거). `results/` 를 읽기만 한다
+- `dashboard/` — Next.js. 측정 게시물 화면과 실행 결과 화면(이탈 · Uplift · 세그먼트 · 고객 대조 · 전략·ROI · A/B · 데이터 근거). `results/` 를 읽기만 한다. 불러온 모델 실행(`--load-models`)은 그 실행의 평가 블록을 그대로 그리고, 하지 않은 것은 「미실행」과 사유로 표시한다(`docs/decisions/DR-147-loaded-model-run-display.md`). 고객 대조 화면 규칙은 `docs/decisions/DR-147-customer-contrast.md`
 - 봉인 · 평가
   - GATE 1 **부분 봉인** (`PARTIAL_FREEZE`, 2026-11-30, 태그 `gate1-sealed`) — 완전 봉인은 아니다(#163)
   - GATE 2 봉인(2026-12-03, 광진 서명 — `config/gate2_lock.yaml`, `docs/decisions/DR-170-gate2-lock.md`)
