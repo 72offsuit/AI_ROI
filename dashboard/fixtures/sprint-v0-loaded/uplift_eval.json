@@ -67,5 +67,11 @@
   "test_report": {
     "status": "not_run",
     "reason": "불러온 모델 — 이 실행에서 train/test 분할 평가를 하지 않았다"
+  },
+  "cate_file": {
+    "status": "ok",
+    "file": "cate.jsonl",
+    "columns": ["customer_id", "t0", "cate_T1", "cate_T2", "cate_T3", "cate_T4"],
+    "note": "목업 — 손으로 만든 고객 행(customers.json). 계산 불가는 null"
   }
 }

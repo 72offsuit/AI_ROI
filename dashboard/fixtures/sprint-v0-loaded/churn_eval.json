@@ -55,5 +55,34 @@
   "by_tier": {
     "status": "not_run",
     "reason": "불러온 모델 — 이 실행에서 시간 순서 검증을 하지 않았다"
+  },
+  "shap_local": {
+    "status": "ok",
+    "population": "candidates",
+    "n_pool": 4800,
+    "top_features": 3,
+    "model": "hist_gb",
+    "shap_unit": "log_odds",
+    "n": 2,
+    "rows": [
+      {
+        "customer_id": "L0000014",
+        "churn_proba": 0.72,
+        "top": [
+          { "feature": "days_since_last_order", "shap": 0.4, "value": 35.0, "direction": "raises_risk" },
+          { "feature": "cart_abandon_rate", "shap": 0.25, "value": 0.6, "direction": "raises_risk" },
+          { "feature": "order_count_90d", "shap": -0.1, "value": 2.0, "direction": "lowers_risk" }
+        ]
+      },
+      {
+        "customer_id": "L0000012",
+        "churn_proba": 0.66,
+        "top": [
+          { "feature": "session_count_30d", "shap": 0.3, "value": 1.0, "direction": "raises_risk" },
+          { "feature": "days_since_last_order", "shap": 0.2, "value": 29.0, "direction": "raises_risk" },
+          { "feature": "category_diversity", "shap": -0.05, "value": 5.0, "direction": "lowers_risk" }
+        ]
+      }
+    ]
   }
 }
