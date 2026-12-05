@@ -142,6 +142,37 @@ class TestCliWithoutDependencies(unittest.TestCase):
         self.assertEqual(1, cli.exit_code(report, {"f": {"status": "failed"}}))
         self.assertNotEqual(2, cli.NOT_RUN_EXIT)  # 2 는 argparse 인자 오류
 
+    def test_branch_economics_stage_drives_the_full_exit_code(self) -> None:
+        """#366 — full 에서 분기 단계가 모두 ok 여도, 측정 기여이익 실패는 1 · 계산 불가는 3 이다."""
+        full = cli.MODES["full"]
+        branches = [{"name": f"strategy_{s}", "status": "ok", "reason": None} for s in ("S0", "S1", "S5")]
+        for status, expected in (("failed", 1), ("not_run", cli.NOT_RUN_EXIT), ("ok", 0)):
+            stages = branches + [{"name": "branch_economics", "status": status,
+                                  "reason": None if status == "ok" else "S5 …"}]
+            self.assertEqual(expected, cli.exit_code(cli.stage_report(full, stages), {}), status)
+
+    def test_summary_line_marks_rows_without_measured_economics(self) -> None:
+        """#366 — 요약 줄이 「S5 ok」만 적지 않는다. 측정 기여이익이 없으면 매출 · 마케팅비 칸이 측정값이 아님을 함께 적는다."""
+        rows = [{"id": "S1", "status": "ok", "n_targeted": 10, "incremental_profit_vs_S1": 0.0,
+                 "measured_economics_status": "ok"},
+                {"id": "S5", "status": "ok", "n_targeted": 12, "incremental_profit_vs_S1": None,
+                 "measured_economics_status": "failed"},
+                {"id": "S6", "status": "not_run", "n_targeted": None, "incremental_profit_vs_S1": None}]
+        manifest = {"run_id": "SP-x", "exit_code": 1,
+                    "stages": {"ok": [], "failed": [{"name": "branch_economics", "reason": "S5 failed — …"}],
+                               "not_run_in_scope": [], "out_of_scope": [], "unknown_selected": []},
+                    "outputs": {"files": {}}, "inputs": {}}
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            (run_dir / "strategy_comparison.json").write_text(json.dumps({"strategies": rows}), encoding="utf-8")
+            lines = cli.summary_lines(cli.MODES["full"], run_dir, manifest)
+        by_id = {line.split()[0]: line for line in lines if line.startswith("  S")}
+        self.assertNotIn("측정 기여이익", by_id["S1"])
+        self.assertIn("측정 기여이익 failed", by_id["S5"])
+        self.assertIn("측정값 아님", by_id["S5"])
+        self.assertNotIn("측정 기여이익", by_id["S6"])  # 기록이 없는 행(단계 not_run)은 단계 사유가 말한다
+        self.assertTrue(any("! branch_economics: S5 failed" in line for line in lines))
+
     def test_artifact_without_scores_is_not_run_not_empty(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             for name in (cli.UPLIFT_SCORES, cli.BUDGET_ALLOCATION):

@@ -140,7 +140,9 @@ def _epilog() -> str:
         "  3 실패는 없지만 실행 범위 안에 not_run 이 있음(예: 라벨이 한 값뿐) ·",
         "  4 --require-clean 인데 커밋 전 변경이 있음(시작 전에 멈춤) · 5 config 오류 ·",
         "  6 --load-models 폴더를 쓸 수 없음(없음 · 파일 변조 · Feature 정의 변경, 시작 전에 멈춤).",
-        "  모델 · Feature 저장이 실패해도 1 이다(조용히 넘어가지 않는다)",
+        "  모델 · Feature 저장이 실패해도 1 이다(조용히 넘어가지 않는다).",
+        "  전략 분기의 측정 기여이익이 실패(failed)하면 branch_economics 단계가 failed 라 1, 계산 불가",
+        "  (not_run · quality_failed)면 not_run 이라 3 이다(#366) — 분기 자체는 끝까지 돈다",
         "",
         "예:  python src/main.py --mode train --customers 2000 --profile small",
         "     python src/main.py --mode optimize --budget 50000000",
@@ -800,8 +802,10 @@ def summary_lines(mode: Mode, run_dir: Path, manifest: Mapping[str, Any]) -> lis
     comparison = _read_json(run_dir / "strategy_comparison.json")
     if mode.stages is None:
         for row in comparison.get("strategies") or []:
+            economics = row.get("measured_economics_status")
+            note = "" if economics in (None, "ok") else f" · 측정 기여이익 {economics}(매출 · 마케팅비 칸은 측정값 아님)"
             lines.append(f"  {row.get('id')} {fmt(row.get('status')):<7} 대상 {fmt(row.get('n_targeted'))} · "
-                         f"S1 대비 증분이익 {fmt(row.get('incremental_profit_vs_S1'), 0)}")
+                         f"S1 대비 증분이익 {fmt(row.get('incremental_profit_vs_S1'), 0)}{note}")
     for name, output in manifest["outputs"]["files"].items():
         detail = output.get("path") or output.get("reason")
         lines.append(f"  {name:<22} {output.get('status')} — {detail}")

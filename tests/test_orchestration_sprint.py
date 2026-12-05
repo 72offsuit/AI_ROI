@@ -536,6 +536,18 @@ class TestSprintWithFakeDecision(unittest.TestCase):
             # COGS 를 뺐다 — 기여이익 < 매출
             self.assertLess(metrics["measured_contribution_profit"], metrics["measured_revenue"], strategy)
 
+    def test_branch_economics_stage_checks_every_branch(self) -> None:
+        """#366 — 분기가 다 돈 뒤 측정 기여이익 상태를 판정하는 단계가 있고, 전 분기 ok 면 ok 다. 요약 행에 측정 상태가 실린다."""
+        stages = _read(self.run_dir, "run_meta")["stages"]
+        names = [s["name"] for s in stages]
+        self.assertLess(names.index("strategy_S6"), names.index("branch_economics"))
+        self.assertEqual("ok", {s["name"]: s for s in stages}["branch_economics"]["status"])
+        comparison = _read(self.run_dir, "strategy_comparison")
+        self.assertEqual("ok", comparison["stages"]["branch_economics"]["status"])
+        for row in comparison["strategies"]:
+            self.assertEqual("ok", row["measured_economics_status"], row["id"])
+            self.assertIsNone(row["measured_economics_reason"], row["id"])
+
     def test_profit_is_not_a_constant_multiple_of_revenue(self) -> None:
         """EC-1 — COGS 가 원가율 곱이면 분기마다 기여이익률이 같아진다."""
         details = _read(self.run_dir, "strategy_comparison")["strategy_details"]
@@ -897,6 +909,44 @@ class TestSprintWithoutDecision(unittest.TestCase):
 
 
 @unittest.skipUnless(_DEPS, _SKIP_REASON)
+class TestBranchEconomicsFailureIsVisible(unittest.TestCase):
+    """#366 — 분기 측정 기여이익이 예외로 실패하면(예: 교환 묶음을 쓰다 디스크가 가득 참) 단계 · 종료 코드 · 요약 행에 드러난다.
+
+    PR #365 1차 개발 세계 실행은 S5 기여이익이 없는데도 「28단계 ok · 종료 코드 0」이었다. 분기 자체는 지금처럼 끝까지 돈다.
+    """
+
+    def test_failed_branch_economics_fails_the_check_stage_and_the_exit_code(self) -> None:
+        failure = {"status": "failed", "reason": "SimulatorError: 교환 묶음을 쓰지 못했다: No space left on device"}
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            argv = ["--seed", "3", "--customers", "120", "--profile", "smoke", "--warmup-days", "60",
+                    "--out", str(base / "out"), "--results-root", str(base / "res"),
+                    "--run-id", "SP-test-econ-fail", "--realism-report", str(base / "없는-realism.json")]
+            blocked = {name: None for name in DECISION_MODULES}
+            with mock.patch.dict(sys.modules, blocked), \
+                    mock.patch.object(rs, "branch_economics", return_value=failure) as called, _quiet():
+                code = rs.main(argv)
+            self.assertTrue(called.called)
+            self.assertEqual(1, code)  # 전에는 0
+            run_dir = base / "res" / "sprint-v0" / "SP-test-econ-fail"
+            status = {s["name"]: s for s in _read(run_dir, "run_meta")["stages"]}
+            self.assertEqual("ok", status["strategy_S0"]["status"])  # 분기 단계는 멈추지 않았다
+            check = status["branch_economics"]
+            self.assertEqual("failed", check["status"])
+            self.assertIn("S0 failed", check["reason"])
+            self.assertIn("No space left on device", check["reason"])
+            comparison = _read(run_dir, "strategy_comparison")
+            self.assertEqual("failed", comparison["stages"]["branch_economics"]["status"])
+            row = next(r for r in comparison["strategies"] if r["id"] == "S0")
+            self.assertEqual("ok", row["status"])  # 행의 status 는 여전히 분기 단계의 것이다
+            self.assertEqual("failed", row["measured_economics_status"])
+            self.assertIn("No space left on device", row["measured_economics_reason"])
+            details = comparison["strategy_details"]["S0"]
+            self.assertEqual(failure, details["measured_economics"])
+            self.assertIsNone(details["metrics"]["measured_contribution_profit"])  # 0 으로 채우지 않는다
+
+
+@unittest.skipUnless(_DEPS, _SKIP_REASON)
 class TestSprintSimulatorFailure(unittest.TestCase):
     def test_init_failure_is_recorded_and_results_still_written(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1052,6 +1102,64 @@ class TestWindowAmountCheck(unittest.TestCase):
 
 @unittest.skipUnless(_DEPS, _SKIP_REASON)
 class TestHelpers(unittest.TestCase):
+    def _log_with(self, *ok: str, not_ok: tuple[str, ...] = ()) -> "rs.StageLog":
+        log = rs.StageLog()
+        with _quiet():
+            for name in ok:
+                log.record(name, "ok", None)
+            for name in not_ok:
+                log.record(name, "not_run", "C_rule 없음")
+        return log
+
+    def test_branch_economics_check_by_status(self) -> None:
+        """#366 — failed 가 하나라도 있으면 실패, 계산 불가만 있으면 not_run, 단계가 ok 가 아닌 분기는 보지 않는다."""
+        log = self._log_with("strategy_S0", "strategy_S1", "strategy_S2", not_ok=("strategy_S3",))
+        ok = {"status": "ok", "reason": None}
+        results = {"S0": {"measured_economics": ok}, "S1": {"measured_economics": ok}, "S2": {"measured_economics": ok},
+                   "S3": {"measured_economics": {"status": "failed", "reason": "단계가 not_run 이라 보지 않는다"}}}
+        self.assertEqual(["S0", "S1", "S2"], rs.check_branch_economics(results, log))
+
+        quality = {**results, "S2": {"measured_economics": {"status": "quality_failed", "reason": "분기 창 DQ-09 실패"}}}
+        with self.assertRaises(rs.NotRun) as caught:
+            rs.check_branch_economics(quality, log)
+        self.assertIn("S2 quality_failed — 분기 창 DQ-09 실패", str(caught.exception))
+
+        no_bundle = {**results, "S1": {"measured_economics": {"status": "not_run", "reason": "원시 이벤트 읽기 근거 미충족"}}}
+        with self.assertRaises(rs.NotRun):
+            rs.check_branch_economics(no_bundle, log)
+
+        failed = {**quality, "S1": {"measured_economics": {"status": "failed", "reason": "SimulatorError: 교환 묶음"}}}
+        with self.assertRaises(rs.BranchEconomicsFailed) as caught:
+            rs.check_branch_economics(failed, log)
+        message = str(caught.exception)
+        self.assertIn("S1 failed — SimulatorError: 교환 묶음", message)
+        self.assertIn("S2 quality_failed", message)  # 함께 적는다
+        self.assertNotIn("S3", message)
+
+        with self.assertRaises(rs.NotRun):  # 단계는 ok 인데 측정 기록이 없다 — 통과로 보지 않는다
+            rs.check_branch_economics({"S0": {}}, log)
+        with self.assertRaises(rs.NotRun) as caught:  # 판정할 분기가 없다 — 빈 통과를 ok 로 적지 않는다
+            rs.check_branch_economics(results, self._log_with())
+        self.assertIn("판정할 분기가 없다", str(caught.exception))
+
+    def test_branch_economics_stage_status_follows_the_check(self) -> None:
+        """#366 — 단계 기록: 실패 → failed, 계산 불가 → not_run, 전부 ok → ok. 사유가 단계에 남는다."""
+        cases = (({"status": "failed", "reason": "OSError: No space left on device"}, "failed"),
+                 ({"status": "quality_failed", "reason": "분기 창 DQ-02b 실패"}, "not_run"),
+                 ({"status": "ok", "reason": None}, "ok"))
+        for record, expected in cases:
+            with self.subTest(record["status"]):
+                log = self._log_with("snapshot_t2", "strategy_S5")
+                with _quiet(), log.stage("branch_economics", requires=("snapshot_t2",)):
+                    rs.skip_if_not_run(log, "branch_economics")
+                    rs.check_branch_economics({"S5": {"measured_economics": record}}, log)
+                self.assertEqual(expected, log.status("branch_economics"))
+                stage = log.stages[-1]
+                if record["reason"]:
+                    self.assertIn(record["reason"], stage["reason"])
+                else:
+                    self.assertIsNone(stage["reason"])
+
     def test_rct_assign_is_deterministic_and_order_free(self) -> None:
         ids = [f"C{i:08d}" for i in range(1, 801)]
         first = rs.rct_assign(ids, 42)

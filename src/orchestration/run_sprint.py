@@ -1252,6 +1252,47 @@ def measured_value(record: Mapping[str, Any] | None, key: str) -> Any:
     return metric.get("value") if metric.get("status") == "ok" else None
 
 
+class BranchEconomicsFailed(Exception):
+    """분기 하나 이상의 측정 기여이익 계산이 예외로 실패했다(#366). ``branch_economics`` 단계를 ``failed`` 로 만든다."""
+
+
+def check_branch_economics(strategy_results: Mapping[str, Mapping[str, Any]], log: StageLog) -> list[str]:
+    """``branch_economics`` 단계의 본문(#366) — 분기마다 남긴 ``measured_economics.status`` 를 단계 상태로 올린다.
+
+    ``branch_economics()`` 는 설계대로 예외를 삼키고 ``status: failed`` 와 사유만 남긴 채 분기를 계속한다. 그 결손이
+    단계 상태 · 종료 코드 어디에도 올라오지 않아, 디스크가 가득 차 S5 기여이익이 없던 실행이 「28단계 ok · 종료 코드 0」
+    이었다(PR #365 1차 개발 세계 실행). 분기는 지금처럼 끝까지 돌고, 끝난 뒤 이 단계가 한 번에 판정한다.
+
+    - 대상은 전략 단계가 ``ok`` 인 분기뿐이다. 단계가 ``not_run`` · ``failed`` 인 분기는 그 단계가 이미 말한다.
+    - 하나라도 ``failed``(예외) → :class:`BranchEconomicsFailed` — 단계 ``failed``(src/main.py 종료 코드 1).
+    - ``failed`` 는 없고 ``not_run``(교환 묶음 · 읽기 근거 없음) · ``quality_failed``(분기 창 DQ-09 · DQ-02b 실패)가 있으면
+      :class:`NotRun` — 단계 ``not_run``(src/main.py 종료 코드 3, 범위 안 not_run). 그 분기의 정식 기여이익 · 증분이익이
+      계산 불가라는 뜻이다.
+    - 판정할 분기가 하나도 없으면 :class:`NotRun` — 아무것도 보지 않은 통과를 ``ok`` 로 적지 않는다.
+    - 전부 ``ok`` 면 판정한 분기 목록을 돌려준다(단계 ``ok``).
+    """
+    checked: list[str] = []
+    failed: list[str] = []
+    missing: list[str] = []
+    for strategy, entry in strategy_results.items():
+        if not log.ok(f"strategy_{strategy}"):
+            continue
+        record = entry.get("measured_economics") or {"status": "not_run", "reason": "측정 기록이 없다"}
+        checked.append(strategy)
+        status = record.get("status")
+        if status == "ok":
+            continue
+        line = f"{strategy} {status} — {record.get('reason') or '사유 없음'}"
+        (failed if status == "failed" else missing).append(line)
+    if failed:
+        raise BranchEconomicsFailed("분기 측정 기여이익 실패: " + " · ".join(failed + missing))
+    if missing:
+        raise NotRun("분기 측정 기여이익 계산 불가: " + " · ".join(missing))
+    if not checked:
+        raise NotRun("판정할 분기가 없다 — ok 인 전략 단계가 없다")
+    return checked
+
+
 # ── S5 2판 — 목적식용 예상 비용 (DR-274-s5-expected-cost) ────────────────────────
 
 #: ``--s5-objective-cost`` 의 값. ``planned`` = 1판(목적식 · 예산 모두 계획 단가), ``expected`` = 2판.
@@ -3204,6 +3245,11 @@ def run(config: SprintConfig) -> Path:
                 else:
                     _log(f"  S2~S6 예산 {ctx['budget']['planning_budget_krw']:,.0f}원 — {ctx['budget']['source']}")
 
+        # #366 — 분기마다 남긴 측정 기여이익 상태를 단계 상태 · 종료 코드로 올린다. 분기는 위에서 각자 끝까지 돌았다.
+        with log.stage("branch_economics", requires=("snapshot_t2",)):
+            skip_if_not_run(log, "branch_economics")
+            check_branch_economics(strategy_results, log)
+
         # data_spec §14.1 가드레일 `Marketing Cost ≤ C_rule` — 분기마다 계획 · 실현 변동비를 대조한다(#170 D4).
         c_rule_krw = (ctx.get("budget") or {}).get("c_rule_planned_krw")
         for strategy, entry in strategy_results.items():
@@ -3358,6 +3404,12 @@ def run(config: SprintConfig) -> Path:
             stage = stage_status.get(f"strategy_{strategy}") or {"status": "not_run", "reason": "단계에 도달하지 않았다"}
             row = dict(detail.get("summary") or {"id": strategy, "name": _strategy_name(strategy)})
             row.update({"status": stage["status"], "reason": stage["reason"]})
+            # #366 — 단계는 ok 여도 측정 기여이익이 없을 수 있다. 그때 이 행의 revenue · marketing_cost 는 측정값이 아니라
+            # 대체 키(basis 참고)다 — 같은 칸의 측정값과 섞어 읽지 않도록 측정 상태를 행에 함께 싣는다.
+            economics = detail.get("measured_economics")
+            if isinstance(economics, Mapping):
+                row["measured_economics_status"] = economics.get("status")
+                row["measured_economics_reason"] = economics.get("reason")
             if "summary" not in detail and "metrics" in detail:
                 row.update({k: detail["metrics"].get(k) for k in ("n_targeted", "treatment_mix")})
             rows.append(row)
@@ -3512,6 +3564,7 @@ def run(config: SprintConfig) -> Path:
                 "window": {"start": ctx["timeline"].get("t2"), "end": ctx["timeline"].get("end"),
                            "days": LABEL_WINDOW_DAYS},
                 **status_of("roi_summary", "snapshot_t2", "what_if", *(f"strategy_{s}" for s in STRATEGIES),
+                            "branch_economics",
                             *(("s5_expected_cost",) if s5_expected else ())),
                 **header,
             },
