@@ -387,6 +387,11 @@
       "why": "최초 진입점 — 무엇이고 어떻게 돌리고 무엇이 없는지"
     },
     {
+      "pattern": "docs/DEVELOPMENT.md",
+      "owner": "timothy",
+      "why": "README 에서 옮긴 개발자 · 에이전트용 절(검사 · 규칙 · 봉인 · 저장소 구조) — README 와 같은 소유"
+    },
+    {
       "pattern": "docs/TEAM_SETUP.md",
       "owner": "timothy",
       "why": "C2 착수 지침 — 팀·경로·태스크의 사람이 읽는 정본"
