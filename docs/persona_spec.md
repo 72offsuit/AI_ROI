@@ -8,11 +8,12 @@
 > | **결정과 근거**(왜 6종, 왜 Beta, 왜 정수 매듭표) | `docs/decisions/DR-S2-persona-mix.md` · `DR-S2-hidden-trait-dist.md` · `DR-S2-trait-sampling.md` |
 > | **코드** | `src/simulator/_internal/{genconfig,traits,fixedpoint,persona,world}.py` |
 > | **설명**(이 문서) | 위 셋을 한 흐름으로 묶는다. 숫자를 새로 정하지 않는다 |
+> | **지금 행동 기제**(sim-0.9) | `docs/simulator_generation.md` §9 「현재 구현 기제 (sim-0.9)」. 이 문서는 S2 당시 명세이고, 그 뒤 구현과 달라진 서술은 그 자리에 「S2 당시」 · 「처리됨」으로 표시했다(#225 정정) |
 >
 > 현재 생성 config: `sim-gen-v7` · 생성 부분 다이제스트 `5a2301b07b16f00098fe5781f54e24d62640c245845e2b5e197d6220e2a8e56f` · `SIMULATOR_VERSION` `sim-0.9`
-> (S3 #77: P6 `signup_day_range` 추가 — `docs/decisions/DR-S3-p6-signup.md`. 페르소나·Trait 값은 `sim-gen-v1` 과 같다)
+> (S3 #77 `sim-gen-v2`·`sim-0.3`: P6 `signup_day_range` 추가 — `docs/decisions/DR-S3-p6-signup.md`. 페르소나·Trait 값은 `sim-gen-v1` 과 같다)
 > (#183: 관측 중 가입 고객의 첫 구매 뒤 재구매 게이트로 `sim-0.5` — `docs/decisions/DR-183-purchase-calibration.md`. 생성 config·Trait 값은 그대로다)
-> (S4~S6 #143: `behavior`·`catalog` 블록 추가 — Trait 이 행동·이탈·처치 반응을 구동한다. `docs/decisions/DR-143-sim-sprint.md`. 페르소나·Trait 값은 그대로다)
+> (S4~S6 #143 `sim-gen-v3`·`sim-0.4`: `behavior`·`catalog` 블록 추가 — Trait 이 행동·이탈·처치 반응을 구동한다. `docs/decisions/DR-143-sim-sprint.md`. 페르소나·Trait 값은 그대로다)
 > (#183 `sim-gen-v4`·`sim-0.6`: `behavior` 의 구매 의향·이탈 onset·쿠폰 받기 보정, 반복 노출 감쇠(`treatment.repeat_exposure`), 게이트 탈락 이탈의 회복 배율(`churn.gate_recovery_scale_pct`) — `docs/decisions/DR-183-purchase-calibration.md` · `DR-183-repeat-exposure.md`. 상태 형식 `sim-state-v4`. 페르소나·Trait 값은 그대로다)
 > (#196 `sim-gen-v5`·`sim-0.7`: Sleeping Dog 직접 경로 — Negative 고객은 노출 순간 이탈 진행에 들어간다(`treatment.negative_effect.onset_at_exposure_pct`), Negative 비율 배율 40 → 100, 반복 노출 상한 60 → 100 — `docs/decisions/DR-196-sleeping-dog-path.md`. 상태 형식·페르소나·Trait 값은 그대로다)
 > (#198 `sim-gen-v6`·`sim-0.8`: `behavior.aux_events` 추가 — 부수 이벤트 4종(search·return_visit·review·cs_contact)이 검색·리뷰·CS 문의 성향 Trait 을 처음 쓴다. `docs/decisions/DR-198-aux-events.md`. 상태 형식 `sim-state-v5`. 페르소나·Trait 값은 그대로다)
@@ -25,7 +26,7 @@
 | | |
 |---|---|
 | **S2 가 만드는 것** | 가상 고객마다 **페르소나 1개**와 **Hidden Trait 16개**(정수). 시뮬레이터 상태 JSON(`data/hidden/simulator/states/`)에만 저장한다 |
-| **S2 가 바꾸지 않는 것** | 이벤트 생성 규칙. Trait 은 아직 행동에 연결되지 않는다(S4 몫). 그래서 이벤트는 판 라벨(`sim-0.1` → `sim-0.2`)만 다르다 |
+| **S2 가 바꾸지 않는 것** | 이벤트 생성 규칙. S2 당시에는 Trait 이 행동에 연결되지 않아(S4 몫) 이벤트는 판 라벨(`sim-0.1` → `sim-0.2`)만 달랐다. **지금(sim-0.9)은 S4~S6(#143)부터 Trait 이 방문·구매·이탈·처치 반응을 구동한다** — 읽는 곳은 3절 표(`price_sensitivity` 만 읽는 곳이 없다), 기제 요약은 `docs/simulator_generation.md` §9 |
 | **재현성** | 같은 seed → 같은 페르소나·Trait. 고객을 추가해도 기존 고객 그대로. profile 무관. Trait 하나의 모수를 바꿔도 다른 Trait 그대로. 정수 연산만 쓴다 — macOS 에서 Python 3.10·3.12·3.14 결과가 같음을 확인했고, Linux 는 PR CI 가 확인한다 |
 | **숨김** | 페르소나·Trait 값은 이벤트·공개 API 반환값·출력 루트·오류 메시지 어디에도 나오지 않는다. `tests/test_isolation.py` 가 정적·동적으로 강제한다 |
 | **config 결속** | config 를 바꾸면 옛 상태·계보는 **명시 오류로 거부**된다. 조용히 다른 세계가 되지 않는다 |
@@ -56,7 +57,7 @@
 
 이 저장소는 **출제자(시뮬레이터)** 와 **수험생(의사결정 시스템)** 으로 나뉜다(`src/AGENTS.md`).
 
-- 시뮬레이터는 정답을 안다. Trait 이 곧 정답의 재료다. 예를 들어 처치 효과 τ 는 `coupon_sensitivity` 와 `marketing_fatigue` 로 계산된다(S6).
+- 시뮬레이터는 정답을 안다. Trait 이 곧 정답의 재료다. 예를 들어 처치 반응 유형(Positive · Neutral · Negative)은 `marketing_fatigue`, 처치별 민감도 Trait(config `behavior.treatment.arms.*.sensitivity`), `marketing_responsiveness` 로 고객 × 처치 × 앞선 노출 수(#183 반복 노출)에 따라 정해진다(S6, `src/simulator/_internal/treatment.py` `response_type`). S2 당시에는 τ 를 `coupon_sensitivity` · `marketing_fatigue` 식으로 계산할 계획이었으나 그 식은 구현되지 않았다(#225 정정).
 - 수험생이 Trait 을 보면 점수는 100점이지만 실력은 0점이다. 그래서 Trait 은 측정 계약(`src/measurement/schema.py` `FORBIDDEN_FIELD_NAMES`)을 통과하지 않고, 이벤트에 실리지 않고, `data/hidden/` 밖으로 나가지 않는다.
 - 반대 방향의 누수도 막는다. **AI 성능을 보고 Trait 분포를 고치면 안 된다**(PRD §80 Risk 1). 8절 변경 절차를 따른다.
 
@@ -89,7 +90,7 @@
 
 - **상태에는 id(CFG-001 키)를 저장한다.** `P1` 같은 두 글자는 격리 테스트의 지문 검색에서 우연히 일치하기 쉬워서 쓰지 않는다. 별칭 P1~P6 은 문서용이다.
 - `ratio_bp` 는 1/10000 단위다. 합은 정확히 10000 이어야 하고 로더가 검사한다(이슈 완료 조건 "구성비 합 1.0" 을 부동소수 없이 정확히 검사한다).
-- **구성비에는 외부 근거가 없다.** `docs/data_spec.html` §3.2 초안 값이다. 국내 온라인 식료품의 행동 세그먼트 비중은 공개 자료를 찾지 못했다. 근거 대신 민감도 표가 `DR-S2-persona-mix` 「민감도」에 있다.
+- **구성비에는 외부 근거가 없다.** data_spec §3.2 초안 값이다(그 원문은 #310 으로 `docs/simulator_generation.md` §1 에 옮겨졌다). 국내 온라인 식료품의 행동 세그먼트 비중은 공개 자료를 찾지 못했다. 근거 대신 민감도 표가 `DR-S2-persona-mix` 「민감도」에 있다.
 
 ### 2.2 왜 6종인가 (리뷰 질문 "5종이면 무엇이 안 되나?")
 
@@ -113,31 +114,32 @@
   - 열쇠에 `num_customers`·`profile` 이 없다. 그래서 15명 세계는 16명 세계의 앞 15명과 같다.
   - 실현 구성비는 선언값에서 표본 오차만큼 벗어난다(n=26,000 에서 P2 표준편차 27.5 bp). 구성비 자체의 불확실성(±20% 면 P2 ±540 bp)보다 훨씬 작다. S3 는 층(페르소나 × recency) 안에서 정확한 1:1 로 나누므로 처치·통제 균형에는 영향이 없다.
   - 비중을 바꾸면 누적 경계를 넘는 고객만 페르소나가 바뀌고, 그 고객의 Trait 분위는 그대로다(짝지은 민감도 분석의 전제).
-- **가입은 S2 에서 전원 Day 0(`calendar_start`)이다.** P6 의 Day 1~272 가입 일정(data_spec §3.2)은 S3 가 이벤트 변경·판 상향과 함께 맡는다.
+- **가입은 S2 에서 전원 Day 0(`calendar_start`)이었다.** P6 의 Day 1~272 가입은 S3(#77, `sim-gen-v2`·`sim-0.3`)가 구현했다 — config `personas[].signup_day_range`(반열림 구간), `persona.signup_day`, `docs/decisions/DR-S3-p6-signup.md`. 원문 계획은 `docs/simulator_generation.md` §1(#225 정정).
 
 ---
 
 ## 3. Hidden Trait 16종
 
-| # | 저장 이름 | SRS 이름 | 의미 | 분포족 | 저장 단위(정수) | 읽을 태스크 |
+| # | 저장 이름 | SRS 이름 | 의미 | 분포족 | 저장 단위(정수) | 읽는 곳 (sim-0.9 · 엔진 별칭) |
 |---:|---|---|---|---|---|---|
-| 1 | `base_visit_frequency` | 같음 | 기준 방문 빈도(회/주) | Gamma k=4 | 밀리회/주 (`milli_per_week`) — 1.4회/주 = 1400 | S4 방문 `p_visit` (data_spec `:261`) |
-| 2 | `base_purchase_probability` | 같음 | 방문당 기준 구매확률 | Beta κ=12 | ppm (0 … 1,000,000) | S4 구매 (`:273`) |
-| 3 | `base_order_value` | `average_order_value` | 기준 객단가 | LogNormal σ=0.45 | 원 (`krw`) | S4 장바구니 크기 (`:283`) |
-| 4 | `purchase_cycle` | 같음 | 기준 구매 간격 | LogNormal σ=0.45 | 밀리일 (`milli_day`) — 6일 = 6000 | S4 `cycle_factor` (`:277`) |
-| 5 | `price_sensitivity` | 같음 | 가격 민감도 | Beta κ=12 | ppm | S4 `price_factor` (`:278`) |
-| 6 | `coupon_sensitivity` | 같음 | 쿠폰 민감도 | Beta κ=12 | ppm | S4 `coupon_factor` (`:279`), **S6 τ 양 성분** (`:351`) |
-| 7 | `shipping_fee_sensitivity` | 같음 | 배송비 민감도 | Beta κ=12 | ppm | S4 `ship_factor` (`:280`). PRD §19 배송민감 = 0.7 초과 |
-| 8 | `brand_loyalty` | 같음 | 브랜드·상품 충성 | Beta κ=12 | ppm | **소비처 없음** → S4 가 정한다 |
-| 9 | `repurchase_propensity` | 같음 | 구매 1건 뒤 다음 구매로 이어질 고유 성향(R1) | Beta κ=12 | ppm | S4. **잠정값, 근거 없음** |
-| 10 | `base_churn_propensity` | 같음 | 이탈 진행 성향 | Beta κ=12 | ppm | S4·S5 감쇠 진입·λ (`:268-270`) |
-| 11 | `marketing_responsiveness` | 같음 | 마케팅 반응성 | Beta κ=12 | ppm | **τ 식이 읽지 않음** → S6 가 정한다 |
-| 12 | `marketing_fatigue` | 같음 | 마케팅 피로 | Beta κ=12 | ppm | **S6 τ 음 성분** (`:352`). PRD §19 프로모션피로 = 0.6 초과 |
-| 13 | `search_propensity` | 같음 | 탐색 성향 | Beta κ=12 | ppm | S4 `page_views`·세션 (`:285-286`) |
-| 14 | `cart_abandonment_propensity` | 같음 | 장바구니 이탈 성향 | Beta κ=12 | ppm | S4 (`:287`) |
-| 15 | `cs_contact_propensity` | 같음 | 고객센터 문의 성향 | Beta κ=12 | ppm | S4 (`:291`) |
-| 16 | `review_propensity` | 같음 | 리뷰 작성 성향 | Beta κ=12 | ppm | S4 (`:290`) |
+| 1 | `base_visit_frequency` | 같음 | 기준 방문 빈도(회/주) | Gamma k=4 | 밀리회/주 (`milli_per_week`) — 1.4회/주 = 1400 | 하루 방문 확률 (`visit`, `engine._day_start`) |
+| 2 | `base_purchase_probability` | 같음 | 방문당 기준 구매확률 | Beta κ=12 | ppm (0 … 1,000,000) | 방문 세션의 구매 의도 확률 (`purchase`, `engine._intent_ppm`) |
+| 3 | `base_order_value` | `average_order_value` | 기준 객단가 | LogNormal σ=0.45 | 원 (`krw`) | 구매 의도 세션의 목표 금액 (`order_value`, `engine._visit`) |
+| 4 | `purchase_cycle` | 같음 | 기준 구매 간격 | LogNormal σ=0.45 | 밀리일 (`milli_day`) — 6일 = 6000 | 구매 의도의 주기 배수 (`cycle`, `engine._intent_ppm`) |
+| 5 | `price_sensitivity` | 같음 | 가격 민감도 | Beta κ=12 | ppm | **읽는 곳 없음** — 생성·저장만 하고 행동에 쓰지 않는다(엔진 별칭 표 `world._BEHAVIOR_ALIASES` 에 없음). S2 당시 계획한 `price_factor` 는 구현되지 않았다. GATE 1 봉인 뒤라 연결하려면 FREEZE-003 절차가 필요하다 |
+| 6 | `coupon_sensitivity` | 같음 | 쿠폰 민감도 | Beta κ=12 | ppm | 노출 때 쿠폰 받기 (`coupon`, `engine._treat`), 쿠폰 최소주문 채우기 (`engine._topped_up`), T2·T3 처치 민감도 (`behavior.treatment.arms.*.sensitivity` → `treatment.response_type`) |
+| 7 | `shipping_fee_sensitivity` | 같음 | 배송비 민감도 | Beta κ=12 | ppm | 무료배송 기준 채우기 (`shipping`, `engine._topped_up`), 배송비가 붙은 주문의 장바구니 이탈 가산 (`engine._complete`), T1 처치 민감도. PRD §19 배송민감 = 0.7 초과 |
+| 8 | `brand_loyalty` | 같음 | 브랜드·상품 충성 | Beta κ=12 | ppm | 상품 조회 중 과거 구매 상품을 다시 보는 비중 (`loyalty`, `engine._product_view`) |
+| 9 | `repurchase_propensity` | 같음 | 구매 1건 뒤 다음 구매로 이어질 고유 성향(R1) | Beta κ=12 | ppm | 관측 중 가입 고객의 생애 첫 구매 뒤 재구매 게이트 (`repurchase`, `engine._repurchase_gate`, #183), T4 처치 민감도. **모수는 잠정값, 근거 없음** |
+| 10 | `base_churn_propensity` | 같음 | 이탈 진행 성향 | Beta κ=12 | ppm | 하루 이탈 진입 위험 (`churn`, `engine._day_start`) |
+| 11 | `marketing_responsiveness` | 같음 | 마케팅 반응성 | Beta κ=12 | ppm | 처치 Positive 확률의 절반 — 처치별 민감도와 평균 (`responsiveness`, `treatment.response_type`) |
+| 12 | `marketing_fatigue` | 같음 | 마케팅 피로 | Beta κ=12 | ppm | 처치 Negative(Sleeping Dog) 확률 (`fatigue`, `treatment.response_type`). PRD §19 프로모션피로 = 0.6 초과 |
+| 13 | `search_propensity` | 같음 | 탐색 성향 | Beta κ=12 | ppm | 세션 시작 때 검색 이벤트 (`search`, `engine._search`, #198) |
+| 14 | `cart_abandonment_propensity` | 같음 | 장바구니 이탈 성향 | Beta κ=12 | ppm | 탐색 세션의 담기 가중치 (`abandon`, `engine._weights`), 주문 직전 장바구니 이탈 (`engine._complete`) |
+| 15 | `cs_contact_propensity` | 같음 | 고객센터 문의 성향 | Beta κ=12 | ppm | 하루 CS 문의 (`cs`, `engine._schedule_cs`, #198) |
+| 16 | `review_propensity` | 같음 | 리뷰 작성 성향 | Beta κ=12 | ppm | 구매 뒤 리뷰 (`review`, `engine._schedule_review`, #198) |
 
+- **읽는 곳 열은 sim-0.9 기준이다**(#225 정정). 엔진은 숨은 이름 대신 별칭(괄호 안 첫 이름)으로 읽는다 — `world._BEHAVIOR_ALIASES`, 처치 민감도는 `world.behavior_traits` 가 config 로 고른다. S2 당시 이 열은 data_spec 식(원문은 지금 `docs/simulator_generation.md` §3 · §5)을 가리켰고, 구현은 그 식과 구조가 다르다. 기제 요약은 같은 문서 §9.
 - **왜 `base_order_value` 인가.** `average_order_value` 는 관측 가능한 측정 KPI 이름이다(`src/measurement/kpi.py`, PRD §21). 숨은 값이 같은 이름을 쓰면 사람의 읽기와 격리 지문 검사 모두에서 관측값과 섞인다.
 - **정수만 저장한다.** 시뮬레이터는 결과에 들어가는 값에 float 을 쓰지 않는다(`DR-S1-rng`). S4 는 [0,1] Trait 을 `Stream.bernoulli(값, 1_000_000)` 로 바로 쓸 수 있다.
 - **분포족을 고른 이유.** 고객 간 이질성을 Gamma(빈도)와 Beta(확률)로 두는 것은 NBD·베타-이항·Pareto/NBD·BG/NBD 계열이 60년 동안 써 온 표준 부품이다. **분포족은 근거가 있고, 모수 값은 근거가 없다**(`DR-S2-hidden-trait-dist` 「조사한 것」).
@@ -219,19 +221,19 @@ Trait t    u = Stream(seed, customer_id, "trait:" + t, -1).next_u64()      # 64�
 
 | 성질 | 왜 성립하나 | 테스트 |
 |---|---|---|
-| 같은 seed → 같은 페르소나·Trait | 난수가 sha256 카운터(`rng.py`)이고 매듭표가 정수 연산이다 | `GENERATION_GOLDEN`(seed 42 · 50명 다이제스트), 3 판 × `PYTHONHASHSEED` |
+| 같은 seed → 같은 페르소나·Trait | 난수가 sha256 카운터(`rng.py`)이고 매듭표가 정수 연산이다 | `GENERATION_GOLDEN`(seed 42 · 50명 다이제스트). CI 가 Linux 의 Python 3.10 · 3.12 에서 돌린다(`.github/workflows/python-compat.yml` · `isolation.yml` · `tests-with-deps.yml`). 3 판(3.10 · 3.12 · 3.14) × `PYTHONHASHSEED` 는 S2 당시 macOS 수동 확인이고 자동 시험이 아니다(#225 정정) |
 | 고객을 추가해도 기존 고객 불변 | 열쇠에 `num_customers` 가 없다 | 15명 = 16명의 앞 15명 |
-| profile 무관 | 열쇠에 profile 이 없다 | 5개 profile 의 모집단이 같다 |
+| profile 무관 | 열쇠에 profile 이 없다 | 프로파일 6개(`profiles.py` `_AXES`) 중 5개(`smoke` 기준, `short` · `reference` · `long` · `rolling`)의 모집단이 같다(`test_profile_does_not_change_the_population`). `small` 은 이 대조에 없고 가입일 대조(`test_signup_day_does_not_depend_on_profile_or_population_size`)에만 있다(#225 정정) |
 | Trait 하나의 모수를 바꿔도 다른 Trait 불변 | Trait 마다 난수 용도(`trait:<name>`)가 따로다 | κ 를 바꾼 Trait 만 값이 바뀐다 |
-| 행동 스트림과 겹치지 않음 | 생성은 day = −1, 행동은 day ≥ 0. 열쇠 형식이 같아 `RNG_SCHEME = sim-rng-v1` 그대로 | 라벨만 되돌리면 S1 이벤트 골든과 같다 |
+| 행동 스트림과 겹치지 않음 | 생성(페르소나·Trait·가입일)은 day = −1, 처치 반응 유형은 day = −2, 생애 첫 구매 뒤 재구매 게이트(#183)는 day = −3, 행동은 day ≥ 0(`rng.GENERATION_DAY` · `RESPONSE_DAY` · `REPURCHASE_DAY`). 열쇠 형식이 같아 `RNG_SCHEME = sim-rng-v1` 그대로 | S2 당시: 라벨만 되돌리면 S1 이벤트 골든과 같았다(지금 판에서는 건너뛴다 — 5.5절) |
 
 ### 5.3 저장
 
-상태 JSON 의 고객 항목에 두 필드가 생긴다. 상태 파일은 `data/hidden/simulator/states/` 아래에만 있다(구조 예시이며 값은 자리표시자다).
+상태 JSON 의 고객 항목에 두 필드가 생긴다. 상태 파일은 `data/hidden/simulator/states/` 아래에만 있다(구조 예시이며 값은 자리표시자다). 아래 `config_version` 은 지금 판의 예다 — 고객 항목에는 S2 뒤 `signup_ms` · `gate_churning` · `pending_reviews` 등이 더해졌고, 전체 키는 `world._CUSTOMER_KEYS` 가 정본이다(#225 정정).
 
 ```json
 {
-  "generation": {"config_version": "sim-gen-v1", "config_digest": "<생성 부분 sha256>"},
+  "generation": {"config_version": "sim-gen-v7", "config_digest": "<생성 부분 sha256>"},
   "customers": [
     {
       "customer_id": "C00000001",
@@ -245,15 +247,16 @@ Trait t    u = Stream(seed, customer_id, "trait:" + t, -1).next_u64()      # 64�
 
 - 상태를 읽을 때(`decode`) 검사하는 것: 페르소나가 config 에 있는 id 인가, Trait 이름 집합이 config 와 정확히 같은가, 값이 정수(bool 제외)이고 **그 페르소나 매듭표의 [Q[0], Q[4096]] 안**인가. Trait 을 다시 생성하지 않는다 — `advance` 마다 도는 검사라서다.
 - **범위 안의 위조는 계보가 잡는다.** 이어받을 계보의 첫 상태는 같은 seed 로 새로 만든 세계의 다이제스트여야 한다.
-- **공개 오류 메시지 정책 — 이름도 값도 싣지 않는다.** 공개 예외(`StateFormatError`·`SimulatorError` 등) 메시지에는 숨은 필드의 이름(`persona`·`hidden_traits`·Trait 16종), 페르소나 id, Trait 값을 싣지 않는다. 위치는 고객 순번과 Trait 번호(3절 `#`)로 가리킨다(예: `customers[0]: Trait #1 값이 그 페르소나가 낼 수 있는 범위 밖이다`). config 오류의 자세한 사유(키·모수·페르소나 id)는 원인 예외(`__cause__`)에만 둔다. `tests/test_isolation.py` 가 대표 오류 경로 15개의 메시지를 같은 지문으로 검사한다.
-  - **원인 예외는 예외다.** `__cause__` 의 config 오류 문구에는 Trait 이름·페르소나 id·모수 값이 들어가고, 호출자가 트레이스백을 로그로 남기면 함께 찍힌다. 이 경로를 막을지(`raise … from None` + 숨김 영역 기록)는 시스템 팀 읽기 경계에 대한 리드 결정을 기다린다(7절).
-- `hidden_traits.parquet` 표 산출물(data_spec §15.1)은 **만들지 않는다.** 읽는 쪽이 생기는 S6·S8 이 상태에서 유도한다.
-- 크기: 26,000명 상태 파일이 6.47 MB → 19.18 MB 로 는다(고객당 +489 B, 부록 B).
+- **공개 오류 메시지 정책 — 이름도 값도 싣지 않는다.** 공개 예외(`StateFormatError`·`SimulatorError` 등) 메시지에는 숨은 필드의 이름(`persona`·`hidden_traits`·Trait 16종, 그리고 S2 뒤 더해진 `gate_churning`(#183 재구매 게이트 탈락 표시) · `pending_reviews`(#198 리뷰 대기) — `world._HIDDEN_KEYS`), 페르소나 id, Trait 값을 싣지 않는다. 위치는 고객 순번과 Trait 번호(3절 `#`)로 가리킨다(예: `customers[0]: Trait #1 값이 그 페르소나가 낼 수 있는 범위 밖이다`). config 오류의 자세한 사유(키·모수·페르소나 id)는 원인 예외(`__cause__`)에만 둔다. `tests/test_isolation.py` `TestHiddenValuesStayHidden` 이 대표 오류 경로(탐침 `_PROBE` 의 `attempt` — 공개 호출 인자 오류 · 위조 상태 · config 위반 · config 변경 · 실험 설정 파일)의 메시지를 같은 지문으로 검사한다. 경로 목록과 수는 그 시험이 정본이다(#225 정정 — S2 당시 15개였고 그 뒤 늘었다).
+  - **원인 예외는 예외다.** `__cause__` 의 config 오류 문구에는 Trait 이름·페르소나 id·모수 값이 들어가고, 호출자가 트레이스백을 로그로 남기면 함께 찍힌다. S2 당시에는 이 경로를 막을지(`raise … from None` + 숨김 영역 기록)를 시스템 팀 읽기 경계에 대한 리드 결정 뒤로 미뤘다. 그 경계는 지금 정해져 있다(`docs/team_boundaries.json` `teams.sys.must_not_read`, 리드 결정 #163). 남은 것은 그 경계에 비춰 `__cause__` 를 막을지의 결정뿐이고, 아직 정하지 않았다(7절, #225 정정).
+- `hidden_traits.parquet` 표 산출물(data_spec §15.1)은 **만들지 않는다.** S2 당시에는 읽는 쪽이 생기는 S6·S8 이 상태에서 유도하기로 했다. **미처리** — S6(#143)은 parquet 을 만들지 않았고 지금 코드에 생성처가 없다. 필요해지면 상태에서 유도한다(#225 정정).
+- 크기: 26,000명 상태 파일이 6.47 MB → 19.18 MB 로 는다(고객당 +489 B, 부록 B — S2 당시 `sim-state-v2` 측정, 지금 판에서 다시 재지 않았다).
 
 ### 5.4 config 결속
 
 ```
-config_digest = sha256(정준 JSON {config_version, personas, hidden_traits})    # notes 는 빼고 생성 부분만
+config_digest = sha256(정준 JSON {config_version, personas, hidden_traits, behavior, catalog})
+                # 생성 부분만(genconfig.GENERATION_KEYS). notes·guardrails·churn 은 뺀다. S2 당시는 앞 셋이었다
 상태 최상위   generation = {config_version, config_digest}
 world_id      = "W-" + sha256(["sim-world-v2", seed, n, profile, start_ms, config_digest])[:16]
 초기 다이제스트 캐시 열쇠 = (seed, n, profile, config_digest)
@@ -263,15 +266,15 @@ world_id      = "W-" + sha256(["sim-world-v2", seed, n, profile, start_ms, confi
 |---|---|---|
 | config 를 읽을 수 없거나 계약 위반(정수 자릿수 한계 등 파서 한계 포함) — `init` | 로더 | `SimulatorError`("생성 설정 config/simulator_config.yaml 을 쓸 수 없다 … 원인 예외(__cause__)") |
 | 같은 경우 — `load_state` | 상태 검증 | `StateFormatError` |
-| 상태의 `generation` 이 현재 config 와 다르다 | `decode` | `StateFormatError`("generation 이 다르다 — (기대 sim-gen-v1·e150e434d1ab, 발견 …)", 판 이름이 같아도 다이제스트 앞 12자로 구분된다) |
+| 상태의 `generation` 이 현재 config 와 다르다 | `decode` | `StateFormatError`("상태 … 의 판을 읽지 않는다: generation 이 다르다 — 이 상태를 만든 생성 config 와 현재 config 가 다르다 (기대 sim-gen-v7·5a2301b07b16, 발견 …) — 지금 고른 생성 설정은 … 이다. 이 상태를 만든 설정 파일을 다시 지정한다 …", 판 이름이 같아도 다이제스트 앞 12자로 구분된다) |
 | 실행 중인 세계의 계보가 다른 config 에서 나왔다 — `advance`·`events` | 계보 검증 | `OutputRootError`("생성 설정이 이 계보를 만든 설정과 다르다") |
 | 계보가 아직 없는 세계에서 config 가 바뀌었다 — `advance`·`restore` | 상태 재적재 | `SimulatorError`("활성 세계를 만든 생성 설정이 지금 설정과 다르다") |
 
-- **계약: config 는 프로세스 수명 동안 바뀌지 않는다**(`genconfig.active()` 가 한 번 읽고 캐시한다). 위 마지막 두 줄은 테스트가 캐시를 바꿔 끼울 때만 닿는 방어선이다.
+- **계약: 활성 세계가 있는 동안 config 는 바뀌지 않는다**(`genconfig.active()` docstring). S2 당시 계약은 "프로세스 수명 동안 불변"이었다. #183 이 실험 config(API `config_path` · CLI `--config`, `docs/decisions/DR-183-experiment-config.md`)를 더해, 지금은 `genconfig.switch` 를 부르는 `api.init` · `api.load_state` 만 config 를 바꾸고 세계와 함께 바꾼다. 기본 경로는 캐시하고 실험 파일에서 돌아올 때만 다시 읽으며, 실험 파일은 고를 때마다 다시 읽는다. 판 고정(`CONFIG_PINS`)은 기본 경로 파일에만 걸린다(#225 정정). 위 마지막 두 줄은 이 계약이 깨질 때(테스트가 캐시를 바꿔 끼울 때)만 닿는 방어선이다.
 
-- 로더가 거부하는 것: 소수·NaN·Infinity, 4300자리를 넘는 정수 같은 파서 한계, 중복 키, 모르는·빠진 키, `ratio_bp` 합 ≠ 10000, 페르소나 6종 미만, id·별칭 중복, μ ∉ (0, 1,000,000), 검증 범위 밖 모수(4.1절), 단위와 분포족 불일치.
-- **판 관리.** 생성 부분을 바꾸면 `config_version` 을 올리고 `tests/test_simulator_persona.py` 의 `CONFIG_PINS` 에 새 다이제스트를 더한다. 내용만 바꾸고 판을 올리지 않으면 테스트가 실패한다. `notes` 는 다이제스트에 들어가지 않는다.
-- 다이제스트를 생성 부분으로 한정한 이유: 뒤 태스크가 CFG-001 의 `simulation`·`churn`·`experiment` 블록을 더해도 S2 생성 결과는 같다. 단, 지금 로더는 모르는 최상위 키를 거부하므로 그 블록을 더하는 태스크가 로더를 함께 고친다.
+- 로더가 거부하는 것: 소수·NaN·Infinity, 4300자리를 넘는 정수 같은 파서 한계, 중복 키, 모르는·빠진 키, `ratio_bp` 합 ≠ 10000, 페르소나 6종 미만, id·별칭 중복, μ ∉ (0, 1,000,000), 검증 범위 밖 모수(4.1절), 단위와 분포족 불일치, `signup_day_range` 위반(두 정수 [from, until) 가 아니거나 범위 밖 — S3), `behavior` · `catalog` · `guardrails` · `churn` 이 객체가 아님, `behavior` · `catalog` · `guardrails` 블록 위반(`params.Params` 검증 — S4~S6 이후), `config_version` 형식 위반, `notes` 가 비지 않은 문자열의 배열이 아님(`genconfig.parse`).
+- **판 관리.** 생성 부분을 바꾸면 `config_version` 을 올리고 `tests/test_simulator_persona.py` 의 `CONFIG_PINS` 에 새 다이제스트를 더한다. 내용만 바꾸고 판을 올리지 않으면 테스트가 실패한다. `notes` · `guardrails` · `churn` 은 다이제스트에 들어가지 않는다.
+- 다이제스트를 생성 부분으로 한정한 이유: 뒤 태스크가 CFG-001 의 `simulation`·`churn`·`experiment` 블록을 더해도 S2 생성 결과는 같다. S2 당시 로더는 모르는 최상위 키를 거부해 "그 블록을 더하는 태스크가 로더를 함께 고친다"고 적었다. **처리됨** — S4~S6(#143)이 `behavior` · `catalog` 를 생성 부분으로 더하며 로더와 `GENERATION_KEYS` 를 고쳤고, 결과를 바꾸지 않는 `guardrails`(검사 범위) · `churn`(측정 계층이 읽는 이탈 정의)은 선택 블록으로 받되 다이제스트에서 뺀다(`genconfig._OPTIONAL_TOP`). 모르는 최상위 키는 여전히 거부한다(#225 정정).
 
 ### 5.5 판 상향과 행동 불변
 
@@ -282,44 +285,49 @@ world_id      = "W-" + sha256(["sim-world-v2", seed, n, profile, start_ms, confi
 | `WORLD_ID_SCHEME` | sim-world-v1 | **sim-world-v2** | 열쇠에 config 다이제스트 추가 |
 | `RNG_SCHEME` | sim-rng-v1 | 그대로 | 열쇠 형식이 같다. 새 용도는 새 스트림일 뿐이다 |
 
-`tests/test_simulator_reproducibility.py` 의 `BEHAVIOR_BASELINE = {"sim-0.2": "sim-0.1"}` 이 행동 불변을 증명한다: sim-0.2 이벤트의 `simulator_version` 만 `sim-0.1` 로 바꾸면 S1 골든(`fdfbc1e4…`, 716건)과 같다. S4 에서 Trait 이 행동에 연결되면 이 항목을 지운다.
+`tests/test_simulator_reproducibility.py` 의 `BEHAVIOR_BASELINE = {"sim-0.2": "sim-0.1"}` 이 행동 불변을 증명한다: sim-0.2 이벤트의 `simulator_version` 만 `sim-0.1` 로 바꾸면 S1 골든(`fdfbc1e4…`, 716건)과 같다. S2 당시에는 "S4 에서 이 항목을 지운다"였으나 지우지 않고 기록으로 남겼다 — 행동을 바꾼 판(`sim-0.3` 이후, 지금 `sim-0.9`)은 `BEHAVIOR_BASELINE` 에 없어 `TestBehaviorUnchangedSinceBaseline` 이 건너뛴다(#225 정정).
 
 ---
 
 ## 6. 후속 태스크 인계
 
+> S2 당시 뒤 태스크에 넘긴 일이다. **처리됨** 표시가 지금(sim-0.9 · GATE 1 봉인 뒤) 상태와 처리 위치다(#225 정정).
+
 ### S3 (#77) — 규모·배정
 
-- **P6 가입 일정.** data_spec §3.2 의 P6 Day 1~272 균등 가입은 S3 몫이다. 이벤트가 바뀌므로 `SIMULATOR_VERSION` 을 올리고 골든을 새로 고정한다. Trait 열쇠에 가입일이 없으므로 가입일을 바꿔도 Trait 은 그대로다.
+- **P6 가입 일정.** data_spec §3.2(원문은 지금 `docs/simulator_generation.md` §1)의 P6 Day 1~272 균등 가입은 S3 몫이다. 이벤트가 바뀌므로 `SIMULATOR_VERSION` 을 올리고 골든을 새로 고정한다. **처리됨** — S3(#77)가 `signup_day_range` 로 구현하고 `sim-gen-v2` · `sim-0.3` 으로 올렸다(`DR-S3-p6-signup`). Trait 열쇠에 가입일이 없으므로 가입일을 바꿔도 Trait 은 그대로다.
 - 층 = 페르소나(6) × recency(4). 페르소나 배정이 고객별 독립이라 실현 구성비가 ±수십 bp 흔들린다. 층 안 1:1 분할이면 영향이 없다.
 
 ### S4 (#78) — 행동 규칙
 
-- **Trait → 행동 연결.** 3절 "읽을 태스크" 열의 data_spec 식들이 Trait 을 읽는다. [0,1] Trait 은 `bernoulli(값, 1_000_000)` 로 쓴다.
+- **Trait → 행동 연결.** S2 당시 3절 "읽을 태스크" 열은 data_spec 식(원문은 지금 `docs/simulator_generation.md` §3)을 가리켰다. **처리됨** — S4~S6(#143)부터 Trait 이 행동을 구동한다. 구현은 원문 식과 구조가 다르고, 지금 읽는 곳은 3절 표, 기제 요약은 `docs/simulator_generation.md` §9 다. [0,1] Trait 은 `bernoulli(값, 1_000_000)` 처럼 ppm 확률로 쓴다.
 - **S2 당시 소비처가 없던 Trait 3종(지금은 셋 다 소비처가 있다)** — `brand_loyalty`, `marketing_responsiveness`(S6 와 함께), `repurchase_propensity`. 당시 지시는 "쓸 곳을 정하거나 '쓰지 않는다'고 DR 에 적는다. 그러지 않으면 GATE 1 에 죽은 값으로 봉인된다"였다. 현재 소비처:
   - `brand_loyalty` — 재주문 비중(엔진 별칭 `loyalty`, `DR-143-sim-sprint`).
   - `marketing_responsiveness` — 처치 반응 민감도의 절반(별칭 `responsiveness`, `treatment.py`).
-  - `repurchase_propensity` — T4 처치 민감도(`behavior.arms.T4.sensitivity`), #183 부터 관측 중 가입 고객의 첫 구매 뒤 재구매 게이트(`DR-183-purchase-calibration`).
+  - `repurchase_propensity` — T4 처치 민감도(`behavior.treatment.arms.T4.sensitivity`), #183 부터 관측 중 가입 고객의 첫 구매 뒤 재구매 게이트(`DR-183-purchase-calibration`).
+- **반대로 S2 당시 소비처를 예정한 `price_sensitivity`(`price_factor`)는 구현되지 않아 지금 읽는 곳이 없다.** 생성·저장만 되고 행동에 쓰이지 않은 채 GATE 1 에 봉인됐다(`HIDDEN_TRAIT_RULE_v1`, `config/gate1_lock.yaml`). 봉인 뒤라 연결하려면 FREEZE-003 절차(8절 2.)가 필요하다(#225 기록).
 - **`repurchase_propensity` × `base_churn_propensity` 이중 계산.** 둘 다 그대로 쓰면 이탈을 두 번 센다(Pareto/NBD 는 시간 기반, BG/NBD 는 거래 기반 — 문헌은 둘 중 하나를 고른다). 합성 규칙이나 한쪽만 쓰는 이유를 S4 DR 에 적는다.
   - #183: 재구매 게이트는 생애 첫 구매라는 사건에 한 번만 걸리고, 그 뒤 이탈은 `base_churn_propensity` 의 시간 기반 hazard 만 쓴다 — 같은 이탈을 두 번 세지 않는다(`DR-183-purchase-calibration`).
-- 실현 구매 빈도·객단가를 국내 자릿수(컬리 이용자 월 2.5회, 44,800원 — 오픈서베이 2023)와 다시 대조한다. 생성 모수만으로는 월 2.53회(상한)·45,889원이다.
-- `BEHAVIOR_BASELINE` 항목을 지운다(행동이 바뀌므로).
+- 실현 구매 빈도·객단가를 국내 자릿수(컬리 이용자 월 2.5회, 44,800원 — 오픈서베이 2023)와 다시 대조한다. 생성 모수만으로는 월 2.53회(상한)·45,889원이다. **처리됨** — #183 F4 가 월 구매 빈도의 측정 정의를 활성 고객 기준으로 바로잡고 행동 계수를 보정했다(Trait 평균은 그대로, `DR-183-purchase-calibration`). GATE 1 판정 기준과 공식 실측은 `DR-208-gate1-acceptance-criteria`.
+- `BEHAVIOR_BASELINE` 항목을 지운다(행동이 바뀌므로). **처리됨(다르게)** — 지우지 않고 기록으로 남겼고, 행동을 바꾼 판은 항목이 없어 검사가 건너뛴다(5.5절).
 
 ### S5 (#79) — 이탈
 
-- `base_churn_propensity` 가 감쇠 진입과 λ 를 정한다(data_spec `:268-270`). 생성 이탈률 15~25%(SIM-005)가 이 분포와 P5 비중(1500 bp)에 걸린다. 범위를 벗어나면 GATE 1 전에 이 분포·비중을 다시 연다 — 근거는 가드레일뿐이다.
+- `base_churn_propensity` 가 감쇠 진입과 λ 를 정한다(S2 당시 계획 — 원문 `docs/simulator_generation.md` §3 ① · §4, 구현 아님). 생성 이탈률 15~25%(SIM-005)가 이 분포와 P5 비중(1500 bp)에 걸린다. 범위를 벗어나면 GATE 1 전에 이 분포·비중을 다시 연다 — 근거는 가드레일뿐이다.
+- **처리됨** — 지금은 하루 이탈 진입 위험이 이 Trait 에 비례하고(`behavior.churn.onset_hazard_scale_ppm`, `engine._day_start`), 이탈 진행 중에는 참여도가 감쇠했다가 회복 hazard 로 돌아온다(기제 요약 `docs/simulator_generation.md` §9). Trait 분포·구성비는 다시 열지 않았고(부록 A 머리), 이탈률은 행동 계수로 맞췄다(`DR-183-purchase-calibration`, 이탈률 모집단 `DR-194-population`, 실측 `DR-196-sleeping-dog-path`). GATE 1 판정은 `DR-208-gate1-acceptance-criteria`.
 
 ### S6 (#80) — 처치 반응
 
-- **Sleeping Dog 상한 신호.** data_spec τ 식에서 τ < 0 이려면 `marketing_fatigue > 0.6` 이어야 한다. 그 질량이 **6.18%(해석해) · 6.13%(n=26,000 표본)** 로 가드레일 하한 8% 보다 낮다. 실제 Sleeping Dog 는 Y(0)=1 까지 요구해 더 작다.
+- **Sleeping Dog 상한 신호(S2 당시 분석).** data_spec τ 식(원문 `docs/simulator_generation.md` §5 — 구현 아님)에서 τ < 0 이려면 `marketing_fatigue > 0.6` 이어야 한다. 그 질량이 **6.18%(해석해) · 6.13%(n=26,000 표본)** 로 가드레일 하한 8% 보다 낮다. 실제 Sleeping Dog 는 Y(0)=1 까지 요구해 더 작다.
   - S2 에서 고치지 않은 이유: 가드레일은 Eligible 모집단의 실현값에 대한 것이고, 손잡이가 여럿이다(P5 fatigue μ, κ, 임계 0.6, P5 비중). data_spec 이 지목한 `τ_base` 는 양 성분 계수라 이 상한을 올리지 못한다.
   - 가장 민감한 손잡이는 fatigue μ 다(±20% 에 2.16~11.92%). 조정이 필요하면 GATE 1 전에 `DR-S2-hidden-trait-dist`·`DR-S2-persona-mix` 를 번복하고 **근거로 가드레일만 적는다.**
-- Persuadable 후보 질량 P(coupon > 0.6, fatigue ≤ 0.6) = 33.81%(해석해) · 33.72%(표본). 4분면 목표 Persuadables 는 **11~21%** 다(2026-10-22 교정, 사용자 확정 — `docs/research/data_grounding.md` §3-2. PRD 원문 20~30% 에서 내림. 근거: `docs/decisions/DR-143-sim-sprint.md`).
-- `hidden_traits.parquet`(data_spec §15.1)가 필요하면 상태 JSON 에서 유도하는 파생물로 만든다(원천을 둘로 만들지 않는다).
+  - **처리됨** — τ 식은 구현되지 않았다. S6(#143)은 처치 반응을 반응 유형 추첨(`treatment.response_type`)으로 구현했고, Sleeping Dog 부족은 #196 이 Negative 확률 배율을 상한(Negative 확률 = 피로 Trait)으로 올리고 Negative 고객이 노출 순간 이탈 진행에 들어가는 경로를 열어 풀었다(`DR-196-sleeping-dog-path`). Trait 분포(config `hidden_traits`)는 다시 열지 않았다(부록 A 머리). 기제 요약 `docs/simulator_generation.md` §9.
+- Persuadable 후보 질량 P(coupon > 0.6, fatigue ≤ 0.6) = 33.81%(해석해) · 33.72%(표본). 4분면 목표 Persuadables 는 **11~21%** 다(2026-10-22 교정, 사용자 확정 — 결정 원문은 `docs/simulator_generation.md` §7.3(원문 data_grounding §3 머리, #338 로 옮김). PRD 원문 20~30% 에서 내림. 근거: `docs/decisions/DR-143-sim-sprint.md`).
+- `hidden_traits.parquet`(data_spec §15.1)가 필요하면 상태 JSON 에서 유도하는 파생물로 만든다(원천을 둘로 만들지 않는다). **미처리** — S6 은 parquet 을 만들지 않았다(5.3절).
 
 ### S7 (#81) — GATE 1
 
-- 봉인 대상: `CUSTOMER_PERSONA_v1`(구성비·배정) · `HIDDEN_TRAIT_RULE_v1`(분포족·모수·결합·표집). 봉인 시점의 `config_version`·다이제스트·`simulator_commit` 을 기록한다.
+- 봉인 대상: `CUSTOMER_PERSONA_v1`(구성비·배정) · `HIDDEN_TRAIT_RULE_v1`(분포족·모수·결합·표집). 봉인 시점의 `config_version`·다이제스트·`simulator_commit` 을 기록한다. **처리됨** — #163 이 GATE 1 을 부분 봉인했고 두 항목 모두 LOCKED 다(`config/gate1_lock.yaml` — config 파일 해시와 `simulator_commit` 기록).
 
 ---
 
@@ -333,17 +341,17 @@ world_id      = "W-" + sha256(["sim-world-v2", seed, n, profile, start_ms, confi
 - **꼬리 절단.** 매듭표 최댓값 위의 질량은 Trait 당 약 3.3×10⁻⁵ 다(n=26,000 에서 기대 0.86명).
 - **격리 검사의 원리상 한계 — 이름 없이 숫자만 새는 누수는 잡지 못한다.** `tests/test_isolation.py` 는 Trait 사전 JSON, 페르소나 id(식별자 경계 — 따옴표 없이 `seg-<id>-v1`·`C00000001,<id>`·`segment=<id>` 로 붙어도 잡는다), Trait 이름과 생성 라벨을 출력 루트의 파일 내용·경로 이름, Sink 실행 기록, 공개 반환값, 대표 오류 메시지, 검사 프로세스의 stdout·stderr 에서 찾는다. stdout·stderr 를 UTF-8 로 읽을 수 없으면(대체 문자·NUL — 예: UTF-16 으로 쓴 id) 검사하지 못하므로 실패로 본다. 출력 루트의 파일은 최상위까지 모두 파싱되는 `.json`·풀리는 `.gz` 여야 한다. 그러나 `session_duration = 812345` 처럼 **Trait 값 하나가 이름 없이 숫자로만** 실리면 잡지 못한다. Trait 값은 평범한 정수라 이벤트의 수량·시간·금액과 구분할 수 없고, 값을 지문으로 쓰면 우연 일치로 거짓 실패가 난다. S4 이후에는 Trait 에서 관측값을 정당하게 만들기 시작해 구분이 더 어려워진다. 이 경로는 코드 리뷰가 맡는다(후속 이슈 후보: 고객별 값 일치 건수 상한 같은 통계적 검사).
 - **격리 검사가 보지 않는 것.** 대문자·base64·순번·경계 없는 연결(`segmentvip_loyal`) 같은 부호화 누수, 출력 루트 밖 경로, 피검 코드가 탐침의 자기 보고를 위조하는 경우는 범위 밖이다(우발 누수 방어용 장치다). **페르소나 별칭(`P1`~`P6`)은 지문에 넣지 않는다**(사용자 결정 2026-10-11). 측정 코드의 정당한 문자열(`src/measurement/publish.py` 가 게시하는 분모 정의 `(P1)`, 지표 배지 `[P1]`, `economics.py` doctest 의 상품 id `"P1"`)과 겹쳐 거짓 실패 위험이 있기 때문이다. 상태에는 별칭이 아니라 id 를 저장하므로(2.1절) 별칭이 새는 경로는 config 를 읽어 바꿔 쓰는 코드뿐이고, 그 경로는 코드 리뷰가 맡는다.
-- **원인 예외(`__cause__`)의 config 상세.** 공개 메시지는 고정 문구지만 `__cause__` 에는 Trait 이름·페르소나 id·모수 값이 남아 트레이스백 로그에 찍힐 수 있다. 시스템 팀 읽기 경계(리드 결정 대기)에 따라 막을지 정한다 — 지금은 사용자 결정으로 그대로 둔다.
-- **성능.** 26,000명 상태가 6.47 MB → 19.18 MB 로 커졌고 `encode`·`decode` 가 약 2.5~3배다(부록 B). `advance` 1회에 약 +0.17 s(3.12) 가 붙어, S3 에서 365회 일 단위로 부르면 약 +60 s 다. S3 가 `advance` 안의 상태 재검증(`_Identity`)을 상태 적재 시점으로만 한정할지 검토한다.
+- **원인 예외(`__cause__`)의 config 상세.** 공개 메시지는 고정 문구지만 `__cause__` 에는 Trait 이름·페르소나 id·모수 값이 남아 트레이스백 로그에 찍힐 수 있다. 시스템 팀 읽기 경계는 정해져 있다(`docs/team_boundaries.json` `teams.sys.must_not_read`, 리드 결정 #163). 그 경계에 비춰 `__cause__` 를 막을지는 아직 정하지 않았다 — 지금은 사용자 결정으로 그대로 둔다(#225 정정).
+- **성능.** 26,000명 상태가 6.47 MB → 19.18 MB 로 커졌고 `encode`·`decode` 가 약 2.5~3배다(부록 B — S2 당시 측정). `advance` 1회에 약 +0.17 s(3.12) 가 붙어, S3 에서 365회 일 단위로 부르면 약 +60 s 다. S3 가 `advance` 안의 상태 재검증(`_Identity`)을 상태 적재 시점으로만 한정할지 검토한다. **검토 완료(유지)** — 안전 검사를 빼는 결정이라 줄이지 않고, S4 뒤 실측으로 다시 판단하기로 했다(`DR-S3-sample-size` 「구현 전 실측」, 사용자 결정 P2).
 
 ---
 
 ## 8. 변경 절차
 
-1. **GATE 1 전.** 구성비·모수를 바꿀 수 있다. 근거는 **가드레일(생성 이탈률 15~25%, ATE 3~6%p, 쿠폰 사용률 5~20% — 분모: 쿠폰 처치군(T2·T3) 전체 중 유효기간 안 사용(2026-10-22 교정, `docs/research/data_grounding.md` §3-1), Sleeping Dog 8~15%)과 외부 자료뿐**이다.
+1. **GATE 1 전.** 구성비·모수를 바꿀 수 있다. 근거는 **가드레일(생성 이탈률 15~25%, ATE 3~6%p, 쿠폰 사용률 5~20% — 분모: 쿠폰 처치군(T2·T3) 전체 중 유효기간 안 사용(2026-10-22 교정, 결정 원문 `docs/simulator_generation.md` §7.3 — 원문 data_grounding §3 머리, #338 로 옮김), Sleeping Dog 8~15%)과 외부 자료뿐**이다.
    1. 해당 DR 을 번복하거나 새 DR 을 쓴다(`docs/DECISION_RECORDS.md`).
    2. `config/simulator_config.yaml` 을 고치고 `config_version` 을 올린다.
-   3. `tests/test_simulator_persona.py` 의 `CONFIG_PINS` 에 새 다이제스트를 **줄로 더한다. 기존 줄의 값은 고치지 않는다** — 같은 판 이름의 해시를 바꿔 쓰면 테스트가 통과해 버린다. 리뷰에서 `CONFIG_PINS` 기존 줄 diff 가 0 인지 확인한다. 예외는 main 에 한 번도 나가지 않은 판(같은 PR 안에서 다시 보정)뿐이고, 그때는 덮어쓴 사실·이전 다이제스트를 DR 에 남긴다(#183 `sim-gen-v4`, DR-183-purchase-calibration).
+   3. `tests/test_simulator_persona.py` 의 `CONFIG_PINS` 에 새 다이제스트를 **줄로 더한다. 기존 줄의 값은 고치지 않는다** — 같은 판 이름의 해시를 바꿔 쓰면 테스트가 통과해 버린다. 리뷰에서 `CONFIG_PINS` 기존 줄 diff 가 0 인지 확인한다. 예외는 main 에 한 번도 나가지 않은 판(같은 PR 안에서 다시 보정)뿐이고, 그때는 덮어쓴 사실·이전 다이제스트를 DR 에 남긴다(#183 `sim-gen-v4` — DR-183-purchase-calibration, #198 `sim-gen-v6` — DR-198-aux-events).
    4. 이 문서 4.1절 표를 config 에 맞춘다(테스트가 대조한다). 부록을 `python -m tests.test_simulator_trait_distribution report` 로 다시 만든다.
    5. 정확도 테스트(`tests/test_simulator_trait_distribution.py`)가 새 모양에서 통과하는지 본다. 로더의 검증 범위를 넓혀야 하면 정확도부터 확인한다. 관문 (b) 의 `RESOLUTION_CEILINGS` 는 `report` 로 다시 재서 고친다.
    6. 생성 골든(`GENERATION_GOLDEN`)과 상태 골든을 새로 고정한다. 옛 상태·계보는 거부된다 — 새로 생성한다.
@@ -353,6 +361,8 @@ world_id      = "W-" + sha256(["sim-world-v2", seed, n, profile, start_ms, confi
 ---
 
 ## 부록 A. 증거 — `python -m tests.test_simulator_trait_distribution report`
+
+> **`sim-gen-v7` 까지 유효하다.** 아래 출력은 `sim-gen-v1` 에서 만들었지만 Trait 생성 입력이 그 뒤 판에서 바뀌지 않았다 — `personas` 의 id·별칭·구성비·순서와 `hidden_traits` 전체가 v1 과 같고(v2 가 더한 `signup_day_range` 는 가입일만 정하고 Trait 열쇠에 들지 않는다), 표집 코드 `traits.py` · `fixedpoint.py` 도 v1 이후 그대로다. 생성 부분에서는 v3~v7 이 `behavior` · `catalog` 만 바꿨다(다이제스트 밖의 `guardrails` · `churn` 도 그 사이 더해졌다 — config `notes`, `CONFIG_PINS` 주석). 다이제스트가 다른 것은 그 블록이 생성 부분에 들어서다. 시험 근거: seed 42 · 50명의 페르소나·Trait 다이제스트 `GENERATION_GOLDEN`(`tests/test_simulator_reproducibility.py`)은 `sim-gen-v1` 에서 고정된 뒤 바뀌지 않았고 지금 config 로 통과한다(#225 확인).
 
 아래는 Python 3.12 출력이다. 첫 두 줄(Python 판·매듭표 생성 시간)을 빼면 macOS 의 3.10 · 3.12 · 3.14 출력이 바이트 단위로 같다. 표본은 seed 20261011 · 26,000명이고, 검정 기준은 구성비 카이제곱(자유도 5, α=0.001), (페르소나, Trait)별 KS(α=0.001/96, Bonferroni), 평균·분산 4 SE 다. 꼬리 질량 해석해는 `DR-S2-*` 의 값과 같다.
 
@@ -875,6 +885,8 @@ Python 3.12.13 · config sim-gen-v1 · digest e150e434d1abef461b9491f1e70f0902f8
 </details>
 
 ## 부록 B. 시간·크기 실측 (macOS arm64)
+
+> **측정 당시 판: S2(#76) — `sim-0.2` · `sim-state-v2` · `sim-gen-v1`(추정 — 이 부록은 S2 PR 에서 들어온 뒤 바뀌지 않았다).** 그 뒤 판(지금 `sim-0.9` · `sim-state-v5`)에서 다시 재지 않았다. 상태 형식이 그 뒤 `sim-state-v2` → `v5` 로 바뀌어 지금 크기·시간은 이 값과 다를 수 있다(#225 정정).
 
 | 항목 | Python 3.10.20 | Python 3.12.13 | Python 3.14.7 |
 |---|---:|---:|---:|
