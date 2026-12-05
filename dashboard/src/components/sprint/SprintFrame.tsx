@@ -1,6 +1,7 @@
 /**
  * Shared chrome of the sprint-v0 result screens: title, source badge, run identity and
- * the `sealed:false` warning, plus the gate shown when a file cannot be drawn.
+ * the seal chip (`sealNotice` — "no seal verdict in this record" when `sealed` is not true),
+ * plus the gate shown when a file cannot be drawn.
  *
  * ★ The source badge is decided by how the loader was configured, not by anything in
  *   the file — a mock file that forgot to say so is still badged.
@@ -9,6 +10,7 @@ import Link from "next/link";
 
 import type { SprintLoad, SprintSource } from "@/lib/artifacts/sprint";
 import type { SprintFileName, SprintHeader as Header } from "@/lib/artifacts/sprint-types";
+import { sealNotice } from "@/lib/format/sprint-seal";
 import { MockBadge, StateChip } from "@/components/StateChip";
 
 export function SprintHeader({
@@ -22,6 +24,7 @@ export function SprintHeader({
   source: SprintSource;
   header: Header | null;
 }) {
+  const seal = header === null ? null : sealNotice(header.sealed, source).chip;
   return (
     <header className="flex flex-col gap-sm">
       <div className="flex flex-wrap items-center justify-between gap-sm">
@@ -37,13 +40,9 @@ export function SprintHeader({
         ) : (
           <span className="text-caption text-text-secondary">출처 · results/sprint-v0/latest/</span>
         )}
-        {header === null ? null : (
+        {header === null || seal === null ? null : (
           <>
-            {header.sealed ? (
-              <StateChip state="ok" label="봉인됨 · sealed:true" />
-            ) : (
-              <StateChip state="provisional" label="봉인 전 · sealed:false — 잠정 결과" />
-            )}
+            <StateChip state={seal.state} label={seal.label} />
             <span className="text-caption text-text-secondary">
               {header.sprint} · run_id <code className="font-mono">{header.run_id}</code> · 생성{" "}
               {header.generated_at}

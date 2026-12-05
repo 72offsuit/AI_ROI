@@ -15,6 +15,7 @@ import Image from "next/image";
 import Link from "next/link";
 
 import { SPRINT_ROUTES } from "@/components/sprint/routes";
+import { SPRINT_GROUP_CAPTION } from "@/lib/format/sprint-seal";
 
 /** C1 — the observability group. Routes are owned by index.json `views`/`static_views`. */
 const OBSERVABILITY = [
@@ -81,7 +82,7 @@ export function Sidebar() {
       {/* Sprint result screens (issue 147). Read results/sprint-v0/latest/, or the
           mock fixtures when AIROI_SPRINT_SOURCE=mock — every screen then says so. */}
       <p className="mt-xl text-label-md text-text">스프린트 결과</p>
-      <p className="mt-xs text-caption text-text-muted">sprint-v0 · 봉인 전 잠정 결과</p>
+      <p className="mt-xs text-caption text-text-muted">{SPRINT_GROUP_CAPTION}</p>
       <ul className="mt-md flex flex-col gap-xs">
         {SPRINT_ROUTES.map((item) => (
           <li key={item.href}>
