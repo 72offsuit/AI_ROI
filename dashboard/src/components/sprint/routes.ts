@@ -10,5 +10,6 @@ export const SPRINT_ROUTES: { href: string; label: string; files: SprintFileName
   { href: "/sprint/customers", label: "고객 대조", files: ["segments", "churn_eval", "uplift_eval"] },
   { href: "/sprint/strategy", label: "전략·ROI", files: ["strategy_comparison"] },
   { href: "/sprint/ab", label: "A/B", files: ["ab_test"] },
+  { href: "/sprint/cohort", label: "코호트 · 여정", files: ["cohort_journey"] },
   { href: "/sprint/grounding", label: "데이터 근거", files: ["realism_report"] },
 ];

@@ -1,0 +1,493 @@
+{
+  "sprint": "sprint-v0",
+  "sealed": false,
+  "run_id": "mock-20261022-0001",
+  "generated_at": "2026-10-22T14:00:00+09:00",
+  "report": "cohort_journey",
+  "decision": "docs/decisions/DR-221-cohort-journey.md",
+  "status": "ok",
+  "status_reasons": [],
+  "timeline": {
+    "start": "2025-01-01T00:00:00+09:00",
+    "t1": "2025-11-09T00:00:00+09:00",
+    "t2": "2025-12-21T00:00:00+09:00",
+    "end": "2026-02-01T00:00:00+09:00"
+  },
+  "inputs": {
+    "note": "목업 — 손으로 만든 값입니다"
+  },
+  "retention": {
+    "status": "ok",
+    "definition": "retention[m] = 가입월 코호트 고객 중 (가입월 + m) 달력 달(KST)에 주문 1건 이상인 고객 비율. 분모는 코호트 전원. 관측 구간에 다 들어 있지 않은 달은 null",
+    "cohort_basis": "signup_month",
+    "observed": {
+      "start": "2025-01-01T00:00:00+09:00",
+      "end": "2026-02-01T00:00:00+09:00"
+    },
+    "max_offset": 12,
+    "cohorts": [
+      {
+        "cohort": "observed_start",
+        "size": 900,
+        "retention": null,
+        "reason": "가입일이 관측 시작일로 적힌 묶음 — 그 전부터 있던 고객이 섞여 있어 경과 개월을 셀 수 없다"
+      },
+      {
+        "cohort": "2025-01",
+        "size": 20,
+        "retention": {
+          "1": 0.4,
+          "2": 0.35,
+          "3": 0.3,
+          "4": 0.3,
+          "5": 0.25,
+          "6": 0.25,
+          "7": 0.2,
+          "8": 0.2,
+          "9": 0.2,
+          "10": 0.15,
+          "11": 0.15,
+          "12": 0.1
+        }
+      },
+      {
+        "cohort": "2025-02",
+        "size": 25,
+        "retention": {
+          "1": 0.44,
+          "2": 0.36,
+          "3": 0.32,
+          "4": 0.28,
+          "5": 0.28,
+          "6": 0.24,
+          "7": 0.2,
+          "8": 0.2,
+          "9": 0.16,
+          "10": 0.16,
+          "11": 0.12,
+          "12": null
+        }
+      },
+      {
+        "cohort": "2025-03",
+        "size": 30,
+        "retention": {
+          "1": 0.5,
+          "2": 0.4,
+          "3": 0.33,
+          "4": 0.3,
+          "5": 0.27,
+          "6": 0.23,
+          "7": 0.2,
+          "8": 0.2,
+          "9": 0.17,
+          "10": 0.13,
+          "11": null,
+          "12": null
+        }
+      },
+      {
+        "cohort": "2025-04",
+        "size": 22,
+        "retention": {
+          "1": 0.45,
+          "2": 0.36,
+          "3": 0.32,
+          "4": 0.27,
+          "5": 0.23,
+          "6": 0.23,
+          "7": 0.18,
+          "8": 0.18,
+          "9": 0.14,
+          "10": null,
+          "11": null,
+          "12": null
+        }
+      }
+    ],
+    "ana001": {
+      "M1": {
+        "value": 0.454,
+        "n_cohorts": 4,
+        "n_customers": 97
+      },
+      "M3": {
+        "value": 0.32,
+        "n_cohorts": 4,
+        "n_customers": 97
+      },
+      "M6": {
+        "value": 0.237,
+        "n_cohorts": 4,
+        "n_customers": 97
+      },
+      "M12": {
+        "value": 0.1,
+        "n_cohorts": 1,
+        "n_customers": 20
+      }
+    },
+    "flagged_months": [
+      "2025-11",
+      "2025-12"
+    ],
+    "n_purchasers_outside_roster": 0,
+    "average_by_month": {
+      "1": {
+        "value": 0.454,
+        "n_cohorts": 4,
+        "n_customers": 97
+      },
+      "2": {
+        "value": 0.38,
+        "n_cohorts": 4,
+        "n_customers": 97
+      },
+      "3": {
+        "value": 0.32,
+        "n_cohorts": 4,
+        "n_customers": 97
+      },
+      "4": {
+        "value": 0.3,
+        "n_cohorts": 4,
+        "n_customers": 97
+      },
+      "5": {
+        "value": 0.256,
+        "n_cohorts": 4,
+        "n_customers": 97
+      },
+      "6": {
+        "value": 0.237,
+        "n_cohorts": 4,
+        "n_customers": 97
+      },
+      "7": {
+        "value": 0.198,
+        "n_cohorts": 4,
+        "n_customers": 97
+      },
+      "8": {
+        "value": 0.198,
+        "n_cohorts": 4,
+        "n_customers": 97
+      },
+      "9": {
+        "value": 0.169,
+        "n_cohorts": 4,
+        "n_customers": 97
+      },
+      "10": {
+        "value": 0.15,
+        "n_cohorts": 3,
+        "n_customers": 75
+      },
+      "11": {
+        "value": 0.135,
+        "n_cohorts": 2,
+        "n_customers": 45
+      },
+      "12": {
+        "value": 0.1,
+        "n_cohorts": 1,
+        "n_customers": 20
+      }
+    }
+  },
+  "cohort_churn": {
+    "status": "ok",
+    "definition": "이탈 = index 이후 42일 무구매(학습 라벨과 같은 정의). 모집단 = 기준일 이전 관측 이벤트가 있는 고객 − 제외 고객",
+    "cohorts": [
+      {
+        "cohort": "observed_start",
+        "n_roster": 900,
+        "n_population": 680,
+        "n_churn": 380,
+        "churn_rate": 0.5588
+      },
+      {
+        "cohort": "2025-01",
+        "n_roster": 20,
+        "n_population": 15,
+        "n_churn": 9,
+        "churn_rate": 0.6
+      },
+      {
+        "cohort": "2025-02",
+        "n_roster": 25,
+        "n_population": 19,
+        "n_churn": 12,
+        "churn_rate": 0.6316
+      },
+      {
+        "cohort": "2025-03",
+        "n_roster": 30,
+        "n_population": 22,
+        "n_churn": 13,
+        "churn_rate": 0.5909
+      },
+      {
+        "cohort": "2025-04",
+        "n_roster": 22,
+        "n_population": 0,
+        "n_churn": 0,
+        "churn_rate": null
+      }
+    ],
+    "overall": {
+      "n_population": 736,
+      "n_churn": 414,
+      "churn_rate": 0.5625
+    },
+    "n_population_outside_roster": 0,
+    "n_excluded": 230
+  },
+  "pre_churn_patterns": {
+    "status": "ok",
+    "definition": "기준일 직전 30일의 관측 활동을 시간 순 항목으로 — 세션 하나 = 그 세션이 간 가장 깊은 단계, 세션 밖 이벤트 = 그 이벤트. 패턴 = 마지막 3개 항목",
+    "window": {
+      "start": "2025-10-10T00:00:00+09:00",
+      "end": "2025-11-09T00:00:00+09:00",
+      "days": 30
+    },
+    "n_churned": 414,
+    "n_retained": 322,
+    "n_patterns_churned": 37,
+    "top": [
+      {
+        "pattern": "30일 동안 활동 없음",
+        "n_churned": 160,
+        "share_churned": 0.3865,
+        "n_retained": 20,
+        "share_retained": 0.0621,
+        "ratio": 6.22
+      },
+      {
+        "pattern": "둘러보기 → 둘러보기 → 둘러보기",
+        "n_churned": 70,
+        "share_churned": 0.1691,
+        "n_retained": 40,
+        "share_retained": 0.1242,
+        "ratio": 1.36
+      },
+      {
+        "pattern": "둘러보기",
+        "n_churned": 44,
+        "share_churned": 0.1063,
+        "n_retained": 12,
+        "share_retained": 0.0373,
+        "ratio": 2.85
+      },
+      {
+        "pattern": "장바구니 담고 이탈 → 둘러보기 → 둘러보기",
+        "n_churned": 20,
+        "share_churned": 0.0483,
+        "n_retained": 15,
+        "share_retained": 0.0466,
+        "ratio": 1.04
+      },
+      {
+        "pattern": "CS 문의",
+        "n_churned": 9,
+        "share_churned": 0.0217,
+        "n_retained": 0,
+        "share_retained": 0.0,
+        "ratio": null
+      }
+    ]
+  },
+  "pre_churn_frequency": {
+    "status": "ok",
+    "definition": "기준일 직전 30일 고객당 개수. 활동이 없는 고객은 0(관측된 0)으로 평균에 들어간다",
+    "window": {
+      "start": "2025-10-10T00:00:00+09:00",
+      "end": "2025-11-09T00:00:00+09:00",
+      "days": 30
+    },
+    "n_churned": 414,
+    "n_retained": 322,
+    "items": [
+      {
+        "item": "sessions",
+        "name": "방문 세션",
+        "churned": {
+          "mean": 1.2,
+          "share_any": 0.61
+        },
+        "retained": {
+          "mean": 3.4,
+          "share_any": 0.94
+        },
+        "mean_ratio": 0.353
+      },
+      {
+        "item": "cart_abandon_sessions",
+        "name": "장바구니 포기 세션(담았는데 그 세션에 구매 없음)",
+        "churned": {
+          "mean": 0.4,
+          "share_any": 0.25
+        },
+        "retained": {
+          "mean": 0.9,
+          "share_any": 0.48
+        },
+        "mean_ratio": 0.444
+      },
+      {
+        "item": "checkout_abandon_sessions",
+        "name": "결제 중단 세션(결제 시작했는데 그 세션에 구매 없음)",
+        "churned": {
+          "mean": 0.05,
+          "share_any": 0.04
+        },
+        "retained": {
+          "mean": 0.1,
+          "share_any": 0.08
+        },
+        "mean_ratio": 0.5
+      },
+      {
+        "item": "cs_contact",
+        "name": "CS 문의",
+        "churned": {
+          "mean": 0.08,
+          "share_any": 0.07
+        },
+        "retained": {
+          "mean": 0.05,
+          "share_any": 0.05
+        },
+        "mean_ratio": 1.6
+      },
+      {
+        "item": "purchase_orders",
+        "name": "구매(주문)",
+        "churned": {
+          "mean": 0.0,
+          "share_any": 0.0
+        },
+        "retained": {
+          "mean": 0.0,
+          "share_any": 0.0
+        },
+        "mean_ratio": null
+      }
+    ]
+  },
+  "journey_funnel": {
+    "status": "ok",
+    "definition": "모집단 = 관측 시작일 뒤 · 기준일 전에 가입한 고객. 단계 = 기준일 전 주문 수(1 · 2 · 3회 이상)",
+    "loyal_rule": {
+      "min_orders": 3,
+      "basis": "가정 — 프로젝트에 정한 여정 규칙이 없다. 근거 문헌 없음"
+    },
+    "index_time": "2025-11-09T00:00:00+09:00",
+    "n_population": 97,
+    "n_purchase_before_signup": 0,
+    "stages": [
+      {
+        "stage": "signup",
+        "name": "가입",
+        "n": 97,
+        "conversion_from_previous": null,
+        "drop_off": null,
+        "overall_from_signup": 1.0,
+        "days_from_previous": null
+      },
+      {
+        "stage": "first_purchase",
+        "name": "첫 구매",
+        "n": 70,
+        "conversion_from_previous": 0.7216,
+        "drop_off": 0.2784,
+        "overall_from_signup": 0.7216,
+        "days_from_previous": {
+          "n": 70,
+          "mean_days": 12.5,
+          "median_days": 8.0
+        }
+      },
+      {
+        "stage": "repurchase",
+        "name": "재구매(2번째 주문)",
+        "n": 45,
+        "conversion_from_previous": 0.6429,
+        "drop_off": 0.3571,
+        "overall_from_signup": 0.4639,
+        "days_from_previous": {
+          "n": 45,
+          "mean_days": 30.2,
+          "median_days": 24.0
+        }
+      },
+      {
+        "stage": "loyal",
+        "name": "충성(주문 3회 이상 — 가정)",
+        "n": 28,
+        "conversion_from_previous": 0.6222,
+        "drop_off": 0.3778,
+        "overall_from_signup": 0.2887,
+        "days_from_previous": {
+          "n": 28,
+          "mean_days": 33.0,
+          "median_days": 27.5
+        }
+      }
+    ],
+    "churn_by_last_stage": [
+      {
+        "last_stage": "signup",
+        "name": "가입",
+        "n": 27,
+        "n_population": 0,
+        "n_excluded": 0,
+        "n_outside_label_population": 27,
+        "n_churn": 0,
+        "churn_rate": null
+      },
+      {
+        "last_stage": "first_purchase",
+        "name": "첫 구매",
+        "n": 25,
+        "n_population": 22,
+        "n_excluded": 3,
+        "n_outside_label_population": 0,
+        "n_churn": 17,
+        "churn_rate": 0.7727
+      },
+      {
+        "last_stage": "repurchase",
+        "name": "재구매(2번째 주문)",
+        "n": 17,
+        "n_population": 14,
+        "n_excluded": 3,
+        "n_outside_label_population": 0,
+        "n_churn": 8,
+        "churn_rate": 0.5714
+      },
+      {
+        "last_stage": "loyal",
+        "name": "충성(주문 3회 이상 — 가정)",
+        "n": 28,
+        "n_population": 24,
+        "n_excluded": 4,
+        "n_outside_label_population": 0,
+        "n_churn": 7,
+        "churn_rate": 0.2917
+      }
+    ],
+    "censoring_note": "기준일에 가까이 가입한 고객은 다음 단계까지 갈 시간이 짧다 — 전환율은 그만큼 낮게 나온다"
+  },
+  "retention_curve": {
+    "file": "cohort_retention.png",
+    "status": "ok",
+    "reason": null
+  },
+  "not_done": [
+    {
+      "item": "세그먼트 ROI(이슈 #221 셋째 줄)",
+      "reason": "실행 루프가 세그먼트 단위 전략 결과를 내지 않는다"
+    }
+  ]
+}

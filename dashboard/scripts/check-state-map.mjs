@@ -53,6 +53,18 @@ import {
   quadrantGloss,
   segmentGloss,
 } from "../src/lib/format/sprint-customers.ts";
+import {
+  NOT_OBSERVED_TEXT,
+  OBSERVED_START_COHORT,
+  ana001Cells,
+  cohortDescription,
+  cohortName,
+  curveVerdict,
+  retentionOffsets,
+  averageCells,
+  retentionRows,
+  sectionState,
+} from "../src/lib/format/sprint-cohort.ts";
 
 let passed = 0;
 function ok(name, action) {
@@ -711,6 +723,114 @@ ok("customers page joins through runSupplement, on one pinned folder (wiring)", 
   assert.equal((code.match(/load(?:SegmentRows|CateRows)\(/g) ?? []).length, 2);
   const loader = readFileSync(new URL("../src/lib/artifacts/sprint.ts", import.meta.url), "utf8");
   assert.ok(loader.includes("runMetaVerdict("), "loadSprint 가 runMetaVerdict 를 쓰지 않는다 — 위 시험의 viaLoader 와 어긋난다");
+});
+
+/* ── Cohort · journey (#221 · ANA-001~006) ──────────────────────────────────
+ * An unobserved month is null in the file and must stay "관측 안 됨" — never 0 %, never bridged. The first-day
+ * group has no retention and its reason replaces the row. A not_run or missing section is never an empty table. */
+ok("cohort: names — first observed day is its own group, months read as words", () => {
+  assert.equal(cohortName(OBSERVED_START_COHORT), "관측 시작일 가입(기존 고객 포함)");
+  assert.equal(cohortName("2025-02"), "2025년 2월 가입");
+  assert.equal(cohortName("weird"), "weird");
+  assert.equal(cohortName(null), "코호트 미표기");
+  assert.equal(NOT_OBSERVED_TEXT, "관측 안 됨");
+});
+ok("cohort: section state — only an explicit ok is data; not_run keeps its reason; absent is absent", () => {
+  assert.deepEqual(sectionState({ status: "ok" }), { kind: "ok" });
+  assert.deepEqual(sectionState({ status: "not_run", reason: "라벨 근거 없음" }), { kind: "not_run", reason: "라벨 근거 없음" });
+  assert.deepEqual(sectionState({ status: "not_run" }), { kind: "not_run", reason: "사유 미표기" });
+  assert.deepEqual(sectionState({}), { kind: "not_run", reason: "사유 미표기" });
+  assert.deepEqual(sectionState(undefined), { kind: "absent" });
+  assert.deepEqual(sectionState(null), { kind: "absent" });
+});
+ok("cohort: retention rows — null stays null (not 0), observed 0 stays 0, out-of-range is not shown, reason row has no cells", () => {
+  const retention = {
+    status: "ok",
+    max_offset: 3,
+    cohorts: [
+      { cohort: OBSERVED_START_COHORT, size: 900, retention: null, reason: "경과 개월을 셀 수 없다" },
+      { cohort: "2025-02", size: 20, retention: { 1: 0.5, 2: 0, 3: null } },
+      { cohort: "2025-03", size: 10, retention: { 1: 1.4, 2: "0.3" } },
+      { cohort: "2025-04", size: 5, retention: undefined },
+    ],
+  };
+  assert.deepEqual(retentionOffsets(retention), [1, 2, 3]);
+  assert.deepEqual(retentionOffsets({}), Array.from({ length: 12 }, (_, i) => i + 1));
+  const rows = retentionRows(retention);
+  assert.equal(rows[0].reason, "경과 개월을 셀 수 없다");
+  assert.deepEqual(rows[0].cells, [null, null, null]);
+  assert.deepEqual(rows[1].cells, [0.5, 0, null]);
+  assert.equal(rows[1].reason, null);
+  assert.deepEqual(rows[2].cells, [null, null, null]); // 1.4 와 문자열은 비율이 아니다
+  assert.equal(rows[3].reason, "잔존율 없음 — 사유 미표기");
+  // 가중 평균 줄 — 관측된 0 은 0, null 은 「관측 안 됨」, 비율이 아니면 보이지 않는다
+  assert.deepEqual(averageCells({ ...retention, average_by_month: { 1: { value: 0.4 }, 2: { value: 0 }, 3: { value: null } } }), [0.4, 0, null]);
+  assert.deepEqual(averageCells({ max_offset: 2, average_by_month: { 1: { value: 7 } } }), [null, null]);
+});
+ok("cohort: ANA-001 summary — M1 · M3 · M6 · M12 in order, a missing value stays null", () => {
+  const cells = ana001Cells({ ana001: { M3: { value: 0.3, n_cohorts: 2, n_customers: 40 }, M12: { value: null, n_cohorts: 0, n_customers: 0 } } });
+  assert.deepEqual(cells.map((c) => c.key), ["M1", "M3", "M6", "M12"]);
+  assert.equal(cells[0].value, null);
+  assert.equal(cells[1].value, 0.3);
+  assert.equal(cells[3].value, null);
+  assert.equal(cells[3].nCohorts, 0);
+});
+ok("cohort: both mock sets carry the file for their own run, and the screen is wired to the file and its picture", () => {
+  for (const set of ["sprint-v0", "sprint-v0-loaded"]) {
+    const meta = JSON.parse(readFileSync(new URL(`../fixtures/${set}/run_meta.json`, import.meta.url), "utf8"));
+    const file = JSON.parse(readFileSync(new URL(`../fixtures/${set}/cohort_journey.json`, import.meta.url), "utf8"));
+    assert.equal(file.run_id, meta.run_id, `${set} 목업의 run_id 가 run_meta 와 다르다`);
+    for (const key of ["sprint", "sealed", "run_id", "generated_at"]) assert.ok(key in file, `${set} 목업에 ${key} 가 없다`);
+    assert.equal(file.report, "cohort_journey");
+  }
+  const page = readFileSync(new URL("../src/app/(sprint)/sprint/cohort/page.tsx", import.meta.url), "utf8");
+  assert.ok(page.includes('loadSprint("cohort_journey", dir)'), "코호트 화면이 cohort_journey 를 로더로 읽지 않는다");
+  assert.ok(page.includes("averageCells("), "가중 평균 줄을 파일 값으로 그리지 않는다");
+  assert.ok(page.includes("loadSprintImage("), "저장된 잔존 그림을 로더로 읽지 않는다");
+  assert.ok(!/\?\?\s*0\b/.test(page), "코호트 화면이 결손을 0 으로 채운다");
+  const routes = readFileSync(new URL("../src/components/sprint/routes.ts", import.meta.url), "utf8");
+  assert.ok(routes.includes('"/sprint/cohort"'), "사이드바 경로 목록에 코호트 화면이 없다");
+  const loader = readFileSync(new URL("../src/lib/artifacts/sprint.ts", import.meta.url), "utf8");
+  assert.match(loader, /"cohort_journey",\n\]\);/, "cohort_journey 가 run_id 대조 대상(RUN_FILES)이 아니다");
+});
+
+ok("cohort: the picture is drawn only when it is tied to this file — its digest, or one pinned run folder", () => {
+  const a = "a".repeat(64);
+  const b = "b".repeat(64);
+  // 파일이 적은 지문과 같으면 싣는다 — 폴더를 고정했든 못 했든
+  assert.equal(curveVerdict({ pinned: false, expected: a, actual: a }).show, true);
+  assert.equal(curveVerdict({ pinned: true, expected: a, actual: a }).show, true);
+  // 지문이 다르면 폴더를 고정했어도 싣지 않는다(다른 실행의 그림)
+  for (const pinned of [true, false]) {
+    const verdict = curveVerdict({ pinned, expected: a, actual: b });
+    assert.equal(verdict.show, false);
+    assert.match(verdict.reason, /지문과 다릅니다/);
+  }
+  // 지문이 없는 판 — 같은 실행 폴더에서 읽었을 때만 싣고, 아니면 사유를 보인다
+  for (const missing of [undefined, null, "", 0]) {
+    assert.equal(curveVerdict({ pinned: true, expected: missing, actual: b }).show, true);
+    const verdict = curveVerdict({ pinned: false, expected: missing, actual: b });
+    assert.equal(verdict.show, false);
+    assert.match(verdict.reason, /확인할 수 없어/);
+  }
+  const page = readFileSync(new URL("../src/app/(sprint)/sprint/cohort/page.tsx", import.meta.url), "utf8");
+  assert.ok(page.includes("const dir = pinSprintDir();"), "코호트 화면이 요청마다 실행 폴더를 한 번 정하지 않는다");
+  assert.ok(page.includes('loadSprint("cohort_journey", dir)') && page.includes("loadSprintImage(curveName, dir)"),
+    "표와 그림을 같은 폴더에서 읽지 않는다");
+  assert.ok(page.includes("curveVerdict("), "그림을 싣기 전에 같은 실행의 것인지 판정하지 않는다");
+  const loader = readFileSync(new URL("../src/lib/artifacts/sprint.ts", import.meta.url), "utf8");
+  assert.ok(loader.includes("loadSprintImage(name: string, dir: string = SPRINT_DIR)"), "그림 로더가 읽을 폴더를 받지 않는다");
+});
+ok("cohort: 「관측 기록」 is said of a real run only — a mock set is hand-written", () => {
+  assert.match(cohortDescription("results"), /관측 기록입니다\.$/);
+  for (const source of ["mock", undefined, null, "other"]) {
+    const text = cohortDescription(source);
+    assert.ok(!text.includes("관측 기록"), `${String(source)} 에서 관측 기록이라고 말한다`);
+    assert.match(text, /목업/);
+  }
+  const page = readFileSync(new URL("../src/app/(sprint)/sprint/cohort/page.tsx", import.meta.url), "utf8");
+  assert.ok(page.includes("description={cohortDescription(source)}"), "화면 설명이 출처에 따라 갈리지 않는다");
+  assert.ok(!page.includes("관측 기록입니다"), "화면에 고정 문장이 남아 있다");
 });
 
 /* ── No "later cycle" on screen (2026-12-06) ────────────────────────────────

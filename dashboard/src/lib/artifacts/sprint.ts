@@ -23,6 +23,7 @@
  *   3. run_id equals run_meta's   -> otherwise "run-id-mismatch"; values of two runs are
  *                                    never put on one screen
  */
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
 import { runMetaVerdict, sprintImageName } from "../format/sprint-run";
@@ -36,6 +37,7 @@ import mockUplift from "../../../fixtures/sprint-v0/uplift_eval.json";
 import mockSegments from "../../../fixtures/sprint-v0/segments.json";
 import mockStrategy from "../../../fixtures/sprint-v0/strategy_comparison.json";
 import mockAb from "../../../fixtures/sprint-v0/ab_test.json";
+import mockCohort from "../../../fixtures/sprint-v0/cohort_journey.json";
 import loadedRunMeta from "../../../fixtures/sprint-v0-loaded/run_meta.json";
 import loadedChurn from "../../../fixtures/sprint-v0-loaded/churn_eval.json";
 import loadedClv from "../../../fixtures/sprint-v0-loaded/clv_eval.json";
@@ -43,6 +45,7 @@ import loadedUplift from "../../../fixtures/sprint-v0-loaded/uplift_eval.json";
 import loadedSegments from "../../../fixtures/sprint-v0-loaded/segments.json";
 import loadedStrategy from "../../../fixtures/sprint-v0-loaded/strategy_comparison.json";
 import loadedAb from "../../../fixtures/sprint-v0-loaded/ab_test.json";
+import loadedCohort from "../../../fixtures/sprint-v0-loaded/cohort_journey.json";
 
 export type SprintSource = "results" | "mock";
 
@@ -62,6 +65,7 @@ const MOCK: Partial<Record<SprintFileName, unknown>> = {
   segments: mockSegments,
   strategy_comparison: mockStrategy,
   ab_test: mockAb,
+  cohort_journey: mockCohort,
 };
 
 /**
@@ -77,6 +81,7 @@ const MOCK_LOADED: Partial<Record<SprintFileName, unknown>> = {
   segments: loadedSegments,
   strategy_comparison: loadedStrategy,
   ab_test: loadedAb,
+  cohort_journey: loadedCohort,
 };
 
 /** Name of the hand-made set `mock` reads — also used by the customer rows loader (sprint-customers.ts). */
@@ -101,6 +106,9 @@ const RUN_FILES: ReadonlySet<SprintFileName> = new Set([
   "segments",
   "strategy_comparison",
   "ab_test",
+  // Not written by the run loop: `python -m src.decision.cohort_report` writes it into the run folder (#221).
+  // It carries the same header and run_id, so it is checked against run_meta like the others.
+  "cohort_journey",
 ]);
 
 export function sprintSource(): SprintSource {
@@ -236,20 +244,23 @@ export async function loadSprint<K extends SprintFileName>(
  * ★ The bytes are shown as they are. The size cap and the PNG signature check only refuse a file
  *   that is not what the result file said it was — they do not alter it.
  * ★ Mock sets carry no pictures, so mock mode reports "missing" instead of reading from disk (DG-1).
+ * ★ `dir` is the folder to read from — `latest` unless the caller pinned the request (`pinSprintDir`), so a picture
+ *   and the JSON that names it come from one run folder. `sha256` is the digest of the bytes read; a screen whose
+ *   JSON carries the picture's digest compares the two (#376 review P3).
  */
 export type SprintImage =
-  | { kind: "ok"; path: string; dataUri: string }
+  | { kind: "ok"; path: string; dataUri: string; sha256: string }
   | { kind: "missing"; path: string }
   | { kind: "unavailable"; path: string; message: string };
 
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
-export async function loadSprintImage(name: string): Promise<SprintImage> {
+export async function loadSprintImage(name: string, dir: string = SPRINT_DIR): Promise<SprintImage> {
   const source = sprintSource();
   const safe = sprintImageName(name);
   if (source === "mock") return { kind: "missing", path: `${mockSet().dir}/${name}` };
-  const path = `${SPRINT_DIR}/${name}`;
+  const path = `${dir}/${name}`;
   if (safe === null) {
     return { kind: "unavailable", path, message: "그림 파일 이름이 허용 형식(이름.png)이 아닙니다." };
   }
@@ -266,5 +277,10 @@ export async function loadSprintImage(name: string): Promise<SprintImage> {
   if (!PNG_SIGNATURE.every((byte, i) => bytes[i] === byte)) {
     return { kind: "unavailable", path, message: "PNG 파일이 아닙니다." };
   }
-  return { kind: "ok", path, dataUri: `data:image/png;base64,${bytes.toString("base64")}` };
+  return {
+    kind: "ok",
+    path,
+    dataUri: `data:image/png;base64,${bytes.toString("base64")}`,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  };
 }

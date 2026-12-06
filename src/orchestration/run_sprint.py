@@ -64,7 +64,7 @@ from typing import Any, Callable, Iterator, Mapping
 from src.decision.config import load_experiment_config, load_model_config
 from src.decision.observation_contract import (
     outcome_observation_status as _contract_observation_status,
-    event_content_hash, event_content_digest, verify_event_run,
+    event_content_hash, event_content_digest, roster_fingerprint, verify_event_run,
 )
 from src.measurement import contracts as mc
 from src.orchestration.provenance import (  # #262 · #264
@@ -900,6 +900,22 @@ def customer_signups(until: datetime, keep: dict[str, Any] | None = None) -> dic
     if keep is not None:
         keep["read"] = read
     return dict(read.signup_dates)
+
+
+def record_signup_roster(ctx: dict[str, Any], origin: str, signups: Mapping[str, Any]) -> None:
+    """읽은 가입일 명부의 지문을 ``ctx["signup_rosters"][origin]`` 에 남긴다 — ``run_meta.signup_rosters`` 로 나간다(#221 리뷰 P2).
+
+    명부는 이벤트와 달리 실행 기록(run 파일)에 묶여 있지 않다. 실행 뒤 교환 묶음을 다시 쓰면 같은 고객 ID · 같은 행 수로 가입일만
+    달라질 수 있다 — 끝난 실행의 명부를 다시 읽는 명령(``cohort_report``)이 이 지문으로 같은 명부인지 대조한다. 지문을 내지 못해도
+    실행은 계속한다. 사유를 남기고, 그때 그 명령은 명부를 대조하지 못한 것으로 적는다(같다고 적지 않는다).
+    """
+    try:
+        # 선택 등록(`DECISION_API`)이 아니라 필수 관측 모듈의 순수 함수를 바로 부른다 — 모델 · 로더 import 를 막은 실행에서도
+        # 명부는 읽히므로 지문도 남아야 하고, 선택 등록 항목은 그때 전부 NotRun 이어야 한다는 격리 계약을 건드리지 않는다.
+        record = {"status": "ok", "reason": None, **roster_fingerprint(signups)}
+    except Exception as error:  # noqa: BLE001 — 삼키지 않는다, 사유를 남긴다
+        record = {"status": "failed", "reason": f"{type(error).__name__}: {error}"[:300]}
+    ctx.setdefault("signup_rosters", {})[origin] = record
 
 
 def _kst_dates(stamps: Any) -> Any:
@@ -2788,6 +2804,7 @@ def run(config: SprintConfig) -> Path:
             # 모집단 = t1 의 Eligible(#194 · DR-234). 가입일 명부는 본선 세계가 t1 에 있을 때 받는다.
             observed = sorted(ctx["events_t1"]["customer_id"].dropna().unique().tolist())
             ctx["signups_t1"] = customer_signups(ctx["t1"])  # #215 — 홀드아웃 Eligible(t2) 판정에도 쓴다
+            record_signup_roster(ctx, "t1", ctx["signups_t1"])
             judged = eligibility(ctx["events_t1"], ctx["t1"], observed, ctx["signups_t1"])
             eligible = [cid for cid, flag in judged["flags"].items() if flag]
             if not eligible:
@@ -3114,6 +3131,7 @@ def run(config: SprintConfig) -> Path:
                 bundle_t2: dict[str, Any] = {}
                 try:
                     signups_t2 = customer_signups(ctx["t2"], keep=bundle_t2)
+                    record_signup_roster(ctx, "t2", signups_t2)
                     judged = eligibility(ctx["events_t2"], ctx["t2"], X2.index, signups_t2)
                     ctx["signups_t2"] = signups_t2  # #326 리뷰 — 명부 밖 점수 고객의 NEW 판정(같은 가입일 명부)
                 except NotRun as reason:
@@ -3634,6 +3652,8 @@ def run(config: SprintConfig) -> Path:
             "versions": nfr01,           # NFR-01 (#214)
             "persistence": persistence,  # ML-008 · FS-001/002 (#214)
             "split_roster": roster_record,  # #218 · DR-218-common-roster · DR-221-observed-tiers
+            # #221 리뷰 — 실행이 t1 · t2 에 읽은 가입일 명부의 지문. 본선 교환 묶음은 t2 것이 디스크에 남는다
+            "signup_rosters": ctx.get("signup_rosters") or {},
             "models_loaded_from": {
                 "path": config.load_models, "trained_run": (loaded_manifest.get("run") or {}).get("run_id"),
                 "kinds": sorted(loaded_models),

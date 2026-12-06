@@ -620,6 +620,29 @@ class TestSprintWithFakeDecision(unittest.TestCase):
         self.assertIsNone(row["incremental_profit_vs_S1"])
         self.assertEqual("measured_revenue", row["basis"]["revenue"])  # 매출의 출처는 그대로 측정값이다
 
+    def test_signup_roster_fingerprints_are_recorded_and_match_the_bundle_left_on_disk(self) -> None:
+        """#221 리뷰 P2 — 실행이 t1 · t2 에 읽은 가입일 명부의 지문이 run_meta 에 남는다.
+
+        본선 교환 묶음은 t2 것이 디스크에 남으므로(그 뒤는 분기 폴더에 쓴다), 끝난 실행의 명부를 다시 읽는 명령
+        (`cohort_report`)이 t2 지문으로 같은 명부인지 대조할 수 있다.
+        """
+        from src.decision.observation_contract import roster_fingerprint
+        from src.measurement import exchange
+        from src.measurement.sink import EventSource
+
+        meta = _read(self.run_dir, "run_meta")
+        records = meta["signup_rosters"]
+        for origin in ("t1", "t2"):
+            self.assertEqual("ok", records[origin]["status"], records[origin])
+            self.assertEqual(64, len(records[origin]["sha256"]), origin)
+            self.assertGreater(records[origin]["n_customers"], 0, origin)
+        self.assertLessEqual(records["t1"]["n_customers"], records["t2"]["n_customers"])
+        root = exchange.default_roots(Path(meta["raw_roots"]["main"]))[EventSource.SIMULATOR]
+        bundle = exchange.read_exchange(root, EventSource.SIMULATOR)
+        now = roster_fingerprint(dict(bundle.signup_dates))
+        self.assertEqual((records["t2"]["sha256"], records["t2"]["n_customers"]), (now["sha256"], now["n_customers"]))
+        self.assertEqual(datetime.fromisoformat(meta["timeline"]["t2"]), bundle.generated_at)
+
     def test_profit_is_not_a_constant_multiple_of_revenue(self) -> None:
         """EC-1 — COGS 가 원가율 곱이면 분기마다 기여이익률이 같아진다."""
         details = _read(self.run_dir, "strategy_comparison")["strategy_details"]
