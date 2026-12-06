@@ -140,7 +140,10 @@ def _epilog() -> str:
         "  3 실패는 없지만 실행 범위 안에 not_run 이 있음(예: 라벨이 한 값뿐) ·",
         "  4 --require-clean 인데 커밋 전 변경이 있음(시작 전에 멈춤) · 5 config 오류 ·",
         "  6 --load-models 폴더를 쓸 수 없음(없음 · 파일 변조 · Feature 정의 변경, 시작 전에 멈춤).",
-        "  모델 · Feature 저장이 실패해도 1 이다(조용히 넘어가지 않는다)",
+        "  모델 · Feature 저장이 실패해도 1 이다(조용히 넘어가지 않는다).",
+        "  전략 분기의 측정 기여이익이 실패(failed)하면 branch_economics 단계가 failed 라 1, 계산 불가",
+        "  (측정 기록 not_run · quality_failed, 기여이익 지표 결손(NO_COST_BASIS 등), 정식 입력의 관측 근거",
+        "  (창 · 쓰기 · 읽기) 미충족)면 not_run 이라 3 이다(#366) — 분기 자체는 끝까지 돈다",
         "",
         "예:  python src/main.py --mode train --customers 2000 --profile small",
         "     python src/main.py --mode optimize --budget 50000000",
@@ -762,6 +765,22 @@ def segment_lines(segments: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _measured_profit_note(row: Mapping[str, Any]) -> str:
+    """요약 한 줄에 붙이는 측정 기여이익 결손 표시(#366) — 정식 기여이익이 없으면 사유와, 매출 · 마케팅비 칸의 출처.
+
+    판정은 ``measured_contribution_profit_status``(지표 결손 · 관측 근거 미충족까지 본다)이고, 그 칸이 없는 옛 결과는
+    ``measured_economics_status`` 로 읽는다. 매출 · 마케팅비는 측정값이 남아 있을 수 있어 행의 ``basis`` 를 그대로 적는다.
+    """
+    status = row.get("measured_contribution_profit_status", row.get("measured_economics_status"))
+    if status in (None, "ok"):
+        return ""
+    reason = row.get("measured_contribution_profit_reason") or row.get("measured_economics_reason") or "사유 없음"
+    basis = row.get("basis") if isinstance(row.get("basis"), Mapping) else {}
+    origin = " · ".join(f"{label} 출처 {basis.get(key) or '없음'}"
+                        for key, label in (("revenue", "매출"), ("marketing_cost", "마케팅비")))
+    return f" · 측정 기여이익 {status} — {reason} ({origin})"
+
+
 def summary_lines(mode: Mode, run_dir: Path, manifest: Mapping[str, Any]) -> list[str]:
     """사람이 읽는 요약 — 결과 JSON 에서 옮긴다. 없는 값은 '—' 로 적는다(0 으로 적지 않는다)."""
     def fmt(value: Any, digits: int = 3) -> str:
@@ -800,8 +819,9 @@ def summary_lines(mode: Mode, run_dir: Path, manifest: Mapping[str, Any]) -> lis
     comparison = _read_json(run_dir / "strategy_comparison.json")
     if mode.stages is None:
         for row in comparison.get("strategies") or []:
+            note = _measured_profit_note(row)
             lines.append(f"  {row.get('id')} {fmt(row.get('status')):<7} 대상 {fmt(row.get('n_targeted'))} · "
-                         f"S1 대비 증분이익 {fmt(row.get('incremental_profit_vs_S1'), 0)}")
+                         f"S1 대비 증분이익 {fmt(row.get('incremental_profit_vs_S1'), 0)}{note}")
     for name, output in manifest["outputs"]["files"].items():
         detail = output.get("path") or output.get("reason")
         lines.append(f"  {name:<22} {output.get('status')} — {detail}")

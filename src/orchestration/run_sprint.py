@@ -180,6 +180,8 @@ DECISION_API: dict[str, tuple[str, str]] = {
     "uplift_score": ("src.decision.segments", "uplift_score"),
     "is_new_from_signup_tier": ("src.decision.segments", "is_new_from_signup_tier"),
     "signup_tiers": ("src.decision.observed_tiers", "signup_tiers"),
+    # #221 리뷰 — 실행이 읽은 가입일 명부의 지문(끝난 실행의 명부를 다시 읽는 명령이 같은 명부인지 대조한다)
+    "roster_fingerprint": ("src.decision.observation_contract", "roster_fingerprint"),
     "quadrant_summary": ("src.decision.segments", "quadrant_summary"),
     "new_segment_shift": ("src.decision.segments", "new_segment_shift"),
     "segment_table": ("src.decision.segments", "segment_table"),
@@ -902,6 +904,22 @@ def customer_signups(until: datetime, keep: dict[str, Any] | None = None) -> dic
     return dict(read.signup_dates)
 
 
+def record_signup_roster(ctx: dict[str, Any], origin: str, signups: Mapping[str, Any]) -> None:
+    """읽은 가입일 명부의 지문을 ``ctx["signup_rosters"][origin]`` 에 남긴다 — ``run_meta.signup_rosters`` 로 나간다(#221 리뷰 P2).
+
+    명부는 이벤트와 달리 실행 기록(run 파일)에 묶여 있지 않다. 실행 뒤 교환 묶음을 다시 쓰면 같은 고객 ID · 같은 행 수로 가입일만
+    달라질 수 있다 — 끝난 실행의 명부를 다시 읽는 명령(``cohort_report``)이 이 지문으로 같은 명부인지 대조한다. 지문을 내지 못해도
+    실행은 계속한다. 사유를 남기고, 그때 그 명령은 명부를 대조하지 못한 것으로 적는다(같다고 적지 않는다).
+    """
+    try:
+        record = {"status": "ok", "reason": None, **decision_fn("roster_fingerprint")(signups)}
+    except NotRun as reason:
+        record = {"status": "not_run", "reason": str(reason)}
+    except Exception as error:  # noqa: BLE001 — 삼키지 않는다, 사유를 남긴다
+        record = {"status": "failed", "reason": f"{type(error).__name__}: {error}"[:300]}
+    ctx.setdefault("signup_rosters", {})[origin] = record
+
+
 def _kst_dates(stamps: Any) -> Any:
     """이벤트 시각 → KST 날짜. 시각이 naive 면 이미 KST 다(측정 계층이 저장 시 정규화한다)."""
     if stamps.dt.tz is not None:
@@ -1252,6 +1270,117 @@ def measured_value(record: Mapping[str, Any] | None, key: str) -> Any:
     return metric.get("value") if metric.get("status") == "ok" else None
 
 
+#: 정식 경제 입력의 관측 근거 — (``outcome_observation_status`` 의 키, 사유에 쓰는 이름). 창 · 쓰기 · 읽기.
+OBSERVATION_GROUNDS: tuple[tuple[str, str], ...] = (
+    ("label_window_complete", "관측 창"), ("writing_complete", "쓰기"), ("read_complete", "읽기"),
+)
+
+
+def formal_measured(entry: Mapping[str, Any], key: str) -> dict[str, Any]:
+    """이 분기의 **정식** ``measured_<key>`` 가 산출됐는가와, 아니면 무엇이 막았는가(#366 리뷰 P2).
+
+    정식 값은 문을 셋 다 지나야 나온다.
+
+    1. 측정 기록(``measured_economics``)의 최상위 ``status`` 가 ``ok`` 다 — 예외(``failed``) · 묶음 없음(``not_run``) ·
+       분기 창 품질 검사 실패(``quality_failed``)가 아니다.
+    2. 그 기록 안의 **이 지표** 가 ``ok`` 다. 최상위가 ``ok`` 여도 지표 하나는 결손일 수 있다 — 분기 창 주문 일부가
+       묶음에 없으면 DQ-09 · DQ-02b 는 통과하고 ``contribution_profit`` 만 ``unavailable/NO_COST_BASIS`` 다.
+    3. 정식 경제 입력의 관측 근거(``economics_input_observation`` — 창 · 쓰기 · 읽기)가 충족됐다.
+
+    막은 것은 **전부** ``blocked_by`` · ``reason`` 에 적는다(하나만 고치면 되는 것처럼 읽히지 않게). ``status`` 는
+    1 이 ``failed`` 일 때만 ``failed``, 그 밖의 결손은 ``not_run`` 이다. 지표마다 따로 판정하므로 기여이익이 결손이어도
+    매출의 측정값은 그대로 ``ok`` 로 남는다. 측정된 ``0`` 은 값이다(결손이 아니다).
+    """
+    blocked: list[str] = []
+    reasons: list[str] = []
+    failed = False
+    value: Any = None
+
+    record = entry.get("measured_economics")
+    if not isinstance(record, Mapping):
+        record = {"status": "not_run", "reason": "측정 기록이 없다"}
+    top = record.get("status")
+    if top != "ok":
+        failed = top == "failed"
+        blocked.append(f"economics:{top}")
+        reasons.append(f"{top} — {record.get('reason') or '사유 없음'}")
+    else:
+        metric = (record.get("metrics") or {}).get(key)
+        if not isinstance(metric, Mapping):
+            blocked.append("metric:missing")
+            reasons.append(f"{key} 지표 기록이 없다")
+        elif metric.get("status") != "ok":
+            code = metric.get("reason_code")
+            blocked.append(":".join(str(part) for part in ("metric", metric.get("status"), code) if part is not None))
+            detail = metric.get("reason_detail")
+            reasons.append(f"{key} {metric.get('status')}" + (f"/{code}" if code else "")
+                           + (f" — {detail}" if detail else ""))
+        elif metric.get("value") is None:
+            blocked.append("metric:no_value")
+            reasons.append(f"{key} 가 ok 인데 값이 없다")
+        else:
+            value = metric["value"]
+
+    gate = entry.get("economics_input_observation")
+    if not isinstance(gate, Mapping):
+        blocked.append("observation:missing")
+        reasons.append("정식 입력 관측 근거 기록이 없다")
+    elif gate.get("status") != "ok":
+        observed = gate.get("observation") if isinstance(gate.get("observation"), Mapping) else {}
+        unmet = [(ground, label) for ground, label in OBSERVATION_GROUNDS if not observed.get(ground)]
+        blocked.extend(f"observation:{ground}" for ground, _ in unmet)
+        reasons.append("정식 입력 관측 근거 미충족(" + (", ".join(label for _, label in unmet) or
+                                                 str(gate.get("reason") or "사유 없음")) + ")")
+
+    if blocked:
+        return {"status": "failed" if failed else "not_run", "value": None,
+                "reason": " · ".join(reasons), "blocked_by": blocked}
+    return {"status": "ok", "value": value, "reason": None, "blocked_by": []}
+
+
+class BranchEconomicsFailed(Exception):
+    """분기 하나 이상의 측정 기여이익 계산이 예외로 실패했다(#366). ``branch_economics`` 단계를 ``failed`` 로 만든다."""
+
+
+def check_branch_economics(strategy_results: Mapping[str, Mapping[str, Any]], log: StageLog) -> list[str]:
+    """``branch_economics`` 단계의 본문(#366) — 분기마다 **정식 측정 기여이익이 나왔는지** 를 단계 상태로 올린다.
+
+    ``branch_economics()`` 는 설계대로 예외를 삼키고 ``status: failed`` 와 사유만 남긴 채 분기를 계속한다. 그 결손이
+    단계 상태 · 종료 코드 어디에도 올라오지 않아, 디스크가 가득 차 S5 기여이익이 없던 실행이 「28단계 ok · 종료 코드 0」
+    이었다(PR #365 1차 개발 세계 실행). 분기는 지금처럼 끝까지 돌고, 끝난 뒤 이 단계가 한 번에 판정한다.
+
+    판정은 측정 기록의 최상위 ``status`` 가 아니라 :func:`formal_measured` 의 ``contribution_profit`` 이다 — 최상위가
+    ``ok`` 여도 기여이익 지표가 결손(``NO_COST_BASIS`` 등)이거나 정식 입력의 관측 근거(창 · 쓰기 · 읽기)가 막으면
+    ROI 요약의 기여이익 · 증분이익은 ``null`` 이다(#366 리뷰 P2).
+
+    - 대상은 전략 단계가 ``ok`` 인 분기뿐이다. 단계가 ``not_run`` · ``failed`` 인 분기는 그 단계가 이미 말한다.
+    - 하나라도 ``failed``(예외) → :class:`BranchEconomicsFailed` — 단계 ``failed``(src/main.py 종료 코드 1).
+    - ``failed`` 는 없고 계산 불가(측정 기록 ``not_run`` · ``quality_failed``, 지표 결손, 관측 근거 미충족)가 있으면
+      :class:`NotRun` — 단계 ``not_run``(src/main.py 종료 코드 3, 범위 안 not_run). 그 분기의 정식 기여이익 · 증분이익이
+      계산 불가라는 뜻이다.
+    - 판정할 분기가 하나도 없으면 :class:`NotRun` — 아무것도 보지 않은 통과를 ``ok`` 로 적지 않는다.
+    - 전부 ``ok`` 면 판정한 분기 목록을 돌려준다(단계 ``ok``). 측정된 ``0`` 은 ``ok`` 다.
+    """
+    checked: list[str] = []
+    failed: list[str] = []
+    missing: list[str] = []
+    for strategy, entry in strategy_results.items():
+        if not log.ok(f"strategy_{strategy}"):
+            continue
+        formal = formal_measured(entry, "contribution_profit")
+        checked.append(strategy)
+        if formal["status"] == "ok":
+            continue
+        (failed if formal["status"] == "failed" else missing).append(f"{strategy} {formal['reason']}")
+    if failed:
+        raise BranchEconomicsFailed("분기 측정 기여이익 실패: " + " · ".join(failed + missing))
+    if missing:
+        raise NotRun("분기 측정 기여이익 계산 불가: " + " · ".join(missing))
+    if not checked:
+        raise NotRun("판정할 분기가 없다 — ok 인 전략 단계가 없다")
+    return checked
+
+
 # ── S5 2판 — 목적식용 예상 비용 (DR-274-s5-expected-cost) ────────────────────────
 
 #: ``--s5-objective-cost`` 의 값. ``planned`` = 1판(목적식 · 예산 모두 계획 단가), ``expected`` = 2판.
@@ -1408,6 +1537,19 @@ def s5_expected_costs(raw_root: Path, t1: datetime, t2: datetime, rct_assignment
             if unmatched:
                 fallback = (f"같은 창 · 같은 팔에 짝 purchase 가 없는 coupon_use {len(unmatched)}건 — 쿠폰 비용을 셀 수 "
                             "없다(0 원으로 보지 않는다)")
+                # PR #365 승인 리뷰 후속(P3) — 측정 함수는 조립된 주문의 쿠폰만 세어 ok 를 낸다. 그 부분합이
+                # components.coupon_cost 에 ok 로 남으면 팔 전체의 쿠폰 비용으로 읽힌다. 구성요소는 계산 불가로 적고,
+                # 부분합은 「부분합」이라는 이름으로 따로 둔다. 배정(목적식)은 위 fallback 대로 계획 단가라 바뀌지 않는다.
+                record["coupon_cost_assembled_orders_only"] = {
+                    "metric": parts["coupon_cost"],
+                    "note": (f"짝 purchase 가 있는 주문의 쿠폰만 센 부분합 — 짝 없는 coupon_use {len(unmatched)}건이 "
+                             "빠졌다. 팔 전체의 쿠폰 비용이 아니고 목적식에 쓰지 않는다"),
+                }
+                parts["coupon_cost"] = mc.metric_to_json(sc.MetricValue.unavailable(
+                    sc.ReasonCode.NO_SOURCE_EVENT,
+                    f"짝 purchase 가 없는 coupon_use {len(unmatched)}건 — 그 쿠폰 사용을 주문으로 조립할 수 없어 팔 전체의 "
+                    "쿠폰 비용을 셀 수 없다(부분합은 coupon_cost_assembled_orders_only)",
+                    unit=sc.Unit.KRW))
             elif bad:
                 fallback = "구성요소 계산 불가: " + " · ".join(
                     f"{name}({parts[name].get('reason_code') or parts[name].get('status')})" for name in bad)
@@ -2664,6 +2806,7 @@ def run(config: SprintConfig) -> Path:
             # 모집단 = t1 의 Eligible(#194 · DR-234). 가입일 명부는 본선 세계가 t1 에 있을 때 받는다.
             observed = sorted(ctx["events_t1"]["customer_id"].dropna().unique().tolist())
             ctx["signups_t1"] = customer_signups(ctx["t1"])  # #215 — 홀드아웃 Eligible(t2) 판정에도 쓴다
+            record_signup_roster(ctx, "t1", ctx["signups_t1"])
             judged = eligibility(ctx["events_t1"], ctx["t1"], observed, ctx["signups_t1"])
             eligible = [cid for cid, flag in judged["flags"].items() if flag]
             if not eligible:
@@ -2990,6 +3133,7 @@ def run(config: SprintConfig) -> Path:
                 bundle_t2: dict[str, Any] = {}
                 try:
                     signups_t2 = customer_signups(ctx["t2"], keep=bundle_t2)
+                    record_signup_roster(ctx, "t2", signups_t2)
                     judged = eligibility(ctx["events_t2"], ctx["t2"], X2.index, signups_t2)
                     ctx["signups_t2"] = signups_t2  # #326 리뷰 — 명부 밖 점수 고객의 NEW 판정(같은 가입일 명부)
                 except NotRun as reason:
@@ -3174,9 +3318,10 @@ def run(config: SprintConfig) -> Path:
                 }
                 for key in ("revenue", "marketing_cost", "contribution_profit", "churn_rate"):
                     metrics[f"sim_{key}"] = sim_value(key) if economics_observed else None
+                # 정식 measured_* 는 formal_measured 한 벌이 정한다 — branch_economics 단계 · 요약 행이 같은 판정을 읽는다.
+                entry["formal_measured"] = {key: formal_measured(entry, key) for key in MEASURED_KEYS}
                 for key in MEASURED_KEYS:
-                    metrics[f"measured_{key}"] = (measured_value(entry["measured_economics"], key)
-                                                if economics_observed else None)
+                    metrics[f"measured_{key}"] = entry["formal_measured"][key]["value"]
                 try:
                     build_outcomes = decision_fn("build_outcomes")
                     outcomes = build_outcomes(events, ctx["t2"], window_days=LABEL_WINDOW_DAYS,
@@ -3203,6 +3348,11 @@ def run(config: SprintConfig) -> Path:
                     _log(f"  S2~S6 예산 없음 — {ctx['budget']['reason']}")
                 else:
                     _log(f"  S2~S6 예산 {ctx['budget']['planning_budget_krw']:,.0f}원 — {ctx['budget']['source']}")
+
+        # #366 — 분기마다 남긴 측정 기여이익 상태를 단계 상태 · 종료 코드로 올린다. 분기는 위에서 각자 끝까지 돌았다.
+        with log.stage("branch_economics", requires=("snapshot_t2",)):
+            skip_if_not_run(log, "branch_economics")
+            check_branch_economics(strategy_results, log)
 
         # data_spec §14.1 가드레일 `Marketing Cost ≤ C_rule` — 분기마다 계획 · 실현 변동비를 대조한다(#170 D4).
         c_rule_krw = (ctx.get("budget") or {}).get("c_rule_planned_krw")
@@ -3358,6 +3508,18 @@ def run(config: SprintConfig) -> Path:
             stage = stage_status.get(f"strategy_{strategy}") or {"status": "not_run", "reason": "단계에 도달하지 않았다"}
             row = dict(detail.get("summary") or {"id": strategy, "name": _strategy_name(strategy)})
             row.update({"status": stage["status"], "reason": stage["reason"]})
+            # #366 — 단계는 ok 여도 측정 기여이익이 없을 수 있다. 그때 이 행의 revenue · marketing_cost 는 측정값이 아니라
+            # 대체 키(basis 참고)다 — 같은 칸의 측정값과 섞어 읽지 않도록 측정 상태를 행에 함께 싣는다.
+            economics = detail.get("measured_economics")
+            if isinstance(economics, Mapping):
+                row["measured_economics_status"] = economics.get("status")
+                row["measured_economics_reason"] = economics.get("reason")
+                # 측정 기록이 ok 여도 정식 기여이익은 없을 수 있다(지표 결손 · 관측 근거 미충족) — 그 판정과 사유를 따로 싣는다.
+                # 매출 · 마케팅비 칸이 무엇에서 왔는지는 행의 basis 가 항목마다 말한다(일부만 측정값일 수 있다).
+                formal = formal_measured(detail, "contribution_profit")
+                row["measured_contribution_profit_status"] = formal["status"]
+                row["measured_contribution_profit_reason"] = formal["reason"]
+                row["measured_contribution_profit_blocked_by"] = formal["blocked_by"]
             if "summary" not in detail and "metrics" in detail:
                 row.update({k: detail["metrics"].get(k) for k in ("n_targeted", "treatment_mix")})
             rows.append(row)
@@ -3492,6 +3654,8 @@ def run(config: SprintConfig) -> Path:
             "versions": nfr01,           # NFR-01 (#214)
             "persistence": persistence,  # ML-008 · FS-001/002 (#214)
             "split_roster": roster_record,  # #218 · DR-218-common-roster · DR-221-observed-tiers
+            # #221 리뷰 — 실행이 t1 · t2 에 읽은 가입일 명부의 지문. 본선 교환 묶음은 t2 것이 디스크에 남는다
+            "signup_rosters": ctx.get("signup_rosters") or {},
             "models_loaded_from": {
                 "path": config.load_models, "trained_run": (loaded_manifest.get("run") or {}).get("run_id"),
                 "kinds": sorted(loaded_models),
@@ -3512,6 +3676,7 @@ def run(config: SprintConfig) -> Path:
                 "window": {"start": ctx["timeline"].get("t2"), "end": ctx["timeline"].get("end"),
                            "days": LABEL_WINDOW_DAYS},
                 **status_of("roi_summary", "snapshot_t2", "what_if", *(f"strategy_{s}" for s in STRATEGIES),
+                            "branch_economics",
                             *(("s5_expected_cost",) if s5_expected else ())),
                 **header,
             },

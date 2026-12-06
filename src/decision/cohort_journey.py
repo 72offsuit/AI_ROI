@@ -355,6 +355,9 @@ def journey_funnel(signups: Mapping[str, date], purchases: pd.DataFrame, outcome
     """ANA-006 — 가입 → 첫 구매 → 재구매 → 충성(주문 ``loyal_min_orders``회 이상) → 이탈.
 
     - 모집단: 관측 시작일 **뒤** · 기준일 **전**에 가입한 고객(가입 시점을 아는 고객만). 각 단계는 기준일 전 주문으로 센다.
+    - **가입일보다 앞선 주문이 있는 고객은 모집단에서 뺀다**(``purchase_before_signup``). 가입일과 주문의 순서가 맞지 않으면 그
+      고객의 「가입 → 첫 구매」는 셀 수 없다 — 그대로 두면 첫 구매 전환의 분자에 들어가고 체류일이 음수가 된다. 앞선 주문만 지우면
+      둘째 주문이 「첫 구매」가 되므로 주문이 아니라 고객을 뺀다.
     - 단계마다 고객 수 · 직전 단계 대비 전환율 · 이탈(drop-off)율 · 직전 단계에서 이 단계까지 걸린 날(평균 · 중앙값).
     - 이탈: 기준일에 각 고객이 머문 마지막 단계별 이탈률(학습 라벨 정의, ``exclude`` 와 라벨 모집단 밖 고객은 뺀다).
     - 가입이 기준일에 가까운 고객은 다음 단계까지 갈 시간이 짧다(오른쪽 절단) — 전환율이 낮게 나오는 쪽이다.
@@ -363,10 +366,20 @@ def journey_funnel(signups: Mapping[str, date], purchases: pd.DataFrame, outcome
     start_day = start.date()
     members = {str(c): d for c, d in signups.items()
                if d > start_day and pd.Timestamp(d).tz_localize(TIMEZONE) < t0}
-    ids = sorted(members)
-    signed = pd.Series({c: pd.Timestamp(members[c]).tz_localize(TIMEZONE) for c in ids}, dtype="datetime64[ns, Asia/Seoul]")
+    window_ids = sorted(members)
+    signed_all = pd.Series({c: pd.Timestamp(members[c]).tz_localize(TIMEZONE) for c in window_ids},
+                           dtype="datetime64[ns, Asia/Seoul]")
     before = purchases[(purchases["timestamp"] < t0) & purchases["customer_id"].astype(str).isin(members)]
     orders = order_rows(before.assign(event_type="purchase")) if len(before) else before
+    # 가입일(그날 0시 KST)보다 앞선 주문이 하나라도 있는 고객 — 순서가 맞지 않아 단계 · 체류일을 셀 수 없다.
+    out_of_order: set[str] = set()
+    if len(orders):
+        owner = orders["customer_id"].astype(str)
+        early_rows = orders["timestamp"].to_numpy() < signed_all.reindex(owner).to_numpy()
+        out_of_order = set(owner[early_rows])
+        orders = orders[~owner.isin(out_of_order)]
+    ids = [c for c in window_ids if c not in out_of_order]
+    signed = signed_all.reindex(ids)
     nth: dict[int, pd.Series] = {}
     if len(orders):
         orders = orders.sort_values(["customer_id", "timestamp"], kind="mergesort")
@@ -376,7 +389,6 @@ def journey_funnel(signups: Mapping[str, date], purchases: pd.DataFrame, outcome
             nth[k] = hit.set_index(hit["customer_id"].astype(str))["timestamp"].reindex(ids)
     for k in (1, 2, loyal_min_orders):
         nth.setdefault(k, pd.Series(pd.NaT, index=ids, dtype="datetime64[ns, Asia/Seoul]"))
-    early = int((nth[1] < signed.reindex(ids)).sum()) if ids else 0
 
     stages = [("signup", "가입", signed.reindex(ids)), ("first_purchase", "첫 구매", nth[1]),
               ("repurchase", "재구매(2번째 주문)", nth[2]),
@@ -408,13 +420,18 @@ def journey_funnel(signups: Mapping[str, date], purchases: pd.DataFrame, outcome
                          "n_outside_label_population": sum(1 for c in group if c not in churn.index),
                          "n_churn": k, "churn_rate": _rate(k, len(labelled))})
     return {
-        "definition": f"모집단 = 관측 시작일 뒤 · 기준일 전에 가입한 고객. 단계 = 기준일 전 주문 수(1 · 2 · {loyal_min_orders}회 이상). "
-                      f"이탈 = {LABEL_DEF}(기준일 {t0.isoformat()})",
+        "definition": f"모집단 = 관측 시작일 뒤 · 기준일 전에 가입한 고객 중 가입일보다 앞선 주문이 없는 고객. "
+                      f"단계 = 기준일 전 주문 수(1 · 2 · {loyal_min_orders}회 이상). 이탈 = {LABEL_DEF}(기준일 {t0.isoformat()})",
         "loyal_rule": {"min_orders": loyal_min_orders,
                        "basis": "가정 — 프로젝트에 정한 여정 규칙이 없다(feature_dictionary F38 · SD8 보류). 근거 문헌 없음"},
         "index_time": t0.isoformat(),
         "n_population": len(ids),
-        "n_purchase_before_signup": early,
+        "n_signed_in_window": len(window_ids),
+        "n_purchase_before_signup": len(out_of_order),
+        "purchase_before_signup": {
+            "n_customers": len(out_of_order),
+            "handling": "모집단에서 뺐다 — 가입일보다 앞선 주문이 있어 가입 → 첫 구매의 순서 · 체류일을 셀 수 없다",
+        },
         "stages": rows,
         "churn_by_last_stage": by_stage,
         "censoring_note": "기준일에 가까이 가입한 고객은 다음 단계까지 갈 시간이 짧다 — 전환율은 그만큼 낮게 나온다",
