@@ -15,7 +15,7 @@
 | 화면군 | 산출 주체 | 상태 |
 |---|---|---|
 | **관측** `(observability)/` | `src/measurement/` | **C1 에서 구현** — 7화면 |
-| **결과** `(results)/` | `src/decision/` | **이후 사이클.** 사이드바에 비활성으로 노출하되 **라우트 파일을 만들지 않는다.** 빈 디렉터리는 "구현했다"로 읽힌다 |
+| **결과** `(results)/` | `src/decision/` | **만들지 않는다(2026-12-06).** 처음 계획한 결과 화면군(DB-003~DB-010)이 보여 주려던 것은 아래 스프린트 결과 화면이 보여 준다. 사이드바의 비활성 목록(「이후 사이클」)은 지웠다 — 프로젝트가 12/10 발표로 끝나 「이후」가 없다. 라우트 파일도 만들지 않는다 |
 | **스프린트 결과** `(sprint)/sprint/*` | sprint-v0 파이프라인 — `results/sprint-v0/latest/` 8종 | **이슈 147 — 중간발표용 7화면.** 위 `(results)/` 와 별개다(측정 계약 봉투가 아니라 스프린트 파일을 읽는다). 목업은 `AIROI_SPRINT_SOURCE=mock`(`npm run dev:sprint-mock`)일 때만 쓰고 화면마다 `목업` 배지가 붙는다 — **실파일이 없다고 목업으로 자동 대체하지 않는다.** 숫자 포맷은 `src/lib/format/sprint.ts` 한 곳에서만 한다(DG-3 의 문서화된 예외 — 스프린트 파일에 `*_formatted` 가 없다). `realism_report.json` 은 DG-1 때문에 `docs/research/` 가 아니라 `results/sprint-v0/latest/` 의 사본을 읽는다 — 원본은 **공개판** `docs/research/realism_public.json` 이고 없으면 미생성이다. 내부 리서치 리포트는 시스템 팀 열람 금지라 링크 · 목업(fixture import)으로도 쓰지 않는다(#163) |
 
 ---
@@ -88,6 +88,47 @@ grep -rn '?? 0\|\|\| 0\|Number(\|parseFloat(\|toFixed(\|toLocaleString(' src   #
 
 M-06 §4.16 이 추가한다. **그 전까지 `ok`·`unconfirmed` 셀은 `계약 준비 중` 으로 렌더된다** (`src/lib/format/metric.ts`).
 **`m.value` 를 직접 포맷해 이 자리를 메우지 않는다** — 그 순간 DG-3 을 어기고 `?? 0` 이 따라온다.
+
+### 스프린트 결과 — 봉인 표시 (`sealed`)
+
+`sealed` 는 실행 루프가 모든 스프린트 결과 파일 머리에 **상수로** 쓰는 값이다(`src/orchestration/run_sprint.py` `_header` — #154 부터 `false`).
+GATE 기록에서 계산한 값이 아니고, 결과 파일에는 GATE 1 · 2 봉인 상태나 GATE 4 판정을 적는 칸이 없다. 그래서 화면은 `false` 를
+**「봉인 판정 기록 없음」** 으로만 적는다 — 「잠정 값」 · 「파라미터 · 라벨 확정 전」 · 「성능 주장에 쓰지 않는다」처럼 실행마다 사실이 다른
+단정을 붙이지 않고, 없는 상태 필드를 지어내지 않는다. **판정이 없다는 사실은 경고 톤(`provisional`)으로 계속 보인다** — 화면 머리 칩 ·
+개요 상자 모두. `true` 만 봉인이고, boolean 이 아니면 「sealed 표기 없음」이다. 사이드바는 파일을 읽지 않으므로 어느 실행의 봉인 상태도
+적지 않는다. 문구는 `src/lib/format/sprint-seal.ts` 한 곳에 있고 `npm run check:state-map` 이 검사한다.
+
+### 스프린트 결과 — 불러온 모델 실행 (`--load-models`)
+
+최종 평가 실행처럼 **모델을 불러와 평가만 한 실행**은 `churn_eval` · `clv_eval` · `uplift_eval` 에 `models` · `selection` · `ate` 가 없고
+`fitted_evaluation` · `model_source` · `trained_run` 이 있다. 화면은 **그 실행이 실제로 쓴 블록을 그린다** — 없는 표는 비워 두지 않고
+"미실행 · 불러온 모델 실행" 과 사유를 적는다(DG-11 · DG-14). 규칙은 `src/lib/format/sprint-run.ts` 한 곳에 있고 `npm run check:state-map` 이 검사한다.
+
+| 규칙 | 내용 |
+|---|---|
+| **블록의 `status` 로 분기한다** | `fitted_evaluation` · `by_arm[]` · `shap_summary` · `test_report` 는 자기 `status` 를 가진다. `"ok"` 가 아니면 그 블록의 숫자를 그리지 않고 상태와 `reason` 을 보인다(DG-5). ★ **화면에서 `status` 를 직접 판정하지 않는다** — `blockState` · `armRowState` 를 부른다. `status` 키가 없는 구형 블록 · 행은 그리고, 키가 있는데 `"ok"` 가 아니면(`null` 포함) 그리지 않는다. `typeof status !== "string"` 같은 인라인 판정은 `null` 을 통과시킨다(#359) |
+| **다른 파일의 값을 옮길 때는 출처를 적는다** | `uplift_eval` 에 `ate` 가 없으면 **같은 실행**의 `ab_test.json` 대조군 대비 차이를 그대로 옮기고 열 이름 · 설명에 파일 이름을 적는다. ★ **옮기기 전에 두 파일을 직접 대조한다**(`abSupplement`) — 실행 ID(`run_id`) · 결과 이름(`primary_outcome`) · 결과 기간(`outcome_window_days`)이 **모두 적혀 있고 같을 때만** 옮기고, 아니면 사유와 함께 A/B 화면으로 안내한다. `run_meta.json` 이 없거나 깨져 있으면 읽기 계층은 개별 파일을 그대로 보여 주므로 읽기 계층의 run_id 대조에 기대지 않는다(#359) |
+| **ROI 가 없으면 파일의 사유를 보인다** | `roi_status` · `roi_case_note` 를 칸과 표에 그대로 싣는다. 사유 없는 "계산 불가" 일곱 줄은 고장으로 읽힌다 |
+| **그림 파일은 그대로 싣는다** | `shap_summary.file` 이 `이름.png` 일 때만 `results/sprint-v0/latest/` 에서 읽어 `<img>` 로 싣는다(`loadSprintImage` — 경로 화이트리스트 · 2MB 상한 · PNG 서명 확인). 다시 그리거나 가공하지 않는다 |
+
+근거: `docs/decisions/DR-147-loaded-model-run-display.md`
+
+### 스프린트 결과 — 고객 대조 화면 (`/sprint/customers`)
+
+실행이 쓴 고객별 파일에서 **고객 두 명**을 찾아 나란히 보인다(예측 분류 Persuadables 한 명 · Sleeping Dogs 한 명). 규칙은
+`src/lib/format/sprint-customers.ts` 한 곳에 있고 `npm run check:state-map` 이 검사한다.
+
+| 규칙 | 내용 |
+|---|---|
+| **누구를 보일지는 파일 순서가 정한다** | ① 주소(`?a=` · `?b=`)가 고객을 지정했으면 그 고객 ② 아니면 `churn_eval.shap_local.rows` 의 순서로 처음 나오는 해당 분류 고객 ③ 그 목록에 없으면 고객 파일의 순서로 처음 나오는 해당 분류 고객. **점수를 비교해 고르지 않는다** — 그것은 계산(DG-3)이자 결과를 본 뒤의 선별이다. 규칙 문장을 화면에 적는다 |
+| **같은 실행의 값만 카드에 붙인다** | 카드는 `segments.json` 의 고객이다. 개별 설명(`churn_eval.json`)과 처치별 예상 효과(`uplift_eval.json` → CATE 파일)는 **그 파일과 `segments.json` 에 비어 있지 않은 같은 `run_id` 가 적혀 있을 때만** 붙인다(`runSupplement` — `abSupplement` 와 같은 규칙 `runMatch`). 미확인 · 불일치면 그 블록에 사유를 적고 값은 그리지 않으며, 다른 실행의 개별 설명 목록은 「누구를 보일지」도 정하지 못한다. ★ **읽기 계층의 "ok" 를 같은 실행의 증거로 쓰지 않는다** — `run_meta.json` 이 없거나 깨져 있으면 읽기 계층은 대조 없이 통과시킨다(`runMetaVerdict` → `unchecked`). 화면에서 `run_id` 를 직접 비교하지 않는다 |
+| **한 요청은 한 실행 폴더에서 읽는다** | `latest` 는 실행이 끝날 때 바뀌는 링크다. 화면은 요청마다 `pinSprintDir()` 를 **한 번** 불러 실제 실행 폴더를 정하고, 그 요청의 모든 읽기(`loadSprint` · `loadSegmentRows` · `loadCateRows`)에 그 폴더를 넘긴다 — 고객별 줄에는 `run_id` 가 없어 도중에 바뀌면 드러나지 않는다. 화이트리스트는 그대로다(`pinArtifactDir` 가 `resolveArtifactPath` 를 지난다 · `npm run check:isolation`) |
+| **JSON 이 이름을 적은 파일만 읽는다** | 고객 파일은 `segments.json` 의 `segments_file.file`, CATE 파일은 `uplift_eval.json` 의 `cate_file.file`. 이름은 `dataFileName()`(맨 이름 · 확장자)과 `resolveArtifactPath()`(`results/` 화이트리스트)를 둘 다 지난다. CATE 는 `t0` 가 `segments.index_time` 과 같은 행만 |
+| **보일 행만 읽는다** | 5만 줄 파일을 줄 단위로 흘려 읽고 필요한 고객의 줄만 해석한다(`src/lib/artifacts/sprint-customers.ts`). 집계 · 정렬 · 검색 화면을 만들지 않는다 — 고객 목록 · 검색 상자는 범위 밖이다 |
+| **빈 칸은 결손이다** | CSV 의 빈 칸은 `csvNum()` 가 `null` 로 돌려 「계산 불가」로 그린다. 문자열을 숫자로 바꾸는 흔한 방법은 빈 칸을 0 으로 만든다(DG-9) |
+| **예측이라고 적는다** | 4분면 · 고객군은 예측 분류이고 개인별 실제 처치 효과는 관찰되지 않는다 — 카드 위에 상시 표시한다(DG-14). 두 고객은 예시이고 분류의 평균이 아니다 |
+
+근거: `docs/decisions/DR-147-customer-contrast.md`
 
 ---
 
@@ -247,6 +288,8 @@ AIROI_RESULTS_DIR=$PWD/.fixtures/empty-sink/results AIROI_FIXTURE_MODE=1 npm run
 |---|---|
 | `AIROI_RESULTS_DIR` | 계약의 `results/` 가 가리킬 디렉터리. 기본값은 `dashboard/` 기준 `../results` |
 | `AIROI_FIXTURE_MODE` | 비어 있지 않고 `0` 이 아니면 **`표본 데이터 — 실측이 아닙니다` 배지**를 띄운다. ★ **표본을 실측처럼 보이게 하지 않는다** |
+| `AIROI_SPRINT_SOURCE` | `mock` 이면 스프린트 결과 화면이 `fixtures/sprint-v0/` 의 손으로 만든 파일을 읽는다(화면마다 `목업` 배지). 그 밖의 값 · 미설정은 `results/sprint-v0/latest/` |
+| `AIROI_SPRINT_MOCK_SET` | `mock` 일 때만 본다. `loaded` 면 `fixtures/sprint-v0-loaded/` — **불러온 모델 실행**(`--load-models`) 모양의 목업이다(`npm run dev:sprint-mock-loaded`). 값은 전부 지어낸 것이고 실제 실행에서 복사하지 않는다. 두 목업 모두 고객 대조 화면용 고객 행(`customers.json`)을 함께 갖는다 |
 | `AIROI_DASHBOARD_HOST` | `dev`·`start` 의 바인딩 주소(`scripts/serve.mjs`). 비어 있으면 **`127.0.0.1`** — 로컬에서는 밖으로 열지 않는다. 컨테이너는 `0.0.0.0`(Dockerfile 이 설정). 포트는 3001 고정 (#207) |
 
 ---

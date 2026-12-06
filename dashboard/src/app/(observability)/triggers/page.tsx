@@ -6,6 +6,10 @@
  *   contract, so zero of the five can fire. That is the finding, and this screen states
  *   it as a table of planned absences.
  *
+ * ★ 2026-12-06: the verdicts no longer say "이후 사이클" and the blockers no longer say the
+ *   models or comparison strategies do not exist — they do, on the sprint result screens. What
+ *   still holds is that this measurement-layer publication carries neither them nor a history.
+ *
  * ★ No alert UI, no threshold inputs, no toggles. A control that cannot do anything
  *   teaches the reader that the screen is wired up when it is not. The one trigger with
  *   a computable input is shown as partial, with its remaining blockers spelled out —
@@ -39,37 +43,47 @@ const TRIGGERS: Trigger[] = [
   {
     name: "Churn ↑ → Segment Analysis",
     state: "planned",
-    verdict: "계산 불가 · 이후 사이클",
-    blockers: ["이탈 임계값 미확정", "Segment 모델 없음", "게시물 이력 없음"],
+    verdict: "계산 불가 · 게시물 이력 없음",
+    blockers: [
+      "이탈 임계값 미확정",
+      "세그먼트 결과는 「스프린트 결과 › 세그먼트」 화면에 있고 측정 계층 게시물에는 없음",
+      "게시물 이력 없음",
+    ],
   },
   {
     name: "Retention ↓ → Cohort Analysis",
     state: "planned",
-    verdict: "계산 불가 · 이후 사이클",
+    verdict: "계산 불가 · 게시물 이력 없음",
     blockers: ["코호트 기준 미확보 (signup_date 부재)", "게시물 이력 없음"],
   },
   {
     name: "AI ROI < Rule Baseline → Strategy Review",
     state: "planned",
-    verdict: "계산 불가 · 비교 전략 없음",
-    blockers: ["비교 전략 2종 필요", "모델 산출물 없음", "게시물 이력 없음"],
+    verdict: "계산 불가 · 측정 계층 게시물 범위 밖",
+    blockers: [
+      "S1(규칙) 대비 비교는 「스프린트 결과 › 전략·ROI」 화면에 있고 측정 계층 게시물에는 없음",
+      "게시물 이력 없음",
+    ],
   },
   {
     name: "Marketing Cost ↑ → Target Threshold Review",
     // The only one with any computable input — shown as partial, never as working.
     state: "gap",
-    verdict: "부분 · 임계값 미확정",
+    verdict: "부분 · 임계값이 이 게시물에 없음",
     blockers: [
       "marketing_cost 는 계산 가능",
-      "임계 C_rule · B 는 GATE 2 확정 항목",
+      "임계 C_rule 은 스프린트 실행마다 계산되고(정의는 GATE 2 에서 봉인) 측정 계층 게시물에는 없음",
       "게시물 이력 없음 → 증가 여부를 판정할 수 없음",
     ],
   },
   {
     name: "Uplift ↓ → Treatment Policy Review",
     state: "planned",
-    verdict: "계산 불가 · 모델 산출물 없음",
-    blockers: ["Uplift 모델 산출물 없음", "게시물 이력 없음"],
+    verdict: "계산 불가 · 측정 계층 게시물 범위 밖",
+    blockers: [
+      "Uplift 결과는 「스프린트 결과 › Uplift」 화면에 있고 측정 계층 게시물에는 없음",
+      "게시물 이력 없음",
+    ],
   },
 ];
 
@@ -107,6 +121,10 @@ export default async function TriggersPage() {
         <p className="mt-xs text-caption text-text-secondary">
           공통 선행 조건: 게시물 이력 보관. 경보 UI · 임계 입력 · 토글을 만들지 않습니다 — 작동하지
           않는 컨트롤을 두지 않습니다.
+        </p>
+        <p className="mt-xs text-caption text-text-secondary">
+          모델 성능 하락 · Feature 분포 변화 경보는 이 화면이 아니라, 끝난 실행의 기록으로 따로 만드는
+          monitoring_report.json 에 있습니다(README 「모니터링 보고서」).
         </p>
         {declared ? null : (
           <div className="mt-sm">

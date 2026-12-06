@@ -292,13 +292,18 @@ def plan_S4(scores, budget_krw, costs) -> dict[str, str]:
     return _fill(list(zip(df["cid"], df["t"])), budget_krw, costs)
 
 
-def plan_S5(scores, budget_krw, costs) -> dict[str, str]:
-    """S5 Full AI + 예산 최적화 — ``optimize.optimize_budget`` (다중선택 배낭 탐욕 근사)."""
+def plan_S5(scores, budget_krw, costs, objective_costs: Mapping[str, Any] | None = None) -> dict[str, str]:
+    """S5 Full AI + 예산 최적화 — ``optimize.optimize_budget`` (다중선택 배낭 탐욕 근사).
+
+    ``objective_costs`` 를 주면(2판, DR-274-s5-expected-cost) 고르기(net · 후보 조건)는 그 비용으로, 예산 제약은
+    ``costs``(계획 단가)로 한다. 주지 않으면 이전과 같다(1판 — 둘 다 계획 단가)."""
     from .optimize import optimize_budget
 
     _need_budget(budget_krw, costs, "S5")
     gain = _expected_gain(scores, "S5")
-    return optimize_budget(gain, costs, budget_krw)
+    if objective_costs is None:
+        return optimize_budget(gain, costs, budget_krw)
+    return optimize_budget(gain, costs, budget_krw, objective_cost=objective_costs)
 
 
 def _s6_choices(scores, costs, sid: str = "S6") -> tuple[list[tuple[str, str]], dict[str, Any], set[str]]:
@@ -394,7 +399,7 @@ _PLANNERS = {"S0": plan_S0, "S1": plan_S1, "S2": plan_S2, "S3": plan_S3, "S4": p
 
 
 def plan(strategy_id: str, scores: Mapping[str, Any], budget_krw: int | None,
-         costs: Mapping[str, Any] | None) -> dict[str, str]:
+         costs: Mapping[str, Any] | None, objective_costs: Mapping[str, Any] | None = None) -> dict[str, str]:
     """전략 ID → ``{customer_id: "T1".."T4"}``. 미배정(T0) 고객은 넣지 않는다.
 
     scores 키: ``churn_p``(Series) · ``cate``(DataFrame T1~T4) · ``clv``(Series|None) ·
@@ -402,12 +407,18 @@ def plan(strategy_id: str, scores: Mapping[str, Any], budget_krw: int | None,
     ``lifetime_order_count`` · ``margin_rate``(S4 · S5 · S6 필수, #217). 필요한 점수(``REQUIRED_SCORES``)가 없으면 ``NotComputable`` — 빈 배정으로
     대신하지 않는다. ``costs`` 는 처치별 고객당 단가 dict(``T0`` 키가 있어도 된다).
     S2~S6 은 ``budget_krw`` 가 None 이면 ValueError(호출 오류 — 모든 AI 전략 ≤ C_rule).
+    ``objective_costs`` — S5 2판의 목적식용 처치별 예상 비용(DR-274). 없으면 1판(계획 단가)이고 S5 밖에는 줄 수 없다.
 
     ★ S1~S6 은 **``eligible`` 이 참인 고객 안에서만** 고른다(data_spec §4.1 · #194 · DR-234). 전략마다
       고를 수 있는 고객이 다르면 S1 대비 증분이 "더 잘 골랐다" 가 아니라 "더 넓은 곳에서 골랐다" 가
       된다. 거르기는 플래너보다 **먼저** 한다 — 고른 뒤에 빼면 예산을 부적격 고객에게 쓰고 남긴다.
     """
     pool = _prepared(strategy_id, scores)
+    if objective_costs is not None:
+        # DR-274 — 목적식용 비용은 S5 에만 있다. 다른 전략에 주면 조용히 무시하지 않는다.
+        if strategy_id != "S5":
+            raise ValueError(f"objective_costs 는 S5 에만 쓴다 — {strategy_id} 의 정의는 계획 단가 그대로다(DR-274)")
+        return plan_S5(pool, budget_krw, costs, objective_costs)
     return _PLANNERS[strategy_id](pool, budget_krw, costs)
 
 

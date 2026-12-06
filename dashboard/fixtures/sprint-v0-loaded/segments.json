@@ -1,0 +1,61 @@
+{
+  "sprint": "sprint-v0",
+  "sealed": false,
+  "run_id": "mock-20261205-loaded",
+  "generated_at": "2026-12-05T10:00:00+09:00",
+  "mock": true,
+  "segments": [
+    {
+      "id": "S1",
+      "name": "설득 가능 (Persuadables)",
+      "n": 3820,
+      "share": 0.191,
+      "avg_churn_p": 0.462,
+      "avg_cate": 0.071,
+      "avg_clv": 182000
+    },
+    {
+      "id": "S2",
+      "name": "확실한 고객 (Sure Things)",
+      "n": 7410,
+      "share": 0.3705,
+      "avg_churn_p": 0.118,
+      "avg_cate": 0.004,
+      "avg_clv": 264000
+    },
+    {
+      "id": "S3",
+      "name": "잃은 고객 (Lost Causes)",
+      "n": 5230,
+      "share": 0.2615,
+      "avg_churn_p": 0.713,
+      "avg_cate": 0.002,
+      "avg_clv": 61000
+    },
+    {
+      "id": "S4",
+      "name": "건드리면 안 되는 고객 (Sleeping Dogs)",
+      "n": 1960,
+      "share": 0.098,
+      "avg_churn_p": 0.254,
+      "avg_cate": -0.038,
+      "avg_clv": 143000
+    },
+    {
+      "id": "S5",
+      "name": "신규 관찰 필요",
+      "n": 1580,
+      "share": 0.079,
+      "avg_churn_p": 0.391,
+      "avg_cate": null,
+      "avg_clv": null
+    }
+  ],
+  "index_time": "2026-11-20T00:00:00+09:00",
+  "segments_file": {
+    "status": "ok",
+    "file": "segments_6plus.csv",
+    "columns": ["customer_id", "segment", "segment_prd_id", "quadrant", "churn_probability", "uplift_score", "uplift_arm", "predicted_clv_12m", "priority_score", "expected_net_value_krw", "net_arm", "signup_tier", "signup_tier_source"],
+    "note": "목업 — 손으로 만든 고객 행(customers.json). 빈 칸 = 계산 불가, 0 으로 채우지 않았다"
+  }
+}

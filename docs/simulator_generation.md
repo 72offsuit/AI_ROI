@@ -4,9 +4,10 @@
 |---|---|
 | 소유 | 시뮬레이터 팀 |
 | 읽기 | **시스템 팀 must_not_read**(`docs/team_boundaries.json`). 시스템 팀은 이 문서를 읽지 않는다 |
-| 옮긴 곳 | `docs/data_spec.html` §3.2~§3.5 · §4.3 생성식(이 문서 §1~§5), `docs/research/data_grounding.md` §2.1~§2.5(§6) — 2026-11-23. data_grounding §1 · §3 원문(§7) — 2026-11-25. §8 생성 결과 확인(#302)은 새로 쓴 기록이다 — 2026-11-29. data_spec 부록 `personas` · `traits` 블록은 지웠다 — 값은 config 와 같아 정본 config 를 가리킨다. 근거: #163 리드 결정 2026-11-14 |
-| 정본 | 생성 값의 정본은 `config/simulator_config.yaml` 이고, 구현은 `src/simulator/` 다. **§1~§7 은 옮길 당시 문서 원문(v1.0 설계)이며 구현과 구조부터 다르다.** §3 의 요일 · 계절 계수와 감쇠 시점 식, §5 의 τ 식 · `treat_boost` 는 지금 구현에 없다(각 절에 「구현 아님」 표시). 그 뒤 보정(DR-194 · DR-196 · DR-198 · DR-282 등)으로 바뀐 값도 반영하지 않았다. §8 은 원문이 아니라 지금 구현(sim-0.9)으로 만든 세계를 잰 기록이다 |
-| config 대응 | `config/simulator_config.yaml` 의 `notes` 가 가리키는 「data_spec §3.2 · §3.3」은 이 문서의 §1 · §2 다. config 는 고치지 않았다 — GATE 1 봉인이 파일 전체 해시를 잡기 때문이다 |
+| 옮긴 곳 | `docs/data_spec.html` §3.2~§3.5 · §4.3 생성식(이 문서 §1~§5), `docs/research/data_grounding.md` §2.1~§2.5(§6) — 2026-11-23. data_grounding §1 · §3 원문(§7) — 2026-11-25. data_grounding 머리말 · §1 4번 · §2.0 · §3 머리 · §4 · §4-1 원문과 `docs/research/sources.json` `used_for` 원래 짝짓기(§7.2~§7.6, #338) — 2026-12-01 옮김 · 2026-12-03 병합(`d247b32`). §8 생성 결과 확인(#302)은 새로 쓴 기록이다 — 2026-11-29. §9 현재 구현 기제(#225)도 새로 쓴 기록(원문이 아니라 지금 코드의 요약)이다 — 2026-12-03. data_spec 부록 `personas` · `traits` 블록은 지웠다 — 값은 config 와 같아 정본 config 를 가리킨다. 근거: #163 리드 결정 2026-11-14 |
+| 읽는 순서 | **§1~§7 은 옮길 당시 원문, §8 은 생성 결과 확인 기록, §9 가 현재 구현(sim-0.9)이다.** 지금 코드가 무엇을 하는지는 §9 부터 읽는다 |
+| 정본 | 생성 값의 정본은 `config/simulator_config.yaml` 이고, 구현은 `src/simulator/` 다. **§1~§7 은 옮길 당시 문서 원문(v1.0 설계)이며 구현과 구조부터 다르다.** 원문 가운데 구현에 없거나 구현과 다른 것: §2 Trait 표(15행 · `average_order_value` · `hash` seed — 지금은 16종 · config 키 `base_order_value` · `src/simulator/_internal/rng.py` 열쇠 스트림), §3 ① 요일 · 계절 계수와 감쇠 시점 식, §3 ② `price_factor`(`price_sensitivity` 는 생성만 되고 행동에 쓰이지 않는다)와 곱셈 계수 구조, §3 ③ 장바구니 · 세션 분포식, §4 감쇠 시점, §5 τ 식 · `treat_boost`. 각 절에 「구현 아님」 · 「구현과 다름」을 표시했고 전체 목록은 §9.8 이다(#225 정정). 그 뒤 보정(DR-194 · DR-196 · DR-198 · DR-282 등)으로 바뀐 값도 반영하지 않았다. §8 은 원문이 아니라 지금 구현(sim-0.9)으로 만든 세계를 잰 기록이다 |
+| config 대응 | `config/simulator_config.yaml` 의 `notes` 가 가리키는 「data_spec §3.2 · §3.3」은 이 문서의 §1 · §2 다. 그 밖의 config note · 코드 주석이 가리키는 옛 절(「data_spec 3.4 원문」 등)은 §9.9 표가 받는다. config · 코드는 고치지 않았다 — GATE 1 봉인이 config 파일 전체 해시를 대조하고, 코드는 봉인 기록의 `simulator_commit` 으로 잡기 때문이다(`config/gate1_lock.yaml` — `verify()` 의 `simulator_commit` 대조는 #163 후속) |
 
 > **기록.** 이 내용은 옮기기 전까지 공유 문서(data_spec · data_grounding)에 있어 시스템 팀이 이미 읽어 온 부분이다(#163, TEAM_SETUP §2). 옮긴 것은 앞으로의 노출을 줄이려는 것이고, 지난 노출을 되돌리지는 못한다.
 
@@ -26,6 +27,8 @@
 P6는 시뮬레이션 도중 가입한다. 따라서 T0 시점에 가입 60일 미만인 P6 일부는 Eligible에서 제외되며, 이 구조가 이력 길이가 다른 고객이 섞인 현실적인 모집단을 만든다.
 
 ## 2. data_spec §3.3 Hidden Trait 생성 (원문)
+
+> **구현과 다름 — 현재는 `docs/persona_spec.md` 3절 · config `hidden_traits`.** 아래 표는 원문 15행이다. 지금은 16종이고(`repurchase_propensity` 는 S2(#76)에서 더했다 — DR-S2-hidden-trait-dist R1, §6.3 「16종」과 같은 수), 금액 Trait 의 config 키는 `base_order_value` 다(표의 `average_order_value`). 고객 난수는 `hash(random_seed, customer_id)` 가 아니라 (seed, customer_id, 용도, day) 열쇠의 sha256 스트림이다(`src/simulator/_internal/rng.py:26-37 · 93-99`, 생성 day = `GENERATION_DAY` `:15`, DR-S1-rng). 15행의 분포족 · 모수 값은 대조 시점(main `f6a22f7`)의 config 와 같았다 — 정본은 config 이고 persona_spec 4.1 표가 시험으로 대조된다. 행동이 어느 Trait 을 읽는지는 §9.1, `price_sensitivity` 를 읽지 않는 것은 §9.8(#225 정정).
 
 [0,1] 범위 Trait은 Persona별 평균 `μ_p`와 집중도 `κ = 12`로 재파라미터화한 Beta 분포에서 뽑는다. 이렇게 하면 Persona 안에서도 개인차가 생기고, Persona 간 경계가 겹친다.
 
@@ -58,6 +61,8 @@ Shipping-sensitive와 Promotion-fatigued는 별도 Persona가 아니라 위 Trai
 ## 3. data_spec §3.4 일별 행동 생성 규칙 (원문)
 
 > **이 절에서 구현 아닌 것(v1.0 설계 식):** 요일 · 계절 계수(`s_weekday` · `s_season`), 감쇠 시점 식, `treat_boost`. 이 셋은 지금 구현에 없다. 나머지 규칙(방문 · 구매 · 장바구니 · 부수 행동)은 구현에 대응하는 것이 있지만 식이 같다는 뜻은 아니다. 구현 구조는 `src/simulator/` 를 본다.
+>
+> **더 구체적으로(#225 정정):** ② 의 `price_factor` 도 구현에 없다 — `price_sensitivity` 는 생성만 되고 행동에 쓰이지 않는다. ② 의 `coupon_factor` · `ship_factor` 와 `cycle_factor` 식, ③ 의 분포식(Poisson · Gamma · Bernoulli)은 **구현과 다르다** — 구현은 곱셈 계수 · 분포 추첨이 아니라 구매 의도 · 목표 금액 · 세션 이어가기로 만든다. ④ 는 아래 「④ 구현 규칙」(#198)이 구현이다. 지금 구현은 §9, 원문과의 차이 목록은 §9.8.
 
 ```text
 # ① 방문
@@ -104,18 +109,23 @@ review       주문당 최대 1건 ~ Bernoulli(review_propensity_i × s_review),
 cs_contact   가입 이후 매일 ~ Bernoulli(cs_contact_propensity_i / 30 × s_cs), 세션 밖
              s_search · w_search_intent · s_review · s_cs = config/simulator_config.yaml behavior.aux_events
              (s_* 100% = 위 원문. #198 실측으로 s_review 40% · w_search_intent 175% 로 정했다 — 실효 확률이
-              원문과 다르다. 원문 문구는 리드 확인 뒤 고친다. 근거·실측: DR-198)
+              원문과 다르다. 근거·실측: DR-198)
+             기호 ↔ config 키(behavior.aux_events, 값은 config 가 정본 · #225 정정):
+               s_search = search_scale_pct · w_search_intent = search_intent_weight_pct
+               s_review = review_scale_pct · 「1~5일」 = review_window_days [lo, hi) × 24시간
+               s_cs = cs_scale_pct · 「/30」 은 키가 아니라 코드 상수 — 백분율 환산(/100)과 합친 상수 3000 하나로 나눈다(_internal/engine.py:214)
+             위 「④ 부수 행동」 원문 두 줄은 옮길 당시 그대로 둔다(내부 문서 · 원문 보존). 구현 위치는 §9.7
 ```
 
 ## 4. data_spec §3.5 감쇠 시점 (원문 중 생성 값)
 
-> **구현 아님 — v1.0 설계 식.**
+> **구현 아님 — v1.0 설계 식.** 지금 이탈 진행은 §9.2 다(#225).
 
 감쇠는 연속적이고 시점이 고객마다 다르다. 감쇠 시작 시점은 Uniform(60, 500)에서 개별 샘플링한다.
 
 ## 5. data_spec §4.3 처치 효과 생성식 (원문)
 
-> **구현 아님 — v1.0 설계 식.** τ 식과 `treat_boost` 는 지금 구현에 없다. 처치 반응 구현은 `src/simulator/` · DR-196 · DR-282 를 본다.
+> **구현 아님 — v1.0 설계 식.** τ 식과 `treat_boost` 는 지금 구현에 없다. 처치 반응 구현은 `src/simulator/` · DR-196 · DR-282 를 본다. 요약은 §9.6 이다(#225).
 
 처치는 모든 고객에게 같은 크기로 작동하지 않는다. 고객별 효과 `τ_i`를 Hidden Trait에서 결정론적으로 계산한 뒤, 관찰기간 동안 구매 확률에 승법으로 적용한다.
 
@@ -137,7 +147,7 @@ treat_boost_i(t) = 1 + τ_i · exp( −(t − T0) / 7 )      for  T0 ≤ t ≤ T
 - **Lost Causes** — 감쇠가 깊게 진행 → 처치해도 `Y(1)=0`
 - **Sleeping Dogs** — `marketing_fatigue > 0.6` → `τ < 0`, 처치가 역효과
 
-강도 가드레일을 벗어나면 GATE 1 이전에 `τ_base = 0.55`를 조정한다(원문). 가드레일 범위는 공개 문서 data_spec §4.3 에, 판정 기준은 DR-208(시스템 팀 must_not_read)에 있다.
+강도 가드레일을 벗어나면 GATE 1 이전에 `τ_base = 0.55`를 조정한다(원문). 가드레일 범위의 정본은 config `guardrails` 블록이다(생성에 쓰지 않는 검사 범위 — `config/simulator_gate1_acceptance.yaml:3`, 검사는 `src/simulator/_internal/guardrails.py` `_checks` :184-210). 공개 문서에서는 data_spec §9 「처치 강도」 · 「4분면 분포」가 지금 띠를 적는다. data_spec §4.3 의 쿠폰 사용률 · Persuadables 띠는 PRD 원문 값이라 지금 띠와 다르고, data_spec §9 의 Sure Things · Lost Causes 띠는 config 에도 검사에도 없다(#225 정정). 판정 기준은 DR-208(시스템 팀 must_not_read)에 있다.
 
 ---
 
@@ -224,7 +234,7 @@ treat_boost_i(t) = 1 + τ_i · exp( −(t − T0) / 7 )      for  T0 ≤ t ≤ T
 >
 > 2026-12-01 옮김(#338). 공유 문서에 남아 있던 기준값 · 판정 규칙 · 생성 설정과의 짝짓기를 7.2 ~ 7.6 으로 옮겼다 — 머리말 · §1 4번 · §2.0 항목 열(7.2), §3 사용자 결정(7.3), §4 기준 띠와 판정 방식(7.4), §4-1 원표(7.5), `sources.json` `used_for`(7.6). §3-2 산술을 포함한 §3 본문은 7.7 에 이미 있다. 공유 문서에는 외부 값과 판정어만 남았다. #310 때의 7.2(조정 권고)는 7.7 로 번호만 바꿨다.
 >
-> 사용자 결정(2026-12-01): 관측 통계 F1~F11 · F13 의 외부 기준 띠와 ±20% 경계 규칙은 공개 유지(`docs/research/realism_public.json` 의 `reference.band` · `rules`). 비공개는 가드레일 · 처치 효과 쪽(F12 · F14~F16, 쿠폰 사용률 · Persuadable · Sleeping Dog · ATE · 생성 이탈률 가드레일 값, 항등식 판정)이다. 머리 표(「옮긴 곳」) 갱신은 #330 병합 뒤 후속으로 한다(#330 이 같은 줄을 고친다).
+> 사용자 결정(2026-12-01): 관측 통계 F1~F11 · F13 의 외부 기준 띠와 ±20% 경계 규칙은 공개 유지(`docs/research/realism_public.json` 의 `reference.band` · `rules`). 비공개는 가드레일 · 처치 효과 쪽(F12 · F14~F16, 쿠폰 사용률 · Persuadable · Sleeping Dog · ATE · 생성 이탈률 가드레일 값, 항등식 판정)이다. 머리 표(「옮긴 곳」) 갱신은 #330 병합 뒤 후속으로 한다(#330 이 같은 줄을 고친다) — #225 에서 반영했다.
 
 ### 7.1 요약 (발표용 5줄)
 
@@ -565,3 +575,142 @@ Hidden Trait 16종만 보면 정량 근거 7 · 방향 근거 5 · 근거 없음
 ### 8.7 재현 스크립트
 
 `scripts/research/simulator_generation_eda.py` — §8.2 · §8.3 · §8.4 · Persona 분해와 §8.5 의 realism 밖 행을 다시 만든다. Day 0~179 로 자른 세계도 만든다(`cut`, 자르는 규칙은 함수 주석). 세계 생성 명령, realism F4 · F6 · F9 · F11 · F12 실행 명령(315일 전체 · 자른 세계, 둘 다 `--exchange` 포함), 각 값의 정의는 스크립트 머리에 적었다. 이벤트는 realism 과 같은 읽기 함수로 읽어 저장 형식(parquet · jsonl.gz)에 관계없이 같은 값을 낸다. 보정 seed 42 세계만 받고(세계 기록과 대조), 저장소 안 출력 경로는 거부한다. 생성 라벨을 읽으므로 시스템 팀 must_not_read 이고(`docs/team_boundaries.json`), 결과 JSON 은 저장소에 두지 않는다. 리드 결정(#330)으로 처음의 로컬 일회성 스크립트를 옮겼다 — 2026-12-01.
+
+---
+
+## 9. 현재 구현 기제 (sim-0.9)
+
+> **이 절이 현재 구현이다.** 지금 코드(`SIMULATOR_VERSION` sim-0.9 — `src/simulator/_internal/world.py:24`, config `config_version` sim-gen-v7)가 하는 생성 기제를 요약하고 위치를 가리킨다. §1~§7 원문과 다른 점은 9.8 에 모았다.
+>
+> - **숫자 값은 옮겨 적지 않는다.** 값의 정본은 `config/simulator_config.yaml` 이다(파일 이름은 .yaml 이지만 JSON 문법). 각 줄의 config 열은 최상위부터 쓴 키 경로이고, 단위는 config `notes` 를 따른다(`*_pct` 1/100 · `*_ppm` 1/1000000).
+> - 코드 행은 main `f6a22f7` 기준이다 — 봉인 기록 `simulator_commit`(`config/gate1_lock.yaml:13`)과 같은 코드다(`src/simulator` · config 차이 없음). 파일 이름이 없는 `:행` 은 그 소절의 기본 파일이다. 엔진 파일은 `src/simulator/_internal/` 아래에 있다.
+> - Trait 은 엔진에서 중립 별칭으로 읽는다(9.1). 아래 「피로 Trait」 등은 그 별칭이 가리키는 Trait 이다.
+> - GATE 1 봉인(`config/gate1_lock.yaml`) 뒤라 이 절은 기록이다. 기제나 값을 바꾸려면 FREEZE-003 절차를 밟는다.
+> - 기제가 실현 로그에 드러나는지의 증거(sim-0.6 판, #183 ⑥)는 `docs/research/sim_mechanism_evidence.md` 1~3 · 5 · 6절이다. 4절(단일 변수 설명력)은 기록 전용이며 기제 · 값 조정 근거로 쓰지 않는다(파일 머리 · DR-183-purchase-calibration). 6절은 #196 이전 판이라 반복 노출의 Negative 쪽이 지금과 다르다.
+
+### 9.1 고객 생성 — Persona · Hidden Trait · 난수
+
+| 기제 | 하는 일 | 코드 | config | 결정 |
+|---|---|---|---|---|
+| Persona 추첨 | 구성비 가중 추첨. 배열 순서가 곧 추첨 순서다 | `persona.py:19-23` | `personas[].ratio_bp` | DR-S2-persona-mix |
+| 가입일 | 범위가 있는 Persona 는 [from, until) 균등, 없으면 Day 0 | `persona.py:34-42` | `personas[].signup_day_range` | DR-S3-p6-signup |
+| Trait 16종 | Persona 를 먼저 뽑고 Trait 마다 그 Persona 의 분포에서 독립으로 한 번 뽑는다(J2). 분포족은 Trait 마다 config 가 정한다(gamma · beta · lognormal). 정수 역CDF 매듭표로 뽑는다 | `persona.py:24-30` · `traits.py:24`(`KNOTS`) · `:325`(`draw`) | `hidden_traits[]`(`name` · `family` · `shape_milli`/`mean` · `kappa_milli`/`mu_ppm` · `sigma_ppm`/`median`) | DR-S2-hidden-trait-dist · DR-S2-trait-sampling. 이름 · 단위 표는 `docs/persona_spec.md` 3절, 값 표는 4.1 |
+| 난수 | (seed, customer_id, 용도, day) 열쇠의 sha256 카운터 스트림. 생성은 day = `GENERATION_DAY`, 용도 `persona` · `signup` · `trait:<이름>`. 날짜와 무관한 고객 고정 스트림은 음수 day 를 용도마다 나눠 쓴다(반응 유형 `RESPONSE_DAY` · 재구매 게이트 `REPURCHASE_DAY`) | `rng.py:15-17` · `:26-37` · `:93-99` | — | DR-S1-rng |
+| 엔진이 읽는 Trait | 엔진 · 처치 · 가드레일은 중립 별칭 15개로만 읽는다(`price_sensitivity` 는 별칭이 없다 → 9.8). 처치 ID(T1~T4)에는 config 가 고른 민감도 Trait 을 붙인다. 엔진은 Persona 를 읽지 않는다 — Persona 차이는 Trait 값으로만 행동에 들어간다 | `world.py:66-82` · `:85-91` | `behavior.treatment.arms.T*.sensitivity` | DR-143-sim-sprint(처치 민감도). 별칭 표는 `world.py:64-65` 주석 · `tests/test_isolation.py` `TestHiddenNameConfinement` 가 강제한다 |
+
+### 9.2 이탈 진행 — onset hazard · engagement 감쇠 · 바닥 · 회복
+
+기본 파일 `engine.py`, 함수 `_day_start`(:152-206). 가입 전이거나 `lifecycle` 이 active 가 아니면 건너뛴다(:153-154). 일 스트림 `day` 의 [0] 이탈 전이 · [1] 방문 · [2] 방문 시각을 고정 순서로 뽑는다 — 처치가 달라도 같은 자리의 난수를 쓴다(CRN, :162-165).
+
+| 기제 | 하는 일 | 코드 | config | 결정 |
+|---|---|---|---|---|
+| 이탈 시작(onset) | 이탈 진행 중이 아니면 매일 hazard = 이탈 성향 Trait × 배율로 이탈 진행에 들어갈지 뽑는다. 들어가면 `churning` 표시를 달고 engagement 를 그날 한 번 감쇠한다 | :181-191 | `behavior.churn.onset_hazard_scale_ppm` · `decay_per_day_ppm` · `engagement_floor_ppm` | DR-143-sim-sprint(안 A) · DR-183-purchase-calibration(배율 재보정, sim-gen-v4) |
+| 처치에 따른 onset 변화 | Positive 는 hazard 를 줄이고(× (100 − 팔 보호율)%), Negative 는 늘린다(× (100 + 가속률)%) | :183-186 | `behavior.treatment.arms.T*.onset_protect_pct` · `behavior.treatment.negative_effect.onset_accel_pct` | DR-143-sim-sprint · DR-196-sleeping-dog-path |
+| engagement 감쇠 · 바닥 | 이탈 진행 중 회복하지 못한 날마다 engagement × 감쇠율, 바닥 아래로는 가지 않는다. engagement 는 방문 확률(:197)과 구매 의도(:392)에 곱해진다 — 이탈 진행은 방문 · 구매가 함께 줄어드는 잠재 상태다 | :177-180 | `behavior.churn.decay_per_day_ppm` · `engagement_floor_ppm` | DR-143-sim-sprint |
+| 회복 | 이탈 진행 중이면 매일 회복 hazard 를 뽑는다. 회복하면 `churning` 을 지우고 engagement 를 처음 값(1)으로 되돌린다 — 이탈은 흡수 상태가 아니다. Positive 면 팔의 회복 가산을 더한다. 재구매 게이트 탈락으로 들어온 이탈(`gate_churning`)은 자연 회복만 낮춘다 | :166-176 | `behavior.churn.recovery_hazard_ppm` · `gate_recovery_scale_pct` · `behavior.treatment.arms.T*.recovery_ppm` | DR-143-sim-sprint · DR-183-purchase-calibration |
+| 다른 진입 경로 | 재구매 게이트 탈락(9.5), Negative 노출 즉시 onset(9.6). 둘 다 onset 과 같은 처리(`churning` + engagement 한 번 감쇠)다 | :586-605 · :238-247 | 9.5 · 9.6 | DR-183-purchase-calibration · DR-196-sleeping-dog-path |
+
+감쇠 시작 시점을 미리 뽑지 않는다. 이탈진행형(P5)도 Day 0 에 일괄로 들어가지 않는다 — 이탈 성향 Trait 이 높아 onset 이 잦을 뿐이다(원문 §3 ① · §4 와의 차이, 9.8).
+
+### 9.3 방문 · 세션
+
+| 기제 | 하는 일 | 코드 | config | 결정 |
+|---|---|---|---|---|
+| 방문(= 앱 접속일) | 하루 한 번 방문 여부를 뽑는다. 확률 = 방문 빈도 Trait(주당) ÷ 7 × 배율 × engagement, Positive 면 × (100 + 팔 방문 가산)%, Negative 면 × (100 − 방문 벌점)%, 상한으로 자른다. 방문 시각은 그날 안 균등 | `engine.py:192-206` | `behavior.visit.scale_pct` · `max_daily_ppm` · `behavior.treatment.arms.T*.visit_boost_pct` · `behavior.treatment.negative_effect.visit_penalty_pct` | DR-143-sim-sprint(방문 = 앱 접속일) · DR-S1-time-model |
+| 시험용 덮어쓰기 | 방문 확률을 시험에서 바꾸는 지점. 운영에서는 `None` 이라 위 식을 쓴다 | `behavior.py:29-31` | — | — |
+| 세션 열기 | 열린 세션이 있거나 마지막 활동 뒤 세션 타임아웃 안이면 새로 열지 않는다. 구매 의도를 뽑아 목표 금액을 정한다(9.4) | `engine.py:274-301` · `clock.py:8` | — | DR-S1-time-model |
+| 세션 진행 · 끝 | 행동마다 이어갈지 뽑는다(구매 의도 세션 · 탐색 세션의 확률과 최대 행동 수가 다르다). 행동 간격은 config 범위에서 균등. 끝나면 마지막 이벤트에 `session_duration` 을 단다 | `engine.py:663-693` | `behavior.session.continue_browse_ppm` · `continue_intent_ppm` · `max_actions_browse` · `max_actions_intent` · `action_delay_ms` | DR-143-sim-sprint |
+| 행동 고르기 | 구매 의도 세션은 `intent_weights`, 탐색 세션은 `browse_weights` 가중치로 고른다. 탐색 세션의 담기 가중치만은 장바구니 이탈 성향 Trait 이 정한다 | `engine.py:422-461` | `behavior.session.intent_weights` · `browse_weights` · `browse_add_to_cart_weight_pct` | DR-143-sim-sprint |
+| 재주문 조회 | 상품 조회의 일부를 최근 산 상품에서 다시 본다(브랜드 충성도 Trait × 배율) | `engine.py:608-622` | `behavior.session.reorder_scale_pct` · `recent_purchases_cap` | DR-143-sim-sprint |
+| 상품 카탈로그 | 카테고리마다 정해진 수의 상품 가격을 LogNormal 의 층화 분위로 만든다(난수를 쓰지 않아 seed 와 무관). 원가는 카테고리 원가율로 정한다. 재주문이 아닌 조회는 카테고리 가중으로 카테고리를 고른 뒤 그 안에서 균등으로 고른다 | `params.py:266-317` · `engine.py:617-618` | `catalog.price_sigma_ppm` · `price_round_krw` · `categories[]`(`category` · `cost_rate_bp` · `median_price_krw` · `frequency_weight_bp` · `pool_size`) | DR-143-sim-sprint |
+
+### 9.4 구매 의도 · 장바구니 · 결제
+
+| 기제 | 하는 일 | 코드 | config | 결정 |
+|---|---|---|---|---|
+| 구매 의도 | 세션 시작 때 한 번 뽑는다. 확률 = 구매 확률 Trait × 주기 계수 × 배율 × engagement, Positive 면 × (100 + 팔 의도 가산)%, Negative 면 × (100 − 의도 벌점)%. 주기 계수 = 마지막 구매 뒤 경과 ÷ 구매 주기 Trait 을 [min, max] 로 자른 값(구매 이력이 없으면 1) | `engine.py:380-397` | `behavior.purchase.intent_scale_pct` · `cycle_factor_min_ppm` · `cycle_factor_max_ppm` · `behavior.treatment.arms.T*.intent_boost_pct` · `behavior.treatment.negative_effect.intent_penalty_pct` | DR-143-sim-sprint · DR-183-purchase-calibration(배율 재보정) |
+| 목표 금액 | 객단가 Trait × 균등 배수 | `engine.py:288-291` | `behavior.purchase.basket_spread_pct` | DR-143-sim-sprint |
+| 기준 금액 채우기 | 목표가 기준 금액 바로 아래(간격 비율 이내)면 확률적으로 기준까지 올린다. 받아 둔 쿠폰의 최소주문(쿠폰 민감도 Trait × 배율)과 일반 무료배송 기준(배송비 민감도 Trait × 배율, T1 은 하지 않는다) 두 가지다 | `engine.py:400-419` | `behavior.purchase.topup_max_gap_pct` · `coupon_topup_scale_pct` · `free_shipping_topup_scale_pct` · `free_shipping_threshold_krw` | DR-143-sim-sprint(realism F8) |
+| 담기 · 덜기 | 구매 의도 세션은 목표에 필요한 만큼만 담고, 장바구니가 목표의 상한 비율을 넘으면 덜어낸 뒤 결제로 간다 | `engine.py:426-437` · `:625-641` | `behavior.session.add_quantity` · `intent_trim_over_pct` | DR-143-sim-sprint · DR-S1-cart-lifetime(장바구니 만료) |
+| 결제 시작 | 할인 전 상품 합계로 쿠폰 최소주문과 일반 무료배송 기준을 본다. T1 은 그 미만의 배송비를 면제한다(정책 배송비는 기록하고 청구는 0) | `engine.py:472-512` | `behavior.purchase.shipping_fee_krw` · `free_shipping_threshold_krw` · `behavior.treatment.arms.T*.coupon.*` | DR-143-sim-sprint |
+| 결제 이탈 | 이탈 확률 = 장바구니 이탈 성향 Trait × 배율, 배송비를 내는 주문이면 배송비 민감도 Trait × 배율을 더한다. 이탈하면 `page_view`(cart)로 끝난다 | `engine.py:523-527` | `behavior.purchase.abandon_scale_pct` · `shipping_abandon_scale_pct` | DR-143-sim-sprint |
+| 구매 완료 | `purchase`(쿠폰을 쓰면 앞에 `coupon_use`), 최근 구매 목록 · RFM 갱신, 생애 첫 구매면 재구매 게이트(9.5), 리뷰 추첨(9.7) | `engine.py:528-583` | — | — |
+
+### 9.5 재구매 게이트 (#183)
+
+| 기제 | 하는 일 | 코드 | config | 결정 |
+|---|---|---|---|---|
+| 게이트 | 관측 중 가입한 고객(Day 0 가입 제외)의 **생애 첫 구매 직후 한 번** 재구매 성향 Trait 으로 통과를 뽑는다. 통과면 아무것도 바꾸지 않는다. 탈락이면 onset 과 같은 처리로 이탈 진행에 넣고 `gate_churning` 을 단다(이미 이탈 진행 중이면 그대로) | `engine.py:558-559` · `:586-605` | Trait `hidden_traits[]` `repurchase_propensity`(전용 계수 없음) | DR-183-purchase-calibration(사용자 확정 2026-10-26) |
+| 난수 | 날짜 · 처치와 무관한 고객 고정 스트림(`REPURCHASE_DAY`) — 처치 분기마다 첫 구매 날짜가 달라도 게이트 결과는 같다 | `engine.py:598-599` · `rng.py:17` | — | DR-183-purchase-calibration |
+| 탈락 이탈의 회복 | 자연 회복 hazard 만 배율로 낮춘다. 처치 Positive 의 회복 가산은 그대로다. 회복하면 표시를 지워 일반 고객과 같아진다 | `engine.py:167-176` | `behavior.churn.gate_recovery_scale_pct` | DR-183-purchase-calibration |
+
+### 9.6 처치 — 노출 · 효과 창 · 반응 유형 · 반복 노출 · 쿠폰
+
+기본 파일 `treatment.py`(반응) · `engine.py`(노출 · 효과).
+
+| 기제 | 하는 일 | 코드 | config | 결정 |
+|---|---|---|---|---|
+| 노출 | 배정 시각에 `campaign_exposed` · `push_sent`(쿠폰 팔은 `coupon_exposed` 도)를 세션 밖에서 낸다. `T0` 배정은 앞선 처치를 끝내고 아무것도 내지 않는다. 같은 시각의 두 번째 노출 항목은 한 번만 낸다 | `engine.py:223-268` | — | DR-143-sim-sprint |
+| 효과 창 | 마지막 배정이 `T0` 이 아니고 배정 시각부터 창 길이 안일 때만 반응 유형 효과가 살아 있다. 다음 배정이 덮어쓴다. 창 안에서 효과는 일정하다(시간 감쇠 없음) | `treatment.py:105-116` · `:124-135` | `behavior.treatment.window_days` | DR-143-sim-sprint |
+| 반응 유형 3종 | 먼저 Negative 를 뽑는다: 확률 = 피로 Trait × 배율(처치 종류와 무관한 고객 단위). 아니면 Positive 를 뽑는다: 확률 = (그 팔의 민감도 Trait + 마케팅 반응성 Trait) ÷ 2 × 배율. 둘 다 아니면 Neutral | `treatment.py:74-88` · `:47-71` | `behavior.treatment.negative_scale_pct` · `positive_scale_pct` · `arms.T*.sensitivity` | DR-143-sim-sprint · DR-196-sleeping-dog-path(Negative 배율 상향) |
+| 반응 유형 난수 | 노출 수 · 처치 분기와 무관한 고정 열쇠(`RESPONSE_DAY`). 같은 고객은 같은 난수를 쓰고 문턱만 바뀐다 — 노출이 쌓이면 Positive → Neutral → Negative 쪽으로만 옮겨 간다(지금 config 에서는 Negative 확률이 노출 수로 늘지 않아 Positive → Neutral 만 일어난다 — 아래 반복 노출 행) | `treatment.py:83` · `:86` · `rng.py:16` | — | DR-183-repeat-exposure |
+| 반복 노출 | n = 이번 배정 전에 실제로 받은 비-`T0` 노출 수(시각마다 하나, 시간이 지나도 줄지 않는다). n ≥ 1 이면 Positive 확률은 노출마다 기하 감쇠하고 첫 노출 확률의 바닥 비율에서 멈춘다. Negative 확률은 노출마다 계단만큼 늘고 상한에서 멈춘다. n = 0 이면 이 블록을 읽지 않는다. **지금 config 는 Negative 상한이 첫 노출 배율과 같아 Negative 확률은 노출 수로 늘지 않는다**(config `behavior.treatment.repeat_exposure.note`, DR-196-sleeping-dog-path U3) | `treatment.py:31-44` · `:47-71` | `behavior.treatment.repeat_exposure.positive_decay_pct` · `positive_floor_pct` · `negative_step_pct` · `negative_max_pct` | DR-183-repeat-exposure · DR-196-sleeping-dog-path(`negative_max_pct` 상향) |
+| 유형별 효과 | Positive: 방문 · 구매 의도 가산, onset 보호, 회복 가산(9.2 · 9.3 · 9.4). Negative: 방문 · 구매 의도 벌점, onset 가속, 노출 즉시 onset(아래). Neutral: 유형 효과 없음. 쿠폰 할인 · T1 배송비 면제 같은 기계적 효과는 유형과 무관하게 모두에게 적용된다 | `engine.py:171-172` · `:183-186` · `:198-201` · `:393-396` | `behavior.treatment.arms.T*.*` · `behavior.treatment.negative_effect.*` | DR-143-sim-sprint(노출 효과 경로를 쿠폰 사용과 따로 둠) |
+| Negative 노출 즉시 onset(#196) | Negative 고객이 이탈 진행 중이 아니고 가입 뒤라면 노출 순간 확률적으로 이탈 진행에 들어간다(onset 과 같은 처리, 전용 스트림 `negative_onset`) | `engine.py:238-247` | `behavior.treatment.negative_effect.onset_at_exposure_pct` | DR-196-sleeping-dog-path |
+| 쿠폰 받기 | 쿠폰 팔이면 노출 때 한 번 받아 둘지 정한다. Positive 는 쿠폰 민감도 Trait 그대로, 그 밖은 × 배율 | `engine.py:248-253` | `behavior.treatment.coupon_click_scale_pct` | DR-143-sim-sprint · DR-183-purchase-calibration · DR-196-sleeping-dog-path(배율 유지) |
+| 쿠폰 누르기 | 받아 두기로 한 고객은 노출 뒤 첫 방문(유효기간 안)에서 `coupon_clicked` 를 낸다. 누른 쿠폰만 결제에 쓴다 | `engine.py:310-317` · `:372-377` | `behavior.treatment.arms.T*.coupon.valid_days` | DR-143-sim-sprint |
+| 쿠폰 쓰기 | 누른 쿠폰이 유효기간 안이고 할인 전 상품 합계가 최소주문 이상이면 할인한다. 구매가 완료되면 `coupon_use` 를 내고 다시 쓰지 않는다(1회) | `engine.py:485-489` · `:530-537` | `behavior.treatment.arms.T*.coupon.discount_krw` · `min_order_krw` · `valid_days` | DR-143-sim-sprint |
+| 참 효과(반사실) | 배정 고객마다 T0~T4 를 같은 난수 열쇠(CRN)로 효과 창만큼 돌려 결과와 반응 유형을 숨은 영역에 쓴다. 메시지 비용은 비-`T0` 팔의 마케팅 비용에 든다 | `treatment.py:175-217` · `:150-172` | `behavior.treatment.window_days` · `message_cost_krw` | DR-143-sim-sprint · DR-101-revenue-basis(순매출) |
+| T3 재보정(#282) | T3 팔 고유 계수 4개만 낮췄다. 쿠폰 조건 · 다른 팔 · 전역 계수와 상태 형식은 그대로다 | `world.py:22` | `behavior.treatment.arms.T3.visit_boost_pct` · `intent_boost_pct` · `onset_protect_pct` · `recovery_ppm`(config `notes` sim-gen-v7 줄) | DR-282-t3-recalibration |
+| 가드레일 검사 | 생성에 쓰지 않는 검사다. 이탈률 · ATE · 쿠폰 사용률 · Sleeping Dog · Persuadable · 4분면 일관성을 본다 | `guardrails.py:184-210` | `guardrails.*`(띠 정본, 4분면 일관성 폭은 config 가 아니라 코드 상수 `guardrails.py:207-208`) · `guardrails.active_lookback_days` | DR-143-sim-sprint · DR-194-population · DR-208-gate1-acceptance-criteria |
+
+### 9.7 부수 이벤트 (#198) — 원문 기호 ↔ config 키
+
+§3 ④ 원문의 기호와 지금 config 키의 대응이다. 원문 규칙과 같은 배율(100)인지는 config 값과 `behavior.aux_events.note` 를 본다.
+
+| 이벤트 | 원문 기호(§3 ④) | 하는 일 | 코드 | config 키 |
+|---|---|---|---|---|
+| `search` | `s_search` · `w_intent`(`w_search_intent`) | 세션 시작 때 한 번. 확률 = 검색 성향 Trait × 배율, 구매 의도 세션이면 × 의도 가중(상한 100%). 검색이 구매를 일으키지 않는다 — 검색 세션의 전환 배수는 실현 검증 항목이다 | `engine.py:318` · `:324-337` | `behavior.aux_events.search_scale_pct` · `search_intent_weight_pct` |
+| `return_visit` | (모수 없음) | 구매 뒤 첫 방문 세션을 `session_start` 대신 이 이벤트로 연다(이중 계산 방지) | `engine.py:302-309` | — (DR-256-return-visit-definition) |
+| `review` | `s_review` · 「구매 후 1~5일 내」 | 구매마다 Bernoulli(리뷰 성향 Trait × 배율), 당첨이면 주문의 한 상품을 기록 창과 함께 대기에 넣는다(주문당 최대 1건). 창 [lo, hi) × 24시간 안의 첫 방문 세션 시작 때 낸다. 그 안에 방문이 없으면 버린다 | `engine.py:356-369` · `:340-353` · `:319` | `behavior.aux_events.review_scale_pct` · `review_window_days` |
+| `cs_contact` | `s_cs` · 「/30 일 단위」 | 가입 이후 매일 Bernoulli(CS 문의 성향 Trait ÷ 30 × 배율), 세션 밖. 방문 · 이탈 진행과 무관하다. ÷ 30 은 config 키가 아니라 코드 상수다 — 코드는 백분율 환산(÷ 100)과 합친 3000 하나로 나눈다(`_internal/engine.py:214`) | `engine.py:161` · `:209-217` | `behavior.aux_events.cs_scale_pct` |
+
+네 이벤트 모두 전용 스트림(`search` · `review` · `cs`)을 써서 다른 추첨의 자리를 밀지 않는다. 결정: DR-198-aux-events(배율 값 · 실측 근거 포함).
+
+### 9.8 구현하지 않은 원문 규칙 · 원문과 다른 점
+
+**구현하지 않은 원문 규칙**
+
+| 원문 | 지금 구현 | 결정 기록 |
+|---|---|---|
+| 요일 계수 `s_weekday` · 계절 계수 `s_season`(§3 ①) | 구현하지 않았다. 방문 확률(`engine.py:196-202`)에 요일 · 날짜 항이 없고, `behavior.visit` 블록의 키는 `scale_pct` · `max_daily_ppm` 둘뿐이다(`params.py:101-103`). 공개 data_spec §10.3 · §10.4 의 명절 · 계절 구간 문구는 이 사실과 맞지 않는다(data_spec 은 리드 · 양 팀 몫) | **결정 기록 없음** — 봉인(GATE 1) 뒤라 연결하려면 FREEZE-003 절차가 필요하다. 이번 정리에서는 하지 않는다 |
+| `price_sensitivity` 와 `price_factor` · `basket_price_index`(§2 표 · §3 ②) | Trait 은 생성한다(config `hidden_traits[]`, 상태 JSON 에 저장, 생성 다이제스트에 든다). 행동은 읽지 않는다 — 엔진 별칭 표(`world.py:66-82`)에 없고 `src/simulator/` 안 어디에도 이 이름이 나오지 않으며, `behavior.treatment.arms.T*.sensitivity` 도 이 Trait 을 고르지 않는다. `price_factor` · `basket_price_index` 는 없다. DR-S2-hidden-trait-dist 표 5행은 소비처를 S4 `price_factor` 로 적었지만, DR-143 의 구매 의도 식에는 가격 항이 없다 | **결정 기록 없음** — 봉인(GATE 1) 뒤라 연결하려면 FREEZE-003 절차가 필요하다. 이번 정리에서는 하지 않는다 |
+| 감쇠 식 `decay_i(t)` · `λ_i` · 감쇠 시점 `t_decay_i`(§3 ① · §4) | 구현하지 않았다. 매일 onset hazard 와 engagement 상태 감쇠 · 회복으로 바뀌었다(9.2) | DR-143-sim-sprint(안 A) |
+| τ 식 · `treat_boost` · τ 부호로 정하는 4분면(§5) | 구현하지 않았다. 반응 유형 추첨과 노출 효과 경로, CRN 반사실 실행으로 바뀌었다(9.6). 4분면은 반사실 결과로 센다 | DR-143-sim-sprint(안 A, 안 B · C 기각) · DR-196-sleeping-dog-path |
+
+**원문과 다르게 구현된 것**
+
+| 원문 | 지금 구현 | 위치 |
+|---|---|---|
+| §2 Trait 15행 · `average_order_value` · `customer_seed = hash(random_seed, customer_id)` | 16종(`repurchase_propensity` 추가) · config 키 `base_order_value` · (seed, customer_id, 용도, day) sha256 스트림 | 9.1 · §2 머리 표시 |
+| §3 ② `cycle_factor = 1 − exp(−경과/주기)` | 경과 ÷ 주기를 [min, max] 로 자른 값 | 9.4 구매 의도 |
+| §3 ② `coupon_factor` · `ship_factor`(구매 확률에 곱하는 계수) | 곱셈 계수가 아니다. 쿠폰은 받기 · 누르기 · 최소주문 채우기 · 할인으로, 배송비는 무료배송 채우기와 결제 이탈 가산으로 작동한다 | 9.4 · 9.6 |
+| §3 ③ `basket_size` Poisson · `page_views` Poisson · `session_duration` Gamma · `cart_abandon` Bernoulli | 목표 금액(객단가 Trait × 균등 배수)까지 담기 · 덜기, 조회 수와 세션 길이는 세션 이어가기 확률과 행동 간격에서 나온다. 장바구니 이탈은 탐색 세션 담기 가중과 결제 이탈 두 곳에서 생긴다 | 9.3 · 9.4 |
+| §3 ④ review · cs_contact 원문 두 줄 | #198 규칙(전용 스트림 · 배율 · 기록 창)으로 구현 | 9.7 |
+
+### 9.9 config · 코드가 가리키는 옛 절 대응
+
+config 와 코드는 봉인 대상이라 고치지 않는다. 그 안의 옛 절 표기 가운데 이 문서로 옮겨진 내용을 가리키는 것은 이 표가 받는다.
+
+| 가리키는 곳 | 적힌 표기 | 이 문서에서 받는 곳 |
+|---|---|---|
+| `config/simulator_config.yaml:8` (`notes`) | 「docs/data_spec.html §3.2·§3.3 초안」 | §1 · §2(원문). 현재 값은 config 자신 |
+| `config/simulator_config.yaml:11` (`notes`) | 「값은 PRD·data_spec 기반 초안」(behavior · catalog) | data_spec 행동 원문은 §3 ~ §5, 지금 기제는 9.2 ~ 9.7 |
+| `config/simulator_config.yaml:382` (`behavior.aux_events.note`) | 「배율 100 은 data_spec 3.4 원문이다」 | §3 ④(원문 · 구현 규칙), 키 대응 9.7 |
+| `config/simulator_config.yaml:456` (`guardrails.note`) | 「docs/research/data_grounding.md §3-1·§3-2」 | 결정 원문 §7.3, 산술 §7.7 3-1 · 3-2(공개 data_grounding 에는 외부 값과 판정만 남았다) |
+| `src/simulator/_internal/guardrails.py:17` · `:21` (모듈 docstring) | 「docs/research/data_grounding.md §3-1」 · 「§3-2」 | 위 행과 같다 — 결정 원문 §7.3, 산술 §7.7 3-1 · 3-2 |
+| `src/simulator/AGENTS.md:16` | 「`docs/research/data_grounding.md` §3-1」 | 위 행과 같다 — 결정 원문 §7.3, 산술 §7.7 3-1 |
+| `config/simulator_gate1_acceptance.yaml:4` | 「F1~F17 은 docs/research/data_grounding.md §4」 | 띠 원문 §7.4(F12 · F14~F16 은 이쪽에만 있다). 공개 data_grounding §4 에는 외부 값과 판정어만 남았다 |
+| `src/simulator/_internal/engine.py:210` (`_schedule_cs` docstring) | 「data_spec 3.4 원문 규칙(#198)」 | §3 ④ `cs_contact` 줄, 9.7 |
+| `src/simulator/AGENTS.md:48` | 「상세 생성 규칙은 data_spec §3 · §4」 | 원문 §1 ~ §5, 현재 구현 §9 |
+| `src/simulator/_internal/AGENTS.md:33` | 「계산식은 data_spec §3.3 · §4.3 · §4.4」 | data_spec §3.3 = §2, §4.3 = §5(둘 다 원문). §4.4(Potential Outcome 이중 실행)는 data_spec 에 남아 있다. 현재 구현은 9.1 · 9.6 |

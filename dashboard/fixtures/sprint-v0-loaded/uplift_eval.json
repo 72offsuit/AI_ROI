@@ -1,0 +1,77 @@
+{
+  "sprint": "sprint-v0",
+  "sealed": false,
+  "run_id": "mock-20261205-loaded",
+  "generated_at": "2026-12-05T10:00:00+09:00",
+  "mock": true,
+  "primary_outcome": "retention",
+  "outcome_window_days": 42,
+  "n": 20000,
+  "arm_counts": {
+    "T0": 5000,
+    "T1": 5000,
+    "T2": 5000,
+    "T3": 5000
+  },
+  "fitted_method": "t_learner",
+  "fitted_method_source": "불러온 모델 (재학습 없음)",
+  "model_source": "loaded (재학습 없음)",
+  "loaded_from": "models/mock-20261022-0001",
+  "trained_run": "mock-20261022-0001",
+  "fitted_evaluation": {
+    "status": "ok",
+    "method": "t_learner",
+    "scheme": "fitted_model_evaluation",
+    "model_source": "loaded (재학습 없음)",
+    "n": 20000,
+    "by_arm": [
+      {
+        "arm": "T1",
+        "status": "ok",
+        "n": 10000,
+        "name": "t_learner",
+        "kind": "loaded",
+        "qini": 0.021,
+        "auuc": 0.052,
+        "uplift_at_k": {
+          "10": 0.09,
+          "30": 0.06
+        }
+      },
+      {
+        "arm": "T2",
+        "status": "ok",
+        "n": 10000,
+        "name": "t_learner",
+        "kind": "loaded",
+        "qini": 0.034,
+        "auuc": 0.071,
+        "uplift_at_k": {
+          "10": 0.12,
+          "30": 0.08
+        }
+      },
+      {
+        "arm": "T3",
+        "status": "not_run",
+        "reason": "목업 — 이 처치는 결과가 있는 고객이 부족해 평가하지 않았다",
+        "n": null,
+        "name": "t_learner",
+        "kind": "loaded",
+        "qini": null,
+        "auuc": null,
+        "uplift_at_k": null
+      }
+    ]
+  },
+  "test_report": {
+    "status": "not_run",
+    "reason": "불러온 모델 — 이 실행에서 train/test 분할 평가를 하지 않았다"
+  },
+  "cate_file": {
+    "status": "ok",
+    "file": "cate.jsonl",
+    "columns": ["customer_id", "t0", "cate_T1", "cate_T2", "cate_T3", "cate_T4"],
+    "note": "목업 — 손으로 만든 고객 행(customers.json). 계산 불가는 null"
+  }
+}

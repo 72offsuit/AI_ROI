@@ -1,0 +1,72 @@
+# AI_ROI — 명령 한 번으로 파이프라인 → 대시보드 (#231 · SRS SYS-001 · AT-DOCKER-01).
+#
+#   docker compose up --build                  # 이미지 빌드 → 파이프라인(스모크 규모) → 대시보드 http://localhost:3001/sprint
+#   docker compose up --no-deps dashboard      # 파이프라인을 다시 돌리지 않고 화면만(결과가 없으면 "미생성" 안내)
+#   docker compose down                        # 내린다(결과 볼륨은 남는다)
+#   docker compose down --volumes              # 결과 · 모델 · 실행 데이터까지 지운다
+#
+# 무엇이 도는가 (근거: docs/decisions/DR-231-compose-one-command.md)
+#   1. pipeline   `python src/main.py --mode full` 한 번 — 가상 고객 생성 → 이탈 예측 · 쿠폰 효과(Uplift) ·
+#                 고객 가치(CLV) 학습 → 예산 배분 → S0~S6 전략 분기 비교. 결과는 results 볼륨에 쓰고 끝난다.
+#   2. dashboard  pipeline 이 종료 코드 0 으로 끝난 뒤에 뜬다. results 볼륨을 **읽기 전용**으로 읽는다
+#                 (DB-012 · DB-013 — 대시보드는 계산하지 않고 결과 파일만 읽는다). 스프린트 결과는 /sprint 다.
+#
+# ★ 기본 규모는 스모크다(고객 2,000명 · small 프로파일, 몇 분). **이 화면의 숫자는 판정 근거가 아니다** —
+#   발표 · 문서의 숫자는 고객 50,000명 정식 실행(로컬 약 2시간 46분)의 것이다. 그 규모로 돌리려면
+#     AIROI_CUSTOMERS=50000 AIROI_PROFILE=reference docker compose up --build
+#   인데, 컨테이너 안에서 그 규모는 돌려 보지 않았다(시간 · 메모리 미확인 — DR-231 「남은 불확실성」).
+#
+# 바꿀 수 있는 값(환경변수)
+#   AIROI_CUSTOMERS        가상 고객 수 (기본 2000)
+#   AIROI_PROFILE          시뮬레이터 프로파일 이름 (기본 small)
+#   AIROI_DASHBOARD_PORT   호스트 쪽 포트 (기본 3001 — 과제 예시는 8501, 이 저장소의 대시보드는 3001 이다 DB-002)
+#
+# ★ Plan/(private 서브모듈)은 쓰지 않는다 — 빌드 컨텍스트에서 빠지고(.dockerignore) 볼륨으로도 붙이지 않는다.
+# ★ 호스트 폴더를 붙이지 않는다(이름 있는 볼륨만). 대시보드 컨테이너에는 results 볼륨만 있다 — 시뮬레이터
+#   출력(data/)과 모델은 pipeline 쪽에만 있어, 화면이 정답 데이터에 닿을 길이 없다(DB-014).
+#   tests/test_docker_context.py 가 이 파일을 읽어 대조한다.
+# ★ 최상위에는 services · volumes 만 둔다. `name:` 은 Compose v2 에서 생긴 키라 예전 docker-compose(v1)에서
+#   막힐 수 있어 쓰지 않는다(v1 로 직접 돌려 보지는 않았다). 프로젝트 이름은 폴더 이름을 따르고
+#   (볼륨 이름 `<폴더>_results` 등), 이미지 이름만 `airoi:local` 로 고정한다.
+
+services:
+  pipeline:
+    build:
+      context: .
+    image: airoi:local
+    command:
+      - python
+      - src/main.py
+      - --mode
+      - full
+      - --customers
+      - "${AIROI_CUSTOMERS:-2000}"
+      - --profile
+      - "${AIROI_PROFILE:-small}"
+    volumes:
+      - results:/app/results
+      - data:/app/data
+      - models:/app/models
+    restart: "no"
+
+  dashboard:
+    # pipeline 과 같은 이미지다. `--no-deps dashboard` 만 띄울 때도 빌드되게 build 를 함께 적는다(캐시로 한 번만 빌드된다).
+    build:
+      context: .
+    image: airoi:local
+    depends_on:
+      pipeline:
+        condition: service_completed_successfully
+    environment:
+      AIROI_DASHBOARD_HOST: 0.0.0.0
+      AIROI_RESULTS_DIR: /app/results
+    volumes:
+      - results:/app/results:ro
+    ports:
+      - "${AIROI_DASHBOARD_PORT:-3001}:3001"
+    restart: "no"
+
+volumes:
+  results:
+  data:
+  models:

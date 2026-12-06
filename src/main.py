@@ -32,7 +32,7 @@ import shutil
 import sys
 import textwrap
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
@@ -184,6 +184,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--feature-store-root", type=Path, default=None,
                         help="Feature · 라벨을 <경로>/<run_id>/ 에 parquet 로 저장(FS-001/002). 기본: data/processed/")
     parser.add_argument("--no-persist", action="store_true", help="모델 · Feature 를 저장하지 않는다")
+    parser.add_argument("--s5-objective-cost", choices=("planned", "expected"), default="planned",
+                        help="S5 가 고객을 고를 때 빼는 비용 — planned(기본, 1판): 계획 단가(쿠폰 전량 사용 가정) · "
+                             "expected(2판, DR-274): 이 실행의 탐색 RCT 에서 본 팔별 예상 비용. 예산 제약은 둘 다 계획 단가")
     parser.add_argument("--load-models", type=Path, default=None, metavar="DIR",
                         help="저장된 모델 폴더(models/<run_id>) — 다시 학습하지 않고 불러와 평가만 한다(GATE 4 전제). "
                              "못 쓰면 시작 전에 멈춘다(종료 코드 6)")
@@ -296,8 +299,16 @@ def write_budget_allocation(run_dir: Path, capture: Mapping[str, Any]) -> dict[s
     import pandas as pd  # 근거를 확인한 뒤에 — 근거가 없으면 의존성과 무관하게 not_run 이다
 
     plan = _decision_attr("src.decision.strategies", "plan")
+    # DR-274 — 2판 실행이면 분기에 쓴 것과 같은 목적식 비용으로 다시 고른다. 못 만들었으면 1판으로 대신하지 않는다.
+    objective = capture.get("s5_objective")
+    if capture.get("s5_objective_cost_basis") == "expected" and objective is None:
+        raise Unavailable("S5 목적식 예상 비용이 없다(run_meta.json s5_objective_cost) — 1판 배정으로 대신하지 않는다")
     try:
-        assignment = dict(plan("S5", scores, planning, costs))
+        if objective is not None:
+            assignment = dict(plan("S5", scores, planning, costs,
+                                   objective_costs=objective["objective_costs_krw"]))
+        else:
+            assignment = dict(plan("S5", scores, planning, costs))
     except Exception as error:
         if type(error).__name__ == "NotComputable":
             raise Unavailable(f"strategies.plan('S5') NotComputable: {error}") from error
@@ -349,6 +360,13 @@ def write_budget_allocation(run_dir: Path, capture: Mapping[str, Any]) -> dict[s
         "cost_basis": "planning_costs = 처치 단가 + 메시지 비용 — 쿠폰 전량 사용 가정의 상한, 캠페인 고정비 제외. "
                       "실집행 비용이 아니다",
         "planning_costs_krw": {str(t): float(c) for t, c in costs.items()},
+        **({} if objective is None else {
+            "objective_cost_basis": "expected — 고르기(net · 후보 조건)는 탐색 RCT 의 팔별 예상 비용, 예산 제약은 계획 단가"
+                                    "(DR-274-s5-expected-cost). planned_spend_krw 는 계획 단가 합 그대로다",
+            "objective_costs_krw": {str(t): float(c) for t, c in objective["objective_costs_krw"].items()},
+            "expected_note": "expected(What-if 예산 100% 행)는 계획 단가 기준(1판)의 기대값이다 — 이 배정과 일치하지 "
+                             "않는 것이 정상이다(consistent_with_allocation)",
+        }),
         "totals": {"n_customers": int(len(frame)), "n_targeted": int(len(targeted_all)), "treatment_mix": mix,
                    "planned_spend_krw": total, "unspent_krw": float(planning) - total,
                    "n_assigned_outside_segments": len(set(assignment) - set(frame.index))},
@@ -362,8 +380,11 @@ def write_budget_allocation(run_dir: Path, capture: Mapping[str, Any]) -> dict[s
     path = run_dir / BUDGET_ALLOCATION
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     return {"status": "ok", "path": str(path), "budget_krw": float(planning), "n_targeted": int(len(targeted_all)),
-            "planned_spend_krw": total, "expected_roi": expected.get("expected_roi"),
-            "consistent_with_what_if": expected.get("consistent_with_allocation")}
+            "planned_spend_krw": total,
+            # 2판(DR-274)에서는 What-if 기대 ROI(계획 단가 기준)가 이 배정의 값이 아니다 — 요약에 나란히 싣지 않는다.
+            "expected_roi": None if objective is not None else expected.get("expected_roi"),
+            "consistent_with_what_if": expected.get("consistent_with_allocation"),
+            **({} if objective is None else {"objective_cost_basis": "expected"})}
 
 
 WRITERS = {UPLIFT_SCORES: write_uplift_scores, BUDGET_ALLOCATION: write_budget_allocation}
@@ -803,6 +824,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     mode = MODES[args.mode]
     _check_budget(parser, mode, args.budget)
+    if args.s5_objective_cost == "expected" and mode.stages is not None and BUDGET_ALLOCATION in mode.writes:
+        # DR-274 — 2판이면 S5 배정(budget_allocation)에 쓸 예상 비용 단계가 범위 안에 있어야 한다. 1판에는 그 단계가 없다.
+        mode = replace(mode, stages=mode.stages | {"s5_expected_cost"})
 
     try:  # 시뮬레이션 전에 두 config 를 검증한다 — 잘못된 키는 여기서 멈춘다
         from src.decision.config import load_experiment_config, load_model_config
@@ -833,7 +857,7 @@ def main(argv: list[str] | None = None) -> int:
         # #214 — 기본으로 저장한다. --no-persist 면 저장하지 않는다.
         models_root=None if args.no_persist else (args.models_root or REPO_ROOT / "models"),
         feature_store_root=None if args.no_persist else (args.feature_store_root or REPO_ROOT / "data" / "processed"),
-        load_models=args.load_models,
+        load_models=args.load_models, s5_objective_cost=args.s5_objective_cost,
     )
     started = time.perf_counter()
     try:
@@ -855,7 +879,7 @@ def main(argv: list[str] | None = None) -> int:
         "inputs": {
             "seed": sprint.seed, "num_customers": sprint.num_customers, "profile": sprint.profile,
             "budget_krw": args.budget, "warmup_days": args.warmup_days, "cv_folds": args.cv_folds,
-            "max_train_rows": args.max_train_rows,
+            "max_train_rows": args.max_train_rows, "s5_objective_cost": args.s5_objective_cost,
             "config_sha256": {name: _sha256(name) for name in CONFIG_FILES},
             # 이전 실행에서 읽는 것은 --load-models 의 모델뿐이다(시뮬레이션 산출물 · 결과 파일은 읽지 않는다)
             "reads_previous_runs": sprint.load_models is not None,

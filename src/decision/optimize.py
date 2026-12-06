@@ -17,10 +17,17 @@ Sleeping Dog)은 net 도 음수이므로 자동으로 빠진다.
      **증분 효율(Δnet/Δcost)** 내림차순으로 남은 예산 안에서 적용한다.
 이것은 근사다. 최적해 보장이 없고(LP 완화의 상계와 비교하지 않았다), 예산이 작아
 고가 처치 1건이 다수 저가 처치보다 나은 경우를 놓칠 수 있다(DR-145).
+
+비용 벡터 둘 (DR-274-s5-expected-cost):
+  ``cost``            예산을 소비하는 비용 — 제약 Σ cost ≤ budget, 효율의 분모, 업그레이드의 Δcost.
+  ``objective_cost``  목적식에서 빼는 비용 — ``net = gain − objective_cost``, 후보 조건 ``net > 0``.
+``objective_cost`` 를 주지 않으면 둘은 같은 벡터이고 결과는 이전과 같다(1판). 주면 "상한은 최악의
+경우(계획 단가)로 지키고, 고르기는 예상 비용으로 한다"(2판).
 """
 
 from __future__ import annotations
 
+import math
 from typing import Any, Mapping
 
 import numpy as np
@@ -41,22 +48,39 @@ def _validate(expected_gain: pd.DataFrame, cost: Mapping[str, Any]) -> list[str]
     return arms
 
 
+def _objective_costs(arms: list[str], objective_cost: Mapping[str, Any]) -> dict[str, float]:
+    """목적식용 비용. 결손 · 유한하지 않은 값 · 음수는 거부한다 — 0 으로 보지 않는다(DR-274)."""
+    out: dict[str, float] = {}
+    for t in arms:
+        if t not in objective_cost or objective_cost[t] is None:
+            raise ValueError(f"objective_cost[{t}] 가 없다 — 비용 결손을 0 으로 보지 않는다")
+        value = float(objective_cost[t])
+        if not math.isfinite(value) or value < 0:
+            raise ValueError(f"objective_cost[{t}] 는 0 이상의 유한한 수여야 한다: {objective_cost[t]!r}")
+        out[t] = value
+    return out
+
+
 def optimize_budget(expected_gain: pd.DataFrame, cost: Mapping[str, Any], budget_krw: float,
-                    objective: str = "net") -> dict[str, str]:
-    """고객당 1 처치, 총비용 ≤ 예산. 반환 ``{customer_id: "T1".."T4"}`` (미배정 생략)."""
-    return _solve(expected_gain, cost, budget_krw, objective)["assignment"]
+                    objective: str = "net", objective_cost: Mapping[str, Any] | None = None) -> dict[str, str]:
+    """고객당 1 처치, 총비용 ≤ 예산. 반환 ``{customer_id: "T1".."T4"}`` (미배정 생략).
+
+    ``objective_cost`` 를 주면 목적식(net · 후보 조건)에는 그 비용을, 예산 제약에는 ``cost`` 를 쓴다(DR-274)."""
+    return _solve(expected_gain, cost, budget_krw, objective, objective_cost)["assignment"]
 
 
 def _solve(expected_gain: pd.DataFrame, cost: Mapping[str, Any], budget_krw: float,
-           objective: str = "net") -> dict[str, Any]:
+           objective: str = "net", objective_cost: Mapping[str, Any] | None = None) -> dict[str, Any]:
     if objective not in ("net", "gross"):
         raise ValueError("objective 는 'net' 또는 'gross'")
     if budget_krw is None or budget_krw < 0:
         raise ValueError("budget_krw 는 0 이상이어야 한다")
     arms = _validate(expected_gain, cost)
     c = {t: float(cost[t]) for t in arms}
+    # 목적식용 비용 — 주지 않으면 예산용과 같은 벡터(1판과 같은 계산).
+    oc = c if objective_cost is None else _objective_costs(arms, objective_cost)
     gain = expected_gain[arms].astype(float)
-    net = gain - pd.Series(c)
+    net = gain - pd.Series(oc)
     value = net if objective == "net" else gain
     feasible = (net > 0) & gain.notna()          # 이익이 안 나는 선택지·결손 제외
 
@@ -97,12 +121,21 @@ def _solve(expected_gain: pd.DataFrame, cost: Mapping[str, Any], budget_krw: flo
 
     spend = sum(c[t] for t in assign.values())
     exp_gain = float(sum(gain.at[cid, t] for cid, t in assign.items()))
-    return {
+    result = {
         "assignment": assign, "budget_krw": float(budget_krw), "spend_krw": spend,
         "expected_gain_krw": exp_gain, "expected_net_krw": exp_gain - spend,
         "n_upgraded": len(upgraded), "objective": objective,
         "n_candidates_positive_net": int(feasible.any(axis=1).sum()),
     }
+    if objective_cost is not None:
+        # 2판 — 기대 순이익은 목적식 비용 기준으로 따로 적는다. spend_krw 는 계획 단가(예산 소비) 그대로다.
+        objective_spend = sum(oc[t] for t in assign.values())
+        result.update({
+            "objective_cost_krw": dict(oc), "objective_spend_krw": objective_spend,
+            "expected_net_krw": exp_gain - objective_spend,
+            "expected_net_at_planned_cost_krw": exp_gain - spend,
+        })
+    return result
 
 
 def what_if(budgets: list[float], expected_gain: pd.DataFrame, cost: Mapping[str, Any],

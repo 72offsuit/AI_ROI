@@ -382,5 +382,81 @@ class TestModesEndToEnd(unittest.TestCase):
                          _read(run_dir / cli.BUDGET_ALLOCATION)["budget_krw"])
 
 
+@unittest.skipUnless(_DEPS, _SKIP)
+class TestS5ExpectedCostEndToEnd(unittest.TestCase):
+    """#274 · DR-274 — ``--s5-objective-cost expected`` 로 full · optimize 를 끝까지 돌리고 1판 full 과 대조한다."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = tempfile.TemporaryDirectory()
+        base = Path(cls.tmp.name)
+        real = {name: importlib.import_module(name)
+                for name in ("src.decision.segments", "src.decision.strategies", "src.decision.optimize")}
+        cls.runs: dict[str, tuple[int, Path]] = {}
+        for label, mode, extra in (("first", "full", []),
+                                   ("second", "full", ["--s5-objective-cost", "expected"]),
+                                   ("second-optimize", "optimize",
+                                    ["--s5-objective-cost", "expected", "--budget", str(BUDGET)])):
+            argv = ["--mode", mode, *SMALL, "--out", str(base / label / "out"),
+                    "--results-root", str(base / label / "res"), "--run-id", f"SP-test-{label}", "--no-persist", *extra]
+            modules = {**_Fake().modules(), **real}
+            generated = mock.patch.object(rs, "purchase_generated", return_value=(True, "test: 가짜 로더가 만든다"))
+            with mock.patch.dict(sys.modules, modules), generated, _quiet():
+                code = cli.main(argv)
+            cls.runs[label] = (code, base / label / "res" / "sprint-v0" / f"SP-test-{label}")
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.tmp.cleanup()
+
+    def test_runs_exit_zero_and_record_the_basis(self) -> None:
+        for label, (code, run_dir) in self.runs.items():
+            with self.subTest(label):
+                self.assertEqual(0, code)
+                meta = _read(run_dir / "run_meta.json")
+                manifest = _read(run_dir / cli.MANIFEST)
+                self.assertEqual([], manifest["stages"]["unknown_selected"])
+                names = {stage["name"]: stage["status"] for stage in meta["stages"]}
+                if label == "first":
+                    self.assertEqual({"basis": "planned"}, meta["s5_objective_cost"])
+                    self.assertNotIn("s5_expected_cost", names)                    # 1판에는 그 단계가 없다
+                    self.assertEqual("planned", manifest["inputs"]["s5_objective_cost"])
+                else:
+                    self.assertEqual("ok", names["s5_expected_cost"])
+                    record = meta["s5_objective_cost"]
+                    self.assertEqual("expected", record["basis"])
+                    self.assertEqual(sorted(record["objective_costs_krw"]), ["T1", "T2", "T3", "T4"])
+                    for arm, value in record["objective_costs_krw"].items():
+                        self.assertTrue(math.isfinite(value) and value >= 0, (arm, value))
+                        self.assertIn(record["arms"][arm]["objective_cost_source"], ("expected", "planned"))
+                    self.assertEqual("expected", manifest["inputs"]["s5_objective_cost"])
+
+    def test_only_s5_differs_from_the_first_edition(self) -> None:
+        first = _read(self.runs["first"][1] / "strategy_comparison.json")["strategy_details"]
+        second = _read(self.runs["second"][1] / "strategy_comparison.json")["strategy_details"]
+        for strategy in ("S0", "S1", "S2", "S3", "S4", "S6"):
+            with self.subTest(strategy):
+                for key in ("n_targeted", "treatment_counts", "planned_cost_krw", "event_count"):
+                    self.assertEqual(first[strategy].get(key), second[strategy].get(key), key)
+        self.assertEqual({"basis": "planned", "note": first["S5"]["objective_cost"]["note"]},
+                         first["S5"]["objective_cost"])
+        self.assertEqual("expected", second["S5"]["objective_cost"]["basis"])
+        # 예산은 2판에서도 계획 단가의 합으로 지킨다.
+        self.assertLessEqual(second["S5"]["planned_cost_krw"], second["S5"]["budget_krw"] + 1e-6)
+
+    def test_budget_allocation_uses_the_same_objective_costs(self) -> None:
+        details = _read(self.runs["second"][1] / "strategy_comparison.json")["strategy_details"]["S5"]
+        allocation = _read(self.runs["second"][1] / cli.BUDGET_ALLOCATION)
+        self.assertEqual(details["objective_cost"]["objective_costs_krw"], allocation["objective_costs_krw"])
+        self.assertEqual(details["n_targeted"], allocation["totals"]["n_targeted"])
+        self.assertEqual({t: n for t, n in details["treatment_counts"].items() if t != "T0"},
+                         allocation["totals"]["treatment_mix"])
+        self.assertIn("expected", allocation["objective_cost_basis"])
+        self.assertNotIn("objective_costs_krw", _read(self.runs["first"][1] / cli.BUDGET_ALLOCATION))
+        optimize = _read(self.runs["second-optimize"][1] / cli.BUDGET_ALLOCATION)
+        self.assertIn("objective_costs_krw", optimize)
+        self.assertLessEqual(optimize["totals"]["planned_spend_krw"], BUDGET + 1e-6)
+
+
 if __name__ == "__main__":
     unittest.main()
