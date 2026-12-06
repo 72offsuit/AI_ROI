@@ -80,6 +80,13 @@ export interface WorldTimeline {
   /** The largest day among the segments' own `revenue_max` — only used to scale the bars. */
   scale: number | null;
   markers: TimelineMarker[];
+  /**
+   * Where the "a decision was applied" color begins: the first **numbered** decision's place, or null when there is
+   * none. A hand-made step (no decision record) draws its own line but never starts that color.
+   */
+  appliedFrom: number | null;
+  /** True when a hand-made step sits on the recorded days — the legend then says what its line means. */
+  manual: boolean;
   /** The pending experiment whose preview is drawn after the main line, or null. */
   preview: LabStep | null;
   /** Segments that could not be made (step index + the engine's reason) — always listed under the chart. */
@@ -168,7 +175,10 @@ export function worldTimeline(steps: LabStep[] | null | undefined, ledger: LabLe
       source: decided === null ? null : (list.find((s) => s.kind === "explore" && s.index === decided.from_step) ?? null),
     });
   }
-  return { days, mainDays, from, to, scale, markers, preview, problems, gaps, unknownDates, behind: typeof worldNow === "string" && to !== null && worldNow !== to };
+  let appliedFrom: number | null = null;
+  for (const m of markers) if (m.number !== null && m.index >= 0 && (appliedFrom === null || m.index < appliedFrom)) appliedFrom = m.index;
+  const manual = markers.some((m) => m.number === null && m.index >= 0);
+  return { days, mainDays, from, to, scale, markers, appliedFrom, manual, preview, problems, gaps, unknownDates, behind: typeof worldNow === "string" && to !== null && worldNow !== to };
 }
 
 /** Month labels for the axis: the index of each month's first recorded day and its text ("2026 · 1월" at a new year, else "3월"). */
@@ -186,9 +196,9 @@ export function monthTicks(days: TimelineDay[]): { index: number; label: string 
   return ticks;
 }
 
-/** ①②③ … for the first twenty decisions; after that the plain number. A label only. */
+/** ①②③ … for the first twenty decisions; after that the plain number. A hand-made step is labelled 직접. A label only. */
 export function circled(n: number | null): string {
-  if (n === null) return "·";
+  if (n === null) return "직접";
   return n >= 1 && n <= 20 ? String.fromCodePoint(0x245f + n) : String(n);
 }
 

@@ -15,6 +15,9 @@
   - 날짜별 · 고객별 값은 관측된 ``purchase`` 이벤트의 순매출과 주문 수다(`src/decision/lab_series.py`). 이익 · 마케팅비 · 쓴 돈
     1원당 값은 원가와 처치 비용 근거가 필요해 결정 구간(창) 단위로만 잰다 — 그 값은 단계의 전략 줄과 장부에 있다.
   - 재료가 없으면 그 칸은 ``not_run`` 과 사유다. 타임라인을 만들지 못해도 자동 실험 자체는 기록한다(여기서 예외를 올리지 않는다).
+  - **표에 줄이 없다는 것은 「0」의 근거가 아니다.** 본선과 분기마다 관측 근거(빠짐없이 읽혔는가 · 기록 거부가 없었는가 · 구매가
+    관측되는 세계인가)를 먼저 확인하고, 근거가 부족하면 그 칸을 ``not_run`` 으로 둔다 — 날짜별 합 · 고객별 차이를 내지 않는다.
+    근거가 확인된 창에서 구매가 없는 날 · 고객만 측정된 0 이다. 근거가 부족했던 본선 구간은 실은 것으로 치지 않아 다음 실험이 다시 싣는다.
   - 화면이 더하거나 고르지 않도록 합계 · 가장 큰 값 · 보여 줄 고객을 여기서 정한다(대시보드 DG-3).
 """
 
@@ -25,6 +28,7 @@ from datetime import datetime
 from typing import Any, Mapping
 
 from src.orchestration import lab
+from src.orchestration import run_sprint as rs
 
 #: 고객별 표에 싣는 줄 수 — 차이(보낸 세계 − 보내지 않은 세계)의 크기가 큰 순, 늘어난 쪽 · 줄어든 쪽 모두.
 CUSTOMER_ROWS = 12
@@ -45,8 +49,59 @@ def _not_run(reason: str) -> dict[str, Any]:
     return {"status": "not_run", "reason": reason}
 
 
-def branch_series(events: Any, start: datetime, end: datetime) -> dict[str, Any]:
-    """분기 하나의 이벤트 표에서 날짜별 · 고객별 구매를 뽑는다. 못 뽑으면 사유."""
+def window_evidence(index_time: datetime, window_days: int, observation: Mapping[str, Any] | None) -> dict[str, Any]:
+    """분기 창의 이벤트가 빠짐없이 읽혔고 거부 없이 기록됐는가 — 판정은 관측 계약(`outcome_observation_status`)에 맡긴다.
+
+    표에 줄이 없다는 것만으로는 「구매 0」이라고 말할 수 없다: 읽기가 덜 됐거나 기록이 거부된 창의 빈 줄은 0 이 아니라 모름이다.
+    """
+    if not isinstance(observation, Mapping):
+        return _not_run("이 분기의 관측 근거(같은 실행의 읽기 · 쓰기 기록)가 없다")
+    try:
+        judged = rs.outcome_observation_status(index_time, window_days, observation)
+    except Exception as error:  # noqa: BLE001
+        return _not_run(f"관측 근거를 판정하지 못했다 — {type(error).__name__}: {error}")
+    if judged.get("status") == "ok":
+        return {"status": "ok", "reason": None}
+    codes = " · ".join(judged.get("reasons") or []) or "사유 없음"
+    detail = " · ".join(str(text) for text in (judged.get("read_detail"), judged.get("write_detail"), judged.get("purchase_detail")) if text)
+    return {**_not_run(f"관측 근거가 부족하다({codes}){' — ' + detail if detail else ''}"), "codes": list(judged.get("reasons") or [])}
+
+
+def main_evidence(main_root: Any, proof: Mapping[str, Any] | None, history_raw: Mapping[str, Any] | None) -> dict[str, Any]:
+    """본선 전체가 빠짐없이 읽혔고(계보 대조), 어느 실행에서도 기록 거부가 없었으며, 구매가 관측되는 세계인가.
+
+    읽기 근거는 마지막 실행에서 부모 사슬을 따라 대조한 결과(`rs.verify_event_run`)이고, 쓰기 근거는 본선 루트의 실행 기록 전부다
+    — 한 실행이라도 거부가 있거나 읽지 못하면 그 뒤의 날짜별 구매를 확정하지 않는다.
+    """
+    from src.measurement import sink
+
+    if not isinstance(proof, Mapping) or proof.get("status") != "ok":
+        why = (proof or {}).get("reason") if isinstance(proof, Mapping) else None
+        return _not_run(f"본선 이벤트를 빠짐없이 읽었다는 근거가 없다 — {why or '읽기 대조를 하지 못했다'}")
+    try:
+        records = sink.run_records(main_root)
+    except Exception as error:  # noqa: BLE001
+        return _not_run(f"본선의 실행 기록을 읽지 못했다 — {type(error).__name__}: {error}")
+    if not records:
+        return _not_run("본선의 실행 기록이 없다 — 기록이 거부 없이 쓰였는지 알 수 없다")
+    unknown = [r for r in records if not isinstance(r, Mapping) or "unreadable" in r or type(r.get("rejected")) is not int or r["rejected"] < 0]
+    if unknown:
+        return _not_run(f"본선의 실행 기록 {len(unknown)}건을 읽지 못해 기록 거부 여부를 알 수 없다")
+    rejected = sum(r["rejected"] for r in records)
+    if rejected > 0:
+        return _not_run(f"본선에 기록이 거부된 이벤트가 {rejected:,}건 있다 — 날짜별 구매를 확정하지 않는다")
+    generated, detail = rs.purchase_generated(history_raw)
+    if generated is not True:
+        return _not_run(f"이 세계에서 구매가 관측되는지 확인하지 못했다 — {detail}")
+    return {"status": "ok", "reason": None}
+
+
+def branch_series(events: Any, start: datetime, end: datetime, evidence: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """분기 하나의 이벤트 표에서 날짜별 · 고객별 구매를 뽑는다. 못 뽑으면 사유.
+
+    ``evidence``(`window_evidence`)가 ``ok`` 가 아니면 뽑지 않는다 — 근거가 부족한 창의 빈 날 · 빈 고객을 0 으로 확정하지 않는다."""
+    if evidence is None or evidence.get("status") != "ok":
+        return _not_run((evidence or {}).get("reason") or "이 분기의 관측 근거를 확인하지 않았다")
     if events is None:
         return _not_run("이 분기의 이벤트 표를 읽지 못했다")
     try:
@@ -66,8 +121,13 @@ def covered_until(steps: list[Mapping[str, Any]]) -> str | None:
     return None
 
 
-def main_segment(events: Any, world: Mapping[str, Any], at: datetime) -> dict[str, Any]:
-    """본선의 날짜별 구매 — 지난 자동 실험이 실은 곳부터 ``at`` 까지."""
+def main_segment(events: Any, world: Mapping[str, Any], at: datetime, evidence: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """본선의 날짜별 구매 — 지난 자동 실험이 **확인해** 실은 곳부터 ``at`` 까지.
+
+    ``evidence``(`main_evidence`)가 ``ok`` 가 아니면 싣지 않고 사유를 남긴다. 그 구간은 실은 것으로 치지 않으므로(`covered_until`)
+    근거가 갖춰진 다음 자동 실험이 같은 날짜들을 다시 싣는다."""
+    if evidence is None or evidence.get("status") != "ok":
+        return _not_run((evidence or {}).get("reason") or "본선의 관측 근거를 확인하지 않았다")
     try:
         since = covered_until(world.get("steps", [])) or world["timeline"]["start"]
         start = lab.parse_stamp(since)
@@ -118,9 +178,11 @@ def customer_view(series: Mapping[str, Any], pick: str | None, plan: Mapping[str
 
 
 def build(world: Mapping[str, Any], events: Any, at: datetime, end: datetime, series: Mapping[str, Any], pick: str | None,
-          plans: Mapping[str, Mapping[str, str]], rows: list[Mapping[str, Any]] | None = None) -> dict[str, Any]:
-    """자동 실험 단계에 실을 ``timeline`` — 세 칸 각각이 자기 상태와 사유를 가진다. ``rows`` 는 그 단계의 전략 줄(창 지표 대조용)."""
+          plans: Mapping[str, Mapping[str, str]], rows: list[Mapping[str, Any]] | None = None,
+          evidence: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """자동 실험 단계에 실을 ``timeline`` — 세 칸 각각이 자기 상태와 사유를 가진다. ``rows`` 는 그 단계의 전략 줄(창 지표 대조용),
+    ``evidence`` 는 본선의 관측 근거(`main_evidence`)다 — 분기의 근거는 ``series`` 를 만들 때 이미 걸렸다."""
     mine = next((row for row in rows or [] if row.get("id") == pick), None) or {}
     window_revenue = lab.ok_value((mine.get("metrics") or {}).get("revenue"))
-    return {"note": NOTE, "main": main_segment(events, world, at), "preview": preview(series, pick, at, end, window_revenue),
+    return {"note": NOTE, "main": main_segment(events, world, at, evidence), "preview": preview(series, pick, at, end, window_revenue),
             "customers": customer_view(series, pick, plans.get(pick) if pick else None)}

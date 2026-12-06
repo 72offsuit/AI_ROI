@@ -206,9 +206,8 @@ export function WorldTimeline({ steps, ledger, worldNow, stage }: { steps: LabSt
   const line = worldTimeline(steps, ledger, worldNow);
   const total = line.days.length;
   const at = (index: number) => `${(index / total) * 100}%`;
-  // 결정을 처음 적용한 날의 자리 — 그날부터의 막대를 다른 색으로 그린다(표시선들 가운데 가장 앞의 것)
-  let firstApplied: number | null = null;
-  for (const m of line.markers) if (m.index >= 0 && (firstApplied === null || m.index < firstApplied)) firstApplied = m.index;
+  // 결정을 처음 적용한 날의 자리 — 그날부터의 막대를 다른 색으로 그린다. 번호가 붙은 결정만 센다(직접 진행한 구간은 색을 바꾸지 않는다)
+  const firstApplied = line.appliedFrom;
   const ticks = monthTicks(line.days);
   const pending = explores[explores.length - 1];
   const waiting = typeof worldNow === "string" && pending.at === worldNow && steps[steps.length - 1] === pending ? pendingRow(pending) : null;
@@ -288,6 +287,7 @@ export function WorldTimeline({ steps, ledger, worldNow, stage }: { steps: LabSt
               <li><span aria-hidden="true" className="mr-xs inline-block h-3 w-3 rounded-sm bg-primary align-middle opacity-40" />미리 본 구간 — 고른 방법({strategyTitle(previewBlock?.strategy)})의 평행 세계, 아직 적용 전</li>
             )}
             <li><span aria-hidden="true" className="mr-xs inline-block h-3 w-px bg-text align-middle" />번호 선 — 그날 결정을 적용했습니다</li>
+            {line.manual ? <li><span aria-hidden="true" className="mr-xs inline-block h-3 w-px bg-text align-middle" />「직접」 선 — 결정 기록 없이 직접 실험에서 진행한 구간입니다(막대 색은 바꾸지 않습니다)</li> : null}
           </ul>
           {line.preview === null || previewBlock === undefined ? null : (
             <p className="text-body-sm text-text">
@@ -325,7 +325,7 @@ export function WorldTimeline({ steps, ledger, worldNow, stage }: { steps: LabSt
         </div>
       )}
       <p className="text-body-sm text-text-secondary" role="note">
-        <Txt text={pending.timeline?.note ?? explores.find((s) => s.timeline?.note)?.timeline?.note} /> 번호가 없는 선은 직접 실험에서 진행한 구간입니다.
+        <Txt text={pending.timeline?.note ?? explores.find((s) => s.timeline?.note)?.timeline?.note} />
       </p>
     </Section>
   );

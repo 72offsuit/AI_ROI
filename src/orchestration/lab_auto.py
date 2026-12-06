@@ -140,7 +140,8 @@ def run_branch(world_id: str, index: int, attempt: str, tag: str, strategy: str,
     churn = lab.churn_rate_in(point["events"], root, point["at"], days, summary, raw, main_proof, point["eligible"], keep=kept)
     outcomes = churn.pop("outcomes")
     if series is not None:
-        series[strategy] = lab_timeline.branch_series(kept.get("events"), point["at"], summary.end)
+        series[strategy] = lab_timeline.branch_series(kept.get("events"), point["at"], summary.end,
+                                                      lab_timeline.window_evidence(point["at"], days, kept.get("observation")))
     entry.update(status="ok", reason=None, end=lab.iso(summary.end), event_count=summary.event_count,
                  metrics={k: metrics[k] for k in ("revenue", "contribution_profit", "marketing_cost")}, churn_rate=churn)
     return entry, outcomes, dict(assignments)
@@ -535,7 +536,8 @@ def explore(world_id: str, job: lab.Job, board: Board, days: int) -> dict[str, A
                                                  "return_per_won": "(이 방법의 이익 − 아무것도 하지 않았을 때의 이익) ÷ 쓴 마케팅비"}},
             "decision": decision, "targets": targets,
             # 날짜별 구매 · 미리 본 다음 구간 · 고객별 두 세계 비교 — 못 만들어도 실험은 남는다(칸마다 자기 상태와 사유)
-            "timeline": lab_timeline.build(world, point["events"], at, at + timedelta(days=days), series, decision.get("pick"), plans, rows),
+            "timeline": lab_timeline.build(world, point["events"], at, at + timedelta(days=days), series, decision.get("pick"), plans, rows,
+                                           lab_timeline.main_evidence(point["main_root"], main_proof, point.get("history_raw"))),
             "attempt": attempt, "models": point["models"], "portfolio": "standard-v1",
             "world_advanced": False, "measure": lab.MEASURE_NOTE, "created_at": lab.now_iso(), "seconds": round(time.time() - t0, 1),
         }

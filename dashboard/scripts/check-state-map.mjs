@@ -1466,6 +1466,12 @@ ok("timeline: days are joined in step order, a day without an amount stays null,
   // 직접 진행한 구간은 번호 없는 선이다
   const manual = worldTimeline([...steps.slice(0, 2), { index: 2, kind: "advance", at: t(3), end: t(5) }, steps[3]], null, t(5));
   assert.deepEqual(manual.markers.map((m) => [m.number, m.index]), [[null, 2]]);
+  // 직접 진행한 구간은 선은 긋되 「결정을 적용한 날」 색을 시작하지 않는다(#383 리뷰) — 색은 번호가 붙은 첫 결정부터다
+  assert.deepEqual([manual.appliedFrom, manual.manual], [null, true], "결정 기록이 없는 진행을 결정 적용으로 칠한다");
+  assert.deepEqual([line.appliedFrom, line.manual], [2, false]);
+  const mixed = worldTimeline([steps[0], steps[1], { index: 2, kind: "advance", at: t(3), end: t(5) }, steps[3], { index: 4, kind: "advance", at: t(5), end: t(7), decided: { from_step: 3, advance_step: 4, applied: "S4" } },
+    { index: 5, kind: "explore", at: t(7), timeline: { main: seg(t(5), t(7), [day("2026-01-05", 90), day("2026-01-06", 10)], 90) }, decision: { pick: "S3" } }], null, t(7));
+  assert.deepEqual([mixed.markers.map((m) => [m.number, m.index]), mixed.appliedFrom, mixed.manual], [[[null, 2], [1, 4]], 4, true]);
   // 그 뒤의 자동 실험이 아직 없으면 그 구간의 날짜 기록도 아직 없다 — 선을 그릴 자리가 없고(-1), 화면은 기록이 뒤처졌다고 적는다
   const unseen = worldTimeline([...steps.slice(0, 2), { index: 2, kind: "advance", at: t(3), end: t(5) }], null, t(5));
   assert.deepEqual([unseen.markers.map((m) => m.index), unseen.behind], [[-1], true]);
@@ -1480,7 +1486,7 @@ ok("timeline: labels and order are read off the record — event names, month ti
   for (const odd of [null, 20260101, "어제"]) assert.equal(dayOf(odd), null);
   const days = ["2025-12-30", "2025-12-31", "2026-01-01", "2026-01-02", "2026-02-01"].map((date) => ({ date, orders: 1, revenue: 1, kind: "main" }));
   assert.deepEqual(monthTicks(days), [{ index: 0, label: "2025 · 12월" }, { index: 2, label: "2026 · 1월" }, { index: 4, label: "2월" }]);
-  assert.deepEqual([circled(1), circled(3), circled(21), circled(null)], ["①", "③", "21", "·"]);
+  assert.deepEqual([circled(1), circled(3), circled(21), circled(null)], ["①", "③", "21", "직접"]);
   assert.equal(loopStage("auto", "branches", true, false), "experiment");
   assert.equal(loopStage("cycle", "apply", true, false), "apply");
   assert.equal(loopStage("cycle", "branches", true, false), "experiment");
@@ -1498,6 +1504,7 @@ ok("timeline screens: bars not lines, missing days marked apart, sums and picks 
   assert.ok(chart.includes("previewBlock.revenue_total") && chart.includes("previewBlock.matches_window === false"), "미리 본 구간의 합을 엔진 값으로 보이지 않거나 구간 매출과 어긋난 것을 표시하지 않는다");
   assert.ok(chart.includes('role="note"') && chart.includes("timeline?.note"), "날짜별 막대가 순매출이고 이익이 아니라는 문장을 늘 보이지 않는다");
   assert.ok(!/<details/.test(chart), "타임라인의 주의 문장 · 결손 표시를 접는다(DG-11 · DG-14)");
+  assert.ok(chart.includes("const firstApplied = line.appliedFrom;") && chart.includes("line.manual ?") && chart.includes("결정 기록 없이 직접 실험에서 진행한 구간"), "직접 진행한 구간의 선을 결정처럼 칠하거나 뜻을 밝히지 않는다");
   const live = code.slice(code.indexOf("export function LiveHistory"), code.indexOf("export function RecordedEvents"));
   assert.ok(live.includes("history.days_done") && live.includes("history.events") && live.includes("history.weeks_total"), "만드는 동안의 날 수 · 건수 · 구간 수를 엔진 기록에서 읽지 않는다");
   assert.ok(live.includes("border-dashed"), "아직 살지 않은 주를 0 인 막대로 그린다");

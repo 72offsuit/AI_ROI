@@ -555,12 +555,15 @@ def churn_rate_in(events: Any, branch_root: Path, at: datetime, days: int, summa
                   main_proof: Mapping[str, Any], eligible: list[str], keep: dict[str, Any] | None = None) -> dict[str, Any]:
     """분기 창의 이탈률 — 학습과 같은 라벨 함수(`build_outcomes`)로, Eligible 고객 안에서 센다.
 
-    ``keep`` 을 주면 읽은 분기 이벤트 표를 ``keep["events"]`` 에 남긴다 — 타임라인(`lab_timeline`)이 같은 표를 다시 읽지 않게."""
+    ``keep`` 을 주면 읽은 분기 이벤트 표를 ``keep["events"]`` 에, 그 실행의 관측 근거를 ``keep["observation"]`` 에 남긴다 —
+    타임라인(`lab_timeline`)이 같은 표를 다시 읽지 않고, 근거가 부족한 표를 「구매 0」으로 읽지 않게."""
     try:
         proof = rs.verify_event_run(branch_root, summary.run_id)
         if proof.get("status") != "ok":
             proof = rs.verify_event_run(branch_root, summary.run_id, history_evidence=main_proof)
         observation = rs.outcome_observation(summary, branch_root, raw_metrics, proof)
+        if keep is not None:
+            keep["observation"] = observation      # 같은 실행의 읽기 · 쓰기 근거 — 표만으로는 「빠짐없이 관측됐다」를 말할 수 없다
         branch = rs.decision_fn("load_events")(branch_root)
         if keep is not None:
             keep["events"] = branch
@@ -786,7 +789,7 @@ def _decision_point(world: Mapping[str, Any], job: Job, conditions: Mapping[str,
     budget["c_rule_krw"] = c_rule
     budget["planning_krw"] = budget["krw"] if budget["mode"] == "explicit" else c_rule
     eligible = [cid for cid, flag in scores["eligible"].items() if flag] if "eligible" in scores else []
-    return {"main_root": main_root, "at": at, "events": events, "scores": scores, "prediction": prediction,
+    return {"main_root": main_root, "at": at, "events": events, "history_raw": history_raw, "scores": scores, "prediction": prediction,
             "costs": costs, "cost_source": cost_source, "budget": budget, "eligible": eligible, "models": models}
 
 

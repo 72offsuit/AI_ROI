@@ -17,6 +17,7 @@ if HAS_DEPS:
     from src.orchestration import lab, lab_timeline
 
 KST = timezone(timedelta(hours=9))
+OK = {"status": "ok", "reason": None}
 
 
 def day(n: int, hour: int = 0) -> datetime:
@@ -37,26 +38,26 @@ class MainSegment(unittest.TestCase):
         self.world = {"timeline": {"start": lab.iso(day(0))}, "steps": [{"index": 0, "kind": "create"}]}
 
     def test_first_experiment_covers_from_the_start(self):
-        got = lab_timeline.main_segment(self.events, self.world, day(3))
+        got = lab_timeline.main_segment(self.events, self.world, day(3), OK)
         self.assertEqual(got["status"], "ok")
         self.assertEqual((got["from"], got["to"]), (lab.iso(day(0)), lab.iso(day(3))))
         self.assertEqual([row["revenue"] for row in got["rows"]], [1000, 0, 3000])
         self.assertEqual((got["days"], got["revenue_max"], got["revenue_total"], got["orders_total"]), (3, 3000, 4000, 2))
 
     def test_later_experiment_continues_where_the_last_one_stopped(self):
-        first = lab_timeline.main_segment(self.events, self.world, day(3))
+        first = lab_timeline.main_segment(self.events, self.world, day(3), OK)
         world = {**self.world, "steps": [*self.world["steps"], {"index": 1, "kind": "explore", "timeline": {"main": first}},
                                          {"index": 2, "kind": "advance"}]}
-        got = lab_timeline.main_segment(self.events, world, day(5))
+        got = lab_timeline.main_segment(self.events, world, day(5), OK)
         self.assertEqual((got["from"], got["to"]), (lab.iso(day(3)), lab.iso(day(5))))
         self.assertEqual([row["date"] for row in got["rows"]], ["2026-01-04", "2026-01-05"])
 
     def test_a_failed_earlier_segment_is_not_trusted(self):
         world = {**self.world, "steps": [*self.world["steps"], {"index": 1, "kind": "explore", "timeline": {"main": {"status": "not_run", "to": lab.iso(day(3))}}}]}
-        self.assertEqual(lab_timeline.main_segment(self.events, world, day(5))["from"], lab.iso(day(0)))
+        self.assertEqual(lab_timeline.main_segment(self.events, world, day(5), OK)["from"], lab.iso(day(0)))
 
     def test_failure_is_a_reason_not_an_exception(self):
-        got = lab_timeline.main_segment(self.events.drop(columns=["order_amount"]), self.world, day(3))
+        got = lab_timeline.main_segment(self.events.drop(columns=["order_amount"]), self.world, day(3), OK)
         self.assertEqual(got["status"], "not_run")
         self.assertIn("order_amount", got["reason"])
 
@@ -66,7 +67,8 @@ class PreviewAndCustomers(unittest.TestCase):
     def setUp(self):
         sent = events([("purchase", day(0, 9), "C1", 9000), ("purchase", day(1, 9), "C3", 2000)])
         unsent = events([("purchase", day(1, 9), "C1", 4000), ("purchase", day(1, 9), "C3", 2000)])
-        self.series = {"S3": lab_timeline.branch_series(sent, day(0), day(2)), "S0": lab_timeline.branch_series(unsent, day(0), day(2))}
+        self.sent, self.unsent = sent, unsent
+        self.series = {"S3": lab_timeline.branch_series(sent, day(0), day(2), OK), "S0": lab_timeline.branch_series(unsent, day(0), day(2), OK)}
         self.plan = {"C1": "T2", "C2": "T3", "C3": "T0"}
 
     def test_preview_is_the_picked_strategys_branch(self):
@@ -102,17 +104,111 @@ class PreviewAndCustomers(unittest.TestCase):
             self.assertTrue(got["reason"])
 
     def test_branch_without_events_is_not_run(self):
-        self.assertEqual(lab_timeline.branch_series(None, day(0), day(2))["status"], "not_run")
+        self.assertEqual(lab_timeline.branch_series(None, day(0), day(2), OK)["status"], "not_run")
 
     def test_build_carries_three_blocks_each_with_a_status(self):
         world = {"timeline": {"start": lab.iso(day(-3))}, "steps": [{"index": 0, "kind": "create"}]}
         main = events([("purchase", day(-2, 9), "C1", 1000)])
         rows = [{"id": "S3", "metrics": {"revenue": {"status": "ok", "value": 11000.0, "reason": None}}}]
-        got = lab_timeline.build(world, main, day(0), day(2), self.series, "S3", {"S3": self.plan}, rows)
+        got = lab_timeline.build(world, main, day(0), day(2), self.series, "S3", {"S3": self.plan}, rows, OK)
         self.assertEqual([got[key]["status"] for key in ("main", "preview", "customers")], ["ok", "ok", "ok"])
         self.assertIs(got["preview"]["matches_window"], True)
         self.assertEqual(got["main"]["days"], 3)
         self.assertTrue(got["note"])
+
+
+def observed(start, end, *, rejected=0, read_complete=True, generated=True):
+    """관측 근거 — `rs.outcome_observation` 이 돌려주는 모양(같은 실행의 읽기 · 쓰기 기록)."""
+    return {"start": start, "end": end, "run_id": "run-1", "rejected": rejected, "write_detail": None, "read_complete": read_complete,
+            "read_detail": None if read_complete else "파일 2개 중 1개만 읽었다", "root": "/x", "purchase_generated": generated, "purchase_detail": None}
+
+
+@unittest.skipUnless(HAS_DEPS, "pandas · PyYAML 이 필요하다")
+class Evidence(unittest.TestCase):
+    """표에 줄이 없다는 것은 0 의 근거가 아니다 — 관측 근거가 부족한 창은 합 · 차이를 내지 않는다(#383 리뷰)."""
+
+    def setUp(self):
+        self.sent = events([("purchase", day(0, 9), "C1", 100)])
+        self.empty = events([])
+        self.plan = {"C1": "T2"}
+
+    def test_window_evidence_follows_the_observation_contract(self):
+        self.assertEqual(lab_timeline.window_evidence(day(0), 2, observed(day(0), day(2)))["status"], "ok")
+        unread = lab_timeline.window_evidence(day(0), 2, observed(day(0), day(2), read_complete=False))
+        self.assertEqual((unread["status"], unread["codes"]), ("not_run", ["EVENT_READ_INCOMPLETE_OR_UNKNOWN"]))
+        self.assertIn("1개만 읽었다", unread["reason"])
+        refused = lab_timeline.window_evidence(day(0), 2, observed(day(0), day(2), rejected=3))
+        self.assertIn("WRITE_REJECTED", refused["codes"])
+        self.assertEqual(lab_timeline.window_evidence(day(0), 2, None)["status"], "not_run")
+        short = lab_timeline.window_evidence(day(0), 2, observed(day(0), day(1)))        # 창을 다 관측하지 못했다
+        self.assertIn("LABEL_WINDOW_INCOMPLETE_OR_UNKNOWN", short["codes"])
+
+    def test_an_unproven_no_action_world_is_not_read_as_zero_purchases(self):
+        # 리뷰어의 반례: S0 분기의 읽기가 덜 됐는데 빈 표를 「구매 0」으로 읽어 +100원 · 더 산 고객 1명이 나왔다
+        bad = lab_timeline.window_evidence(day(0), 2, observed(day(0), day(2), read_complete=False))
+        series = {"S3": lab_timeline.branch_series(self.sent, day(0), day(2), OK), "S0": lab_timeline.branch_series(self.empty, day(0), day(2), bad)}
+        self.assertEqual(series["S0"]["status"], "not_run")
+        self.assertNotIn("daily", series["S0"])
+        got = lab_timeline.customer_view(series, "S3", self.plan)
+        self.assertEqual(got["status"], "not_run")
+        self.assertIn("S0", got["reason"])
+        self.assertIn("EVENT_READ_INCOMPLETE_OR_UNKNOWN", got["reason"])
+        for key in ("bought_more", "revenue_difference", "rows"):
+            self.assertNotIn(key, got)
+
+    def test_a_picked_world_with_rejected_writes_gives_no_preview_and_no_match(self):
+        bad = lab_timeline.window_evidence(day(0), 2, observed(day(0), day(2), rejected=1))
+        series = {"S3": lab_timeline.branch_series(self.empty, day(0), day(2), bad), "S0": lab_timeline.branch_series(self.empty, day(0), day(2), OK)}
+        got = lab_timeline.preview(series, "S3", day(0), day(2), 0.0)
+        self.assertEqual(got["status"], "not_run")
+        self.assertIn("WRITE_REJECTED", got["reason"])
+        self.assertNotIn("matches_window", got)                   # 같은 기록에서 나온 합이 같다는 것은 근거가 아니다
+        self.assertEqual(lab_timeline.customer_view(series, "S3", self.plan)["status"], "not_run")
+
+    def test_a_fully_observed_empty_window_is_a_measured_zero(self):
+        series = {"S3": lab_timeline.branch_series(self.sent, day(0), day(2), OK), "S0": lab_timeline.branch_series(self.empty, day(0), day(2), OK)}
+        self.assertEqual([row["revenue"] for row in series["S0"]["daily"]], [0, 0])
+        got = lab_timeline.customer_view(series, "S3", self.plan)
+        self.assertEqual((got["status"], got["bought_more"], got["revenue_difference"]), ("ok", 1, 100))
+
+    def test_no_evidence_given_means_nothing_is_drawn(self):
+        self.assertEqual(lab_timeline.branch_series(self.sent, day(0), day(2))["status"], "not_run")
+        world = {"timeline": {"start": lab.iso(day(0))}, "steps": [{"index": 0, "kind": "create"}]}
+        self.assertEqual(lab_timeline.main_segment(self.sent, world, day(2))["status"], "not_run")
+
+    def test_an_unproven_main_segment_is_not_counted_as_recorded_and_is_read_again_later(self):
+        # 리뷰어의 반례: 읽기 근거가 실패한 빈 구간을 0 으로 저장해, 뒤에 자료가 돌아와도 그 구간을 건너뛰었다
+        world = {"timeline": {"start": lab.iso(day(0))}, "steps": [{"index": 0, "kind": "create"}]}
+        first = lab_timeline.main_segment(self.empty, world, day(2), {"status": "not_run", "reason": "본선 이벤트를 빠짐없이 읽었다는 근거가 없다"})
+        self.assertEqual(first["status"], "not_run")
+        self.assertNotIn("rows", first)
+        later = {**world, "steps": [*world["steps"], {"index": 1, "kind": "explore", "timeline": {"main": first}}]}
+        recovered = events([("purchase", day(1, 9), "C1", 120)])
+        again = lab_timeline.main_segment(recovered, later, day(4), OK)
+        self.assertEqual((again["status"], again["from"]), ("ok", lab.iso(day(0))))      # 처음 날짜부터 다시 싣는다
+        self.assertEqual([row["revenue"] for row in again["rows"]], [0, 120, 0, 0])
+
+    def test_main_evidence_needs_a_read_proof_no_rejects_and_observable_purchases(self):
+        records = [{"run_id": "a", "rejected": 0}, {"run_id": "b", "rejected": 0}]
+        proof = {"status": "ok", "run_id": "b"}
+        with mock.patch("src.measurement.sink.run_records", return_value=records), \
+             mock.patch.object(lab_timeline.rs, "purchase_generated", return_value=(True, "")):
+            self.assertEqual(lab_timeline.main_evidence("/x", proof, {})["status"], "ok")
+            self.assertEqual(lab_timeline.main_evidence("/x", {"status": "not_run", "reason": "파일 수가 다르다"}, {})["status"], "not_run")
+            self.assertIn("파일 수가 다르다", lab_timeline.main_evidence("/x", {"status": "not_run", "reason": "파일 수가 다르다"}, {})["reason"])
+            self.assertEqual(lab_timeline.main_evidence("/x", None, {})["status"], "not_run")
+        with mock.patch("src.measurement.sink.run_records", return_value=[*records, {"run_id": "c", "rejected": 2}]), \
+             mock.patch.object(lab_timeline.rs, "purchase_generated", return_value=(True, "")):
+            self.assertIn("거부", lab_timeline.main_evidence("/x", proof, {})["reason"])
+        with mock.patch("src.measurement.sink.run_records", return_value=[*records, {"run_id": "c", "unreadable": "x"}]), \
+             mock.patch.object(lab_timeline.rs, "purchase_generated", return_value=(True, "")):
+            self.assertEqual(lab_timeline.main_evidence("/x", proof, {})["status"], "not_run")
+        with mock.patch("src.measurement.sink.run_records", return_value=[]), \
+             mock.patch.object(lab_timeline.rs, "purchase_generated", return_value=(True, "")):
+            self.assertEqual(lab_timeline.main_evidence("/x", proof, {})["status"], "not_run")
+        with mock.patch("src.measurement.sink.run_records", return_value=records), \
+             mock.patch.object(lab_timeline.rs, "purchase_generated", return_value=(None, "sim.metrics 를 얻지 못했다")):
+            self.assertIn("sim.metrics", lab_timeline.main_evidence("/x", proof, {})["reason"])
 
 
 class FakeSim:
