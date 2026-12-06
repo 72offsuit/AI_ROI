@@ -139,6 +139,10 @@ export interface LabStep {
   // create
   customers?: number;
   event_count?: number;
+  /** create: the past as it was recorded, stretch by stretch — the same rows the progress screen showed while it ran. */
+  weeks?: LabWeek[];
+  /** explore: days of purchases, the previewed next stretch, and the picked strategy's customers in two worlds. */
+  timeline?: LabTimelineBlock;
   metrics?: {
     revenue?: LabMetric;
     contribution_profit?: LabMetric;
@@ -259,6 +263,101 @@ export interface LabJobProgress {
   branches?: { total?: number; done?: string[]; current?: string | null };
   /** `cycle` only: the chosen strategy was applied and recorded as this step — written before the next experiment starts. */
   applied?: { step?: number; strategy?: string; at?: string; end?: string; days?: number };
+  /** While a world is being made: customers created and the past recorded so far, week by week. Sums are the engine's. */
+  history?: LabHistoryProgress;
+}
+
+/** One stretch of simulated time the engine recorded in one go while making a world (a week; the first may be shorter). */
+export interface LabWeek {
+  start?: string;
+  end?: string;
+  days?: number;
+  events?: number;
+}
+
+export interface LabHistoryProgress {
+  customers?: number;
+  days_total?: number;
+  days_done?: number;
+  events?: number;
+  /** How many stretches the engine planned — the screen draws that many slots and fills them as they finish. */
+  weeks_total?: number;
+  weeks?: LabWeek[];
+  /** Events recorded so far by type — counted from the recorded days and checked against each stretch's own count. */
+  by_type?: { status?: string; reason?: string | null; counts?: Record<string, number | null> | null };
+}
+
+/** One day of observed purchases. `revenue` is null when a purchase that day had no amount — it is never drawn as 0. */
+export interface LabDayRow {
+  date?: string;
+  orders?: number;
+  revenue?: number | null;
+}
+
+/** A run of days with the engine's own totals. `status` other than "ok" means there are no rows, and `reason` says why. */
+export interface LabDaySeries {
+  status?: string;
+  reason?: string | null;
+  from?: string;
+  to?: string;
+  rows?: LabDayRow[];
+  days?: number;
+  days_without_amount?: number;
+  revenue_max?: number | null;
+  revenue_total?: number | null;
+  orders_total?: number | null;
+  /** preview only */
+  strategy?: string;
+  /** preview only: the branch's own window revenue, and whether the days add up to it (null = could not be compared). */
+  window_revenue?: number | null;
+  matches_window?: boolean | null;
+  note?: string;
+}
+
+export interface LabCustomerPair {
+  customer_id?: string;
+  treatment?: string;
+  orders_with?: number;
+  orders_without?: number;
+  revenue_with?: number;
+  revenue_without?: number;
+  difference?: number;
+}
+
+/** The customers the picked strategy sent something to, seen in two worlds: the one where it was sent and the one where nothing was. */
+export interface LabCustomerWorlds {
+  status?: string;
+  reason?: string | null;
+  strategy?: string;
+  against?: string;
+  n_targeted?: number;
+  buyers_with?: number;
+  buyers_without?: number;
+  orders_with?: number;
+  orders_without?: number;
+  bought_more?: number;
+  bought_same?: number;
+  bought_less?: number;
+  amount_unknown?: number;
+  revenue_with?: number | null;
+  revenue_without?: number | null;
+  revenue_difference?: number | null;
+  revenue_reason?: string | null;
+  others?: { n_with_purchases?: number; changed?: number };
+  rows?: LabCustomerPair[];
+  rows_order?: string;
+  row_scale?: number | null;
+  note?: string;
+}
+
+/** What an automatic experiment adds to the world's timeline (`step.timeline`). Each block has its own status. */
+export interface LabTimelineBlock {
+  note?: string;
+  /** The main line's days since the last experiment's record (the first one starts at the world's beginning). */
+  main?: LabDaySeries;
+  /** The next stretch as the picked strategy's parallel world ran it — before any decision. */
+  preview?: LabDaySeries;
+  customers?: LabCustomerWorlds;
 }
 
 export interface LabJob {

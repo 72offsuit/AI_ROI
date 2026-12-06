@@ -24,6 +24,7 @@ import {
 } from "../src/lib/format/metric.ts";
 import { fmtId, fmtPp, fmtSigned, fmtStamp, outcomeName } from "../src/lib/format/sprint.ts";
 import { strategyGloss } from "../src/lib/format/sprint-strategy.ts";
+import { LOOP, circled, dayOf, eventOrder, eventWord, loopStage, monthTicks, worldTimeline } from "../src/lib/format/lab-timeline.ts";
 import { AUTO_SIZES, autoEstimate, churnModelTitle, isComparison, jobActive, jobNotice, pendingDecision, phaseWord, restoreConditions, ruleSentence, stepTitle, strategyPlain, strategyShort, strategyTitle, strategyWho, verdictMark, verdictWords } from "../src/lib/format/lab.ts";
 import { resolveFolder, resolvePython } from "../src/lib/lab/paths.ts";
 import { autoBriefFor, labEnabledFor } from "../src/lib/lab/enabled.ts";
@@ -1299,6 +1300,94 @@ ok("auto briefing: asked without a click only when the key is in the server's en
     const code = codeOnly(rel);
     assert.ok(!/ANTHROPIC_API_KEY\s*[}`]|\{\s*process\.env\.ANTHROPIC_API_KEY/.test(code), `${rel} 가 키 값을 화면 · 응답에 싣는다`);
   }
+});
+
+ok("timeline: days are joined in step order, a day without an amount stays null, and nothing is added up on screen", () => {
+  const day = (date, revenue, orders = 1) => ({ date, orders, revenue });
+  const seg = (from, to, rows, max) => ({ status: "ok", reason: null, from, to, rows, revenue_max: max });
+  const t = (d) => `2026-01-0${d}T00:00:00+09:00`;
+  const steps = [
+    { index: 0, kind: "create", at: t(1), end: t(3) },
+    { index: 1, kind: "explore", at: t(3), timeline: { note: "n", main: seg(t(1), t(3), [day("2026-01-01", 100), day("2026-01-02", null)], 100), preview: seg(t(3), t(5), [day("2026-01-03", 70), day("2026-01-04", 80)], 80) }, decision: { pick: "S3" } },
+    { index: 2, kind: "advance", at: t(3), end: t(5), decided: { from_step: 1, advance_step: 2, applied: "S3" } },
+    { index: 3, kind: "explore", at: t(5), timeline: { main: seg(t(3), t(5), [day("2026-01-03", 70), day("2026-01-04", 300)], 300), preview: { ...seg(t(5), t(7), [day("2026-01-05", 90), day("2026-01-06", 0, 0)], 90), strategy: "S4" } }, decision: { pick: "S4" } },
+  ];
+  const ledger = { entries: [{ advance_step: 2, applied: "S3", measured: { n_targeted: 7 } }] };
+  const line = worldTimeline(steps, ledger, t(5));
+  assert.deepEqual(line.days.map((d) => [d.date, d.revenue, d.kind]), [
+    ["2026-01-01", 100, "main"], ["2026-01-02", null, "main"], ["2026-01-03", 70, "main"], ["2026-01-04", 300, "main"], ["2026-01-05", 90, "preview"], ["2026-01-06", 0, "preview"],
+  ]);
+  assert.equal(line.mainDays, 4);
+  assert.deepEqual([line.from, line.to, line.scale, line.behind], [t(1), t(5), 300, false]);
+  assert.deepEqual(line.unknownDates, ["2026-01-02"], "금액이 빈 날을 0 으로 읽거나 빠뜨린다");
+  assert.equal(line.days[5].revenue, 0, "측정된 0 을 결손으로 읽는다");
+  assert.deepEqual(line.markers.map((m) => [m.number, m.index, m.date, m.entry?.measured?.n_targeted, m.source?.index]), [[1, 2, "2026-01-03", 7, 1]]);
+  assert.equal(line.preview?.index, 3);
+  assert.deepEqual([line.problems, line.gaps], [[], []]);
+  // 결정이 적용된 뒤에는 지난 실험의 미리 보기를 잇지 않는다 — 본선의 실제 기록이 그 자리에 있다
+  assert.equal(worldTimeline(steps.slice(0, 3), ledger, t(5)).preview, null);
+  assert.equal(worldTimeline(steps.slice(0, 3), ledger, t(5)).behind, true, "본선이 기록보다 앞서 있는 것을 알리지 않는다");
+  // 만들지 못한 조각은 줄을 보태지 않고 사유를 남긴다. 이어지지 않는 조각은 그렇게 적는다
+  const broken = [steps[0], { index: 1, kind: "explore", at: t(3), timeline: { main: { status: "not_run", reason: "이벤트 표를 읽지 못했다" } }, decision: { pick: "S3" } }];
+  const b = worldTimeline(broken, null, t(3));
+  assert.equal(b.days.length, 0);
+  assert.equal(b.problems[0].reason, "이벤트 표를 읽지 못했다");
+  const gapped = [steps[1], { ...steps[3], timeline: { main: seg(t(4), t(5), [day("2026-01-04", 300)], 300) } }];
+  assert.deepEqual(worldTimeline(gapped, null, t(5)).gaps, [{ after: t(3), next: t(4) }]);
+  assert.equal(worldTimeline([{ index: 0, kind: "create" }, { index: 1, kind: "explore", at: t(3) }], null, t(3)).days.length, 0, "타임라인 기록이 없는 옛 실험에서 줄을 지어낸다");
+  // 직접 진행한 구간은 번호 없는 선이다
+  const manual = worldTimeline([...steps.slice(0, 2), { index: 2, kind: "advance", at: t(3), end: t(5) }, steps[3]], null, t(5));
+  assert.deepEqual(manual.markers.map((m) => [m.number, m.index]), [[null, 2]]);
+  // 그 뒤의 자동 실험이 아직 없으면 그 구간의 날짜 기록도 아직 없다 — 선을 그릴 자리가 없고(-1), 화면은 기록이 뒤처졌다고 적는다
+  const unseen = worldTimeline([...steps.slice(0, 2), { index: 2, kind: "advance", at: t(3), end: t(5) }], null, t(5));
+  assert.deepEqual([unseen.markers.map((m) => m.index), unseen.behind], [[-1], true]);
+  for (const odd of [null, undefined, "x"]) assert.equal(worldTimeline(odd, null, null).days.length, 0);
+});
+ok("timeline: labels and order are read off the record — event names, month ticks, numbers, the loop's stage", () => {
+  assert.equal(eventWord("purchase"), "구매");
+  assert.equal(eventWord("new_kind"), "new_kind", "모르는 이벤트 이름을 바꾸거나 숨긴다");
+  assert.deepEqual(eventOrder(["search", "new_kind", "purchase", "session_start"]), ["session_start", "search", "purchase", "new_kind"]);
+  assert.equal(eventOrder(["purchase", "x", "y"]).length, 3, "표시 순서를 정하다 이름을 빠뜨린다");
+  assert.equal(dayOf("2026-01-01T00:00:00+09:00"), "2026-01-01");
+  for (const odd of [null, 20260101, "어제"]) assert.equal(dayOf(odd), null);
+  const days = ["2025-12-30", "2025-12-31", "2026-01-01", "2026-01-02", "2026-02-01"].map((date) => ({ date, orders: 1, revenue: 1, kind: "main" }));
+  assert.deepEqual(monthTicks(days), [{ index: 0, label: "2025 · 12월" }, { index: 2, label: "2026 · 1월" }, { index: 4, label: "2월" }]);
+  assert.deepEqual([circled(1), circled(3), circled(21), circled(null)], ["①", "③", "21", "·"]);
+  assert.equal(loopStage("auto", "branches", true, false), "experiment");
+  assert.equal(loopStage("cycle", "apply", true, false), "apply");
+  assert.equal(loopStage("cycle", "branches", true, false), "experiment");
+  assert.equal(loopStage(null, undefined, false, true), "decide");
+  assert.equal(loopStage(null, undefined, false, false), "idle");
+  assert.deepEqual(LOOP.map((x) => x.key), ["experiment", "decide", "apply"]);
+});
+ok("timeline screens: bars not lines, missing days marked apart, sums and picks are the engine's, caveats always visible", () => {
+  const code = codeOnly("../src/components/lab/timeline.tsx");
+  assert.ok(!/<(path|polyline|line)\b/.test(code), "시간을 선으로 잇는다(DG-19)");
+  assert.ok(!/\.reduce\(/.test(code) && !/\+=\s*(day|week|row)\./.test(code), "화면이 날짜 · 주 · 고객의 값을 더한다(DG-3)");
+  const chart = code.slice(code.indexOf("export function WorldTimeline"), code.indexOf("function PairBar"));
+  assert.ok(chart.includes("day.revenue === null || line.scale === null") && chart.includes('className="fill-(--obs-notrun-border)"'), "금액이 빈 날을 높이 0 인 막대로 그린다");
+  assert.ok(chart.includes("line.unknownDates.join") && chart.includes("line.problems.map") && chart.includes("line.gaps.map"), "빈 날 · 만들지 못한 조각 · 끊긴 기록을 적지 않는다");
+  assert.ok(chart.includes("previewBlock.revenue_total") && chart.includes("previewBlock.matches_window === false"), "미리 본 구간의 합을 엔진 값으로 보이지 않거나 구간 매출과 어긋난 것을 표시하지 않는다");
+  assert.ok(chart.includes('role="note"') && chart.includes("timeline?.note"), "날짜별 막대가 순매출이고 이익이 아니라는 문장을 늘 보이지 않는다");
+  assert.ok(!/<details/.test(chart), "타임라인의 주의 문장 · 결손 표시를 접는다(DG-11 · DG-14)");
+  const live = code.slice(code.indexOf("export function LiveHistory"), code.indexOf("export function RecordedEvents"));
+  assert.ok(live.includes("history.days_done") && live.includes("history.events") && live.includes("history.weeks_total"), "만드는 동안의 날 수 · 건수 · 구간 수를 엔진 기록에서 읽지 않는다");
+  assert.ok(live.includes("border-dashed"), "아직 살지 않은 주를 0 인 막대로 그린다");
+  const events = code.slice(code.indexOf("export function RecordedEvents"), code.indexOf("export function LoopStrip"));
+  assert.ok(events.includes('live.status !== "ok"') && events.includes("live.reason"), "종류별 건수를 세지 못했을 때 사유를 보이지 않는다");
+  const people = code.slice(code.indexOf("export function CustomerWorlds"));
+  assert.ok(people.includes('view.status !== "ok"') && people.includes("view.reason"), "고객별 비교를 만들지 못했을 때 사유를 보이지 않는다");
+  for (const key of ["view.buyers_with", "view.buyers_without", "view.bought_more", "view.bought_same", "view.bought_less", "view.revenue_difference", "view.rows_order", "view.others?.changed", "view.amount_unknown", "view.revenue_reason"]) {
+    assert.ok(people.includes(key), `고객별 비교가 엔진의 ${key} 를 읽지 않는다`);
+  }
+  assert.ok(people.includes("view.note") && people.includes('role="note"'), "두 세계 비교가 가상 고객이라 가능하다는 문장을 늘 보이지 않는다");
+  assert.ok(!/<details/.test(people), "고객별 비교의 주의 문장을 접는다");
+  assert.ok(!/권장|추천|권고/.test(code), "타임라인 화면이 권장 · 추천이라고 말한다");
+  const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
+  assert.ok(page.includes("<WorldTimeline steps={steps} ledger={world.ledger}") && page.includes("<CustomerWorlds step={pending} />"), "세계 화면이 타임라인 · 고객별 비교를 보이지 않는다");
+  assert.ok(page.indexOf("<DecisionHero") < page.indexOf("{timeline}"), "결론(결정 카드)보다 타임라인을 먼저 보인다");
+  const auto = codeOnly("../src/components/lab/auto.tsx");
+  assert.ok(auto.includes("<LiveHistory history={job.progress?.history} />") && auto.includes("<RecordedEvents created={created} history={job.progress?.history} />"), "진행 화면이 생성 과정을 보이지 않는다");
 });
 
 console.log(`\n${passed} assertions passed.`);

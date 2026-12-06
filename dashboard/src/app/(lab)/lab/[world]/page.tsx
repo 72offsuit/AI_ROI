@@ -13,11 +13,13 @@ import { notFound } from "next/navigation";
 import { isWorldId, loadJob, loadLatestAgent, loadWorld } from "@/lib/artifacts/lab";
 import type { LabStep } from "@/lib/artifacts/lab-types";
 import { LAB_ARMS, LAB_STRATEGIES, autoEstimate, jobActive, pendingDecision, restoreConditions, type RestoredConditions } from "@/lib/format/lab";
+import { loopStage } from "@/lib/format/lab-timeline";
 import { agentKeyPresent, autoBrief, labEnabled } from "@/lib/lab/run";
 import { fmtId, fmtInt, fmtStamp, isNum } from "@/lib/format/sprint";
 import { StateChip } from "@/components/StateChip";
 import { AutoProgress, BudgetScenarios, DecisionHero, DecisionLogLine, LedgerStrip, TargetList } from "@/components/lab/auto";
 import { AgentButton, AutoBrief, ExploreButton, JobWatcher, StepForm, type StepDefaults } from "@/components/lab/controls";
+import { CustomerWorlds, WorldTimeline } from "@/components/lab/timeline";
 import { AgentNote, JobBanner, LabHeader, LabNotice, StepCard, Timeline } from "@/components/lab/views";
 import { Fact, Section } from "@/components/sprint/SprintFrame";
 import { Txt, Val } from "@/components/sprint/Value";
@@ -144,6 +146,11 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
   );
   // 키가 없고 브리핑 기록도 없으면 이 절을 그리지 않는다 — 누를 수 없는 상자와 환경 변수 이름을 결정 화면에 두지 않는다.
   const briefShown = !(agent === null && keyless);
+  // 타임라인 — 날짜별 구매와 결정 표시선. 반복하는 흐름의 어디에 있는지는 진행 기록과 결정 대기 여부에서 읽는다(계산이 아니다).
+  const runningPhase = (job?.progress?.phases ?? []).find((phase) => phase.status === "running")?.key;
+  const timeline = (
+    <WorldTimeline steps={steps} ledger={world.ledger} worldNow={world.timeline?.now} stage={loopStage(job?.command, runningPhase, autoRunning, pending !== null)} />
+  );
   // 이 규모가 보통 얼마나 걸리는지 — 시작 화면의 표(같은 값)에서 읽는다. 표에 없는 규모는 적지 않는다.
   const estimate = job?.command === "auto" ? autoEstimate(world.config?.num_customers) : null;
   return (
@@ -167,7 +174,7 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
 
       <LedgerStrip ledger={world.ledger} />
 
-      {autoRunning && job !== null ? <AutoProgress job={job} estimate={estimate} /> : <JobBanner job={job} />}
+      {autoRunning && job !== null ? <AutoProgress job={job} estimate={estimate} created={steps.find((s) => s.kind === "create") ?? null} /> : <JobBanner job={job} />}
       {world.status === "failed" ? (
         <section className="rounded-lg border border-(--obs-notrun-border) bg-surface px-base py-md" role="alert">
           <StateChip state="violation" label="세계를 만들지 못했습니다" /> <Txt text={world.error} />
@@ -177,9 +184,11 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
       {pending !== null ? (
         <>
           <DecisionHero step={pending} worldId={worldId} canAct={ready && enabled} />
+          {timeline}
           {briefShown ? briefing : null}
           <BudgetScenarios step={pending} />
           <TargetList step={pending} />
+          <CustomerWorlds step={pending} />
         </>
       ) : running || world.status !== "ready" ? null : (
         <section className="flex flex-col gap-md rounded-lg border border-primary bg-surface p-lg">
@@ -192,6 +201,8 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
           {enabled ? <ExploreButton worldId={worldId} disabled={!ready} /> : <StateChip state="env_blocked" label="이 배치에서는 실험 제어가 꺼져 있습니다" />}
         </section>
       )}
+
+      {pending === null ? timeline : null}
 
       {explores.length === 0 ? null : (
         <Section title="지금까지의 결정" note="자동 실험마다 한 줄입니다. 최근 것이 위입니다.">
