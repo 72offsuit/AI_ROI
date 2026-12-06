@@ -22,6 +22,7 @@ import types
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 _DEPS = all(importlib.util.find_spec(name) is not None for name in ("numpy", "pandas"))
@@ -313,6 +314,35 @@ def _read(run_dir: Path, name: str) -> dict:
     return json.loads((run_dir / f"{name}.json").read_text(encoding="utf-8"))
 
 
+#: 정식 경제 입력의 관측 근거가 다 찬 기록(#366) — 창 · 쓰기 · 읽기.
+GATE_OK = {"status": "ok", "reason": None,
+           "observation": {"label_window_complete": True, "writing_complete": True, "read_complete": True}}
+#: 분기 창 주문 일부가 묶음에 없을 때 측정 계층이 내는 기여이익 — 최상위 기록은 ok 인 채다(#366 리뷰 P2).
+NO_COST_BASIS_PROFIT = {"status": "unavailable", "value": None, "reason_code": "NO_COST_BASIS",
+                        "reason_detail": "주문 1건의 원가 근거가 없다"}
+
+
+def _measured(profit: Any = 1_000.0, **top: Any) -> dict[str, Any]:
+    """측정 기록 — 기본은 정식 기여이익이 나오는 것(최상위 ok · 지표 ok). ``profit`` 에 지표 기록을 넘기면 그 지표로 바꾼다."""
+    metric = profit if isinstance(profit, dict) else {"status": "ok", "value": profit}
+    return {"status": "ok", "reason": None, **top, "metrics": {
+        "revenue": {"status": "ok", "value": 5_000.0},
+        "marketing_cost": {"status": "ok", "value": 0.0},
+        "contribution_profit": metric}}
+
+
+def _gate(**unmet: bool) -> dict[str, Any]:
+    """관측 근거 기록 — ``_gate(writing_complete=False)`` 처럼 막힌 근거만 넘긴다."""
+    observation = {**GATE_OK["observation"], **unmet}
+    ok = all(observation.values())
+    return {"status": "ok" if ok else "not_run", "reason": None if ok else "정식 경제 입력의 관측 근거 미충족",
+            "observation": observation}
+
+
+def _branch(economics: Any, gate: Any = GATE_OK) -> dict[str, Any]:
+    return {"measured_economics": economics, "economics_input_observation": gate}
+
+
 @unittest.skipUnless(_DEPS, _SKIP_REASON)
 class TestSprintWithFakeDecision(unittest.TestCase):
     """실제 시뮬레이터 + 가짜 의사결정 모듈로 전 구간이 돈다."""
@@ -535,6 +565,60 @@ class TestSprintWithFakeDecision(unittest.TestCase):
             self.assertEqual(record["metrics"]["marketing_cost"]["value"], metrics["measured_marketing_cost"])
             # COGS 를 뺐다 — 기여이익 < 매출
             self.assertLess(metrics["measured_contribution_profit"], metrics["measured_revenue"], strategy)
+
+    def test_branch_economics_stage_checks_every_branch(self) -> None:
+        """#366 — 분기가 다 돈 뒤 측정 기여이익 상태를 판정하는 단계가 있고, 전 분기 ok 면 ok 다. 요약 행에 측정 상태가 실린다."""
+        stages = _read(self.run_dir, "run_meta")["stages"]
+        names = [s["name"] for s in stages]
+        self.assertLess(names.index("strategy_S6"), names.index("branch_economics"))
+        self.assertEqual("ok", {s["name"]: s for s in stages}["branch_economics"]["status"])
+        comparison = _read(self.run_dir, "strategy_comparison")
+        self.assertEqual("ok", comparison["stages"]["branch_economics"]["status"])
+        for row in comparison["strategies"]:
+            self.assertEqual("ok", row["measured_economics_status"], row["id"])
+            self.assertIsNone(row["measured_economics_reason"], row["id"])
+            # 리뷰 P2 — 측정 기록의 최상위 상태와 따로, 정식 기여이익이 실제로 나왔는지를 싣는다
+            self.assertEqual("ok", row["measured_contribution_profit_status"], row["id"])
+            self.assertIsNone(row["measured_contribution_profit_reason"], row["id"])
+            self.assertEqual([], row["measured_contribution_profit_blocked_by"], row["id"])
+        for strategy, detail in comparison["strategy_details"].items():
+            for key in rs.MEASURED_KEYS:  # 정식 measured_* 와 그 판정은 한 벌이다
+                formal = detail["formal_measured"][key]
+                self.assertEqual("ok", formal["status"], (strategy, key))
+                self.assertEqual(detail["metrics"][f"measured_{key}"], formal["value"], (strategy, key))
+
+    def test_order_missing_from_bundle_is_not_a_pass(self) -> None:
+        """리뷰 P2 — 측정 계층이 실제로 낸 NO_COST_BASIS 기록: 최상위는 ok 로 감싸져도 정식 기여이익은 계산 불가다.
+
+        매출은 그대로 측정값이고(항목마다 따로 판정), ROI 요약의 증분이익은 None 이다.
+        """
+        from src.decision import roi
+
+        record = self._economics("S2")
+        missing = rs.measured_economics(Path(record["raw_root"]), self.base / "없는-묶음", datetime(2025, 5, 1).date())
+        entry = _branch({"status": "ok", "reason": None, **missing})
+        profit = rs.formal_measured(entry, "contribution_profit")
+        self.assertEqual(("not_run", None), (profit["status"], profit["value"]))
+        self.assertEqual(["metric:unavailable:NO_COST_BASIS"], profit["blocked_by"])
+        self.assertIn("contribution_profit unavailable/NO_COST_BASIS", profit["reason"])
+        revenue = rs.formal_measured(entry, "revenue")
+        self.assertEqual("ok", revenue["status"])
+        self.assertEqual(missing["metrics"]["revenue"]["value"], revenue["value"])
+
+        log = rs.StageLog()
+        with _quiet():
+            log.record("strategy_S2", "ok", None)
+        with self.assertRaises(rs.NotRun) as caught:
+            rs.check_branch_economics({"S2": entry}, log)
+        self.assertIn("S2 contribution_profit unavailable/NO_COST_BASIS", str(caught.exception))
+
+        details = _read(self.run_dir, "strategy_comparison")["strategy_details"]
+        ai = dict(details["S2"]["metrics"])
+        for key in rs.MEASURED_KEYS:
+            ai[f"measured_{key}"] = rs.formal_measured(entry, key)["value"]
+        row = roi.summarize_strategy(ai, details["S1"]["metrics"])
+        self.assertIsNone(row["incremental_profit_vs_S1"])
+        self.assertEqual("measured_revenue", row["basis"]["revenue"])  # 매출의 출처는 그대로 측정값이다
 
     def test_profit_is_not_a_constant_multiple_of_revenue(self) -> None:
         """EC-1 — COGS 가 원가율 곱이면 분기마다 기여이익률이 같아진다."""
@@ -897,6 +981,123 @@ class TestSprintWithoutDecision(unittest.TestCase):
 
 
 @unittest.skipUnless(_DEPS, _SKIP_REASON)
+class TestBranchEconomicsFailureIsVisible(unittest.TestCase):
+    """#366 — 분기 측정 기여이익이 예외로 실패하면(예: 교환 묶음을 쓰다 디스크가 가득 참) 단계 · 종료 코드 · 요약 행에 드러난다.
+
+    PR #365 1차 개발 세계 실행은 S5 기여이익이 없는데도 「28단계 ok · 종료 코드 0」이었다. 분기 자체는 지금처럼 끝까지 돈다.
+    """
+
+    def test_failed_branch_economics_fails_the_check_stage_and_the_exit_code(self) -> None:
+        failure = {"status": "failed", "reason": "SimulatorError: 교환 묶음을 쓰지 못했다: No space left on device"}
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            argv = ["--seed", "3", "--customers", "120", "--profile", "smoke", "--warmup-days", "60",
+                    "--out", str(base / "out"), "--results-root", str(base / "res"),
+                    "--run-id", "SP-test-econ-fail", "--realism-report", str(base / "없는-realism.json")]
+            blocked = {name: None for name in DECISION_MODULES}
+            with mock.patch.dict(sys.modules, blocked), \
+                    mock.patch.object(rs, "branch_economics", return_value=failure) as called, _quiet():
+                code = rs.main(argv)
+            self.assertTrue(called.called)
+            self.assertEqual(1, code)  # 전에는 0
+            run_dir = base / "res" / "sprint-v0" / "SP-test-econ-fail"
+            status = {s["name"]: s for s in _read(run_dir, "run_meta")["stages"]}
+            self.assertEqual("ok", status["strategy_S0"]["status"])  # 분기 단계는 멈추지 않았다
+            check = status["branch_economics"]
+            self.assertEqual("failed", check["status"])
+            self.assertIn("S0 failed", check["reason"])
+            self.assertIn("No space left on device", check["reason"])
+            comparison = _read(run_dir, "strategy_comparison")
+            self.assertEqual("failed", comparison["stages"]["branch_economics"]["status"])
+            row = next(r for r in comparison["strategies"] if r["id"] == "S0")
+            self.assertEqual("ok", row["status"])  # 행의 status 는 여전히 분기 단계의 것이다
+            self.assertEqual("failed", row["measured_economics_status"])
+            self.assertIn("No space left on device", row["measured_economics_reason"])
+            self.assertEqual("failed", row["measured_contribution_profit_status"])
+            self.assertEqual(["economics:failed"], row["measured_contribution_profit_blocked_by"])
+            details = comparison["strategy_details"]["S0"]
+            self.assertEqual(failure, details["measured_economics"])
+            self.assertIsNone(details["metrics"]["measured_contribution_profit"])  # 0 으로 채우지 않는다
+
+    def _run(self, base: Path, run_id: str, *patches: Any) -> tuple[int, dict[str, Any], dict[str, Any]]:
+        argv = ["--seed", "3", "--customers", "120", "--profile", "smoke", "--warmup-days", "60",
+                "--out", str(base / "out"), "--results-root", str(base / "res"),
+                "--run-id", run_id, "--realism-report", str(base / "없는-realism.json")]
+        blocked = {name: None for name in DECISION_MODULES}
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(sys.modules, blocked))
+            for patch in patches:
+                stack.enter_context(patch)
+            stack.enter_context(_quiet())
+            code = rs.main(argv)
+        run_dir = base / "res" / "sprint-v0" / run_id
+        status = {s["name"]: s for s in _read(run_dir, "run_meta")["stages"]}
+        return code, status, _read(run_dir, "strategy_comparison")
+
+    def test_unavailable_profit_metric_is_not_a_pass(self) -> None:
+        """리뷰 P2 — 측정 기록의 최상위는 ok 인데 기여이익 지표만 NO_COST_BASIS: 단계가 ok 로 남지 않고 사유가 실린다.
+
+        분기 창 주문 일부가 묶음에 없으면 DQ-09 · DQ-02b 는 통과한다(겹치는 주문만 대조, 중복 없음). 전에는
+        ``branch_economics=ok`` · 행의 ``measured_economics_status=ok`` 였다.
+        """
+        real = rs.branch_economics
+
+        def with_gap(raw_root: Path, end: Any) -> dict[str, Any]:
+            record = real(raw_root, end)
+            assert record["status"] == "ok", record.get("reason")
+            record["metrics"]["contribution_profit"] = dict(NO_COST_BASIS_PROFIT)
+            return record
+
+        with tempfile.TemporaryDirectory() as tmp:
+            code, status, comparison = self._run(
+                Path(tmp), "SP-test-econ-gap", mock.patch.object(rs, "branch_economics", side_effect=with_gap))
+            self.assertEqual(0, code)  # 단독 run_sprint 규약: 실패가 없으면 0 — full 의 3 은 src/main.py 가 단계 상태로 낸다
+            self.assertEqual("ok", status["strategy_S0"]["status"])
+            check = status["branch_economics"]
+            self.assertEqual("not_run", check["status"])  # 전에는 ok
+            self.assertIn("S0 contribution_profit unavailable/NO_COST_BASIS", check["reason"])
+            self.assertIn("주문 1건의 원가 근거가 없다", check["reason"])
+            row = next(r for r in comparison["strategies"] if r["id"] == "S0")
+            self.assertEqual("ok", row["measured_economics_status"])  # 측정 기록 자체는 ok — 그래서 따로 싣는다
+            self.assertEqual("not_run", row["measured_contribution_profit_status"])
+            self.assertEqual(["metric:unavailable:NO_COST_BASIS"], row["measured_contribution_profit_blocked_by"])
+            self.assertIn("NO_COST_BASIS", row["measured_contribution_profit_reason"])
+            details = comparison["strategy_details"]["S0"]
+            self.assertIsNone(details["metrics"]["measured_contribution_profit"])
+            # 매출은 측정값이 남는다 — 항목마다 따로 판정한다
+            self.assertEqual("ok", details["formal_measured"]["revenue"]["status"])
+            self.assertEqual(details["measured_economics"]["metrics"]["revenue"]["value"],
+                             details["metrics"]["measured_revenue"])
+            self.assertIsNotNone(details["metrics"]["measured_revenue"])
+
+    def test_observation_gate_block_is_not_a_pass(self) -> None:
+        """리뷰 P2 — 측정 계산은 ok 인데 정식 입력의 관측 근거(쓰기)가 막은 분기: 단계가 ok 로 남지 않고 무엇이 막았는지 실린다."""
+        real = rs.outcome_observation_status
+
+        def rejected_write(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {**real(*args, **kwargs), "writing_complete": False}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            code, status, comparison = self._run(
+                Path(tmp), "SP-test-econ-gate",
+                mock.patch.object(rs, "outcome_observation_status", side_effect=rejected_write))
+            self.assertEqual(0, code)
+            check = status["branch_economics"]
+            self.assertEqual("not_run", check["status"])  # 전에는 ok
+            self.assertIn("S0 정식 입력 관측 근거 미충족(쓰기)", check["reason"])
+            row = next(r for r in comparison["strategies"] if r["id"] == "S0")
+            self.assertEqual("ok", row["measured_economics_status"])
+            self.assertEqual("not_run", row["measured_contribution_profit_status"])
+            self.assertEqual(["observation:writing_complete"], row["measured_contribution_profit_blocked_by"])
+            details = comparison["strategy_details"]["S0"]
+            # 측정 계산은 그대로 남기되 정식 입력으로는 어느 항목도 쓰지 않는다
+            self.assertEqual("ok", details["measured_economics"]["metrics"]["contribution_profit"]["status"])
+            for key in rs.MEASURED_KEYS:
+                self.assertIsNone(details["metrics"][f"measured_{key}"], key)
+                self.assertEqual(["observation:writing_complete"], details["formal_measured"][key]["blocked_by"], key)
+
+
+@unittest.skipUnless(_DEPS, _SKIP_REASON)
 class TestSprintSimulatorFailure(unittest.TestCase):
     def test_init_failure_is_recorded_and_results_still_written(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1052,6 +1253,152 @@ class TestWindowAmountCheck(unittest.TestCase):
 
 @unittest.skipUnless(_DEPS, _SKIP_REASON)
 class TestHelpers(unittest.TestCase):
+    def _log_with(self, *ok: str, not_ok: tuple[str, ...] = ()) -> "rs.StageLog":
+        log = rs.StageLog()
+        with _quiet():
+            for name in ok:
+                log.record(name, "ok", None)
+            for name in not_ok:
+                log.record(name, "not_run", "C_rule 없음")
+        return log
+
+    def test_branch_economics_check_by_status(self) -> None:
+        """#366 — failed 가 하나라도 있으면 실패, 계산 불가만 있으면 not_run, 단계가 ok 가 아닌 분기는 보지 않는다."""
+        log = self._log_with("strategy_S0", "strategy_S1", "strategy_S2", not_ok=("strategy_S3",))
+        results = {"S0": _branch(_measured()), "S1": _branch(_measured()), "S2": _branch(_measured()),
+                   "S3": _branch({"status": "failed", "reason": "단계가 not_run 이라 보지 않는다"})}
+        self.assertEqual(["S0", "S1", "S2"], rs.check_branch_economics(results, log))
+
+        quality = {**results, "S2": _branch({"status": "quality_failed", "reason": "분기 창 DQ-09 실패"})}
+        with self.assertRaises(rs.NotRun) as caught:
+            rs.check_branch_economics(quality, log)
+        self.assertIn("S2 quality_failed — 분기 창 DQ-09 실패", str(caught.exception))
+
+        no_bundle = {**results, "S1": _branch({"status": "not_run", "reason": "원시 이벤트 읽기 근거 미충족"},
+                                              _gate(read_complete=False))}
+        with self.assertRaises(rs.NotRun) as caught:
+            rs.check_branch_economics(no_bundle, log)
+        self.assertIn("S1 not_run — 원시 이벤트 읽기 근거 미충족 · 정식 입력 관측 근거 미충족(읽기)", str(caught.exception))
+
+        failed = {**quality, "S1": _branch({"status": "failed", "reason": "SimulatorError: 교환 묶음"})}
+        with self.assertRaises(rs.BranchEconomicsFailed) as caught:
+            rs.check_branch_economics(failed, log)
+        message = str(caught.exception)
+        self.assertIn("S1 failed — SimulatorError: 교환 묶음", message)
+        self.assertIn("S2 quality_failed", message)  # 함께 적는다
+        self.assertNotIn("S3", message)
+
+        with self.assertRaises(rs.NotRun):  # 단계는 ok 인데 측정 기록이 없다 — 통과로 보지 않는다
+            rs.check_branch_economics({"S0": {}}, log)
+        with self.assertRaises(rs.NotRun) as caught:  # 판정할 분기가 없다 — 빈 통과를 ok 로 적지 않는다
+            rs.check_branch_economics(results, self._log_with())
+        self.assertIn("판정할 분기가 없다", str(caught.exception))
+
+    def test_branch_economics_check_reads_the_formal_profit_not_the_top_status(self) -> None:
+        """리뷰 P2 — 측정 기록의 최상위가 ok 여도 기여이익 지표가 결손이거나 관측 근거가 막으면 통과가 아니다."""
+        log = self._log_with("strategy_S0", "strategy_S1", "strategy_S5")
+        good = {"S0": _branch(_measured(0.0)), "S1": _branch(_measured())}  # 대조군의 측정된 0 은 값이다
+        self.assertEqual(["S0", "S1"], rs.check_branch_economics(good, log))
+
+        gap = {**good, "S5": _branch(_measured(NO_COST_BASIS_PROFIT))}
+        with self.assertRaises(rs.NotRun) as caught:
+            rs.check_branch_economics(gap, log)
+        message = str(caught.exception)
+        self.assertIn("S5 contribution_profit unavailable/NO_COST_BASIS — 주문 1건의 원가 근거가 없다", message)
+        self.assertNotIn("S0", message)
+        self.assertNotIn("S1", message)
+
+        for unmet, label in (({"writing_complete": False}, "쓰기"), ({"label_window_complete": False}, "관측 창"),
+                             ({"label_window_complete": False, "writing_complete": False}, "관측 창, 쓰기")):
+            with self.subTest(label):
+                with self.assertRaises(rs.NotRun) as caught:
+                    rs.check_branch_economics({**good, "S5": _branch(_measured(), _gate(**unmet))}, log)
+                self.assertIn(f"S5 정식 입력 관측 근거 미충족({label})", str(caught.exception))
+
+        with self.assertRaises(rs.NotRun) as caught:  # 관측 근거 기록 자체가 없다 — 확인하지 않은 것을 통과로 적지 않는다
+            rs.check_branch_economics({**good, "S5": {"measured_economics": _measured()}}, log)
+        self.assertIn("S5 정식 입력 관측 근거 기록이 없다", str(caught.exception))
+
+        # 예외 실패가 섞이면 실패가 이긴다 — 계산 불가 사유도 같이 적는다
+        with self.assertRaises(rs.BranchEconomicsFailed) as caught:
+            rs.check_branch_economics({"S0": _branch({"status": "failed", "reason": "OSError"}),
+                                       "S1": _branch(_measured()), "S5": gap["S5"]}, log)
+        self.assertIn("S0 failed — OSError", str(caught.exception))
+        self.assertIn("S5 contribution_profit unavailable/NO_COST_BASIS", str(caught.exception))
+
+    def test_formal_measured_judges_each_metric_and_names_every_block(self) -> None:
+        """리뷰 P2 — 정식 measured_* 한 벌: 지표마다 따로 판정하고, 막은 것을 전부 적고, 측정된 0 은 값이다."""
+        ok = rs.formal_measured(_branch(_measured(0.0)), "contribution_profit")
+        self.assertEqual({"status": "ok", "value": 0.0, "reason": None, "blocked_by": []}, ok)
+
+        gap = _branch(_measured(NO_COST_BASIS_PROFIT))
+        profit = rs.formal_measured(gap, "contribution_profit")
+        self.assertEqual(("not_run", None, ["metric:unavailable:NO_COST_BASIS"]),
+                         (profit["status"], profit["value"], profit["blocked_by"]))
+        self.assertEqual({"status": "ok", "value": 5_000.0, "reason": None, "blocked_by": []},
+                         rs.formal_measured(gap, "revenue"))  # 매출의 측정값은 남는다
+
+        both = rs.formal_measured(_branch(_measured(NO_COST_BASIS_PROFIT), _gate(writing_complete=False)),
+                                  "contribution_profit")
+        self.assertEqual(["metric:unavailable:NO_COST_BASIS", "observation:writing_complete"], both["blocked_by"])
+        self.assertIn("NO_COST_BASIS", both["reason"])
+        self.assertIn("관측 근거 미충족(쓰기)", both["reason"])
+
+        for top in ("not_run", "quality_failed"):
+            record = rs.formal_measured(_branch({"status": top, "reason": "사유"}), "contribution_profit")
+            self.assertEqual(("not_run", [f"economics:{top}"]), (record["status"], record["blocked_by"]), top)
+        crashed = rs.formal_measured(_branch({"status": "failed", "reason": "OSError"}), "contribution_profit")
+        self.assertEqual(("failed", None, ["economics:failed"]),
+                         (crashed["status"], crashed["value"], crashed["blocked_by"]))
+
+        no_value = rs.formal_measured(_branch(_measured({"status": "ok", "value": None})), "contribution_profit")
+        self.assertEqual(("not_run", ["metric:no_value"]), (no_value["status"], no_value["blocked_by"]))
+        absent = rs.formal_measured(_branch({"status": "ok", "reason": None, "metrics": {}}), "contribution_profit")
+        self.assertEqual(("not_run", ["metric:missing"]), (absent["status"], absent["blocked_by"]))
+        # quality_failed 는 값과 근거가 기록에 남아 있어도 정식 값으로 꺼내지 않는다(#237)
+        kept = rs.formal_measured(_branch(_measured(1_000.0, status="quality_failed", reason="DQ-09")), "revenue")
+        self.assertEqual(("not_run", None), (kept["status"], kept["value"]))
+
+    def test_branch_economics_ignores_the_s5_expected_cost_diagnosis(self) -> None:
+        """#372 와 합친 뒤 — S5 예상 비용의 쿠폰 비용 진단이 미실행 · 계산 불가여도 분기 측정 판정은 그대로다.
+
+        예상 비용은 탐색 RCT 창 [t1, t2) 의 진단이고 분기 측정은 [t2, t2+42일) 의 실측이다. 판정이 읽는 것은 분기의
+        ``measured_economics`` 와 ``economics_input_observation`` 둘뿐이다.
+        """
+        log = self._log_with("snapshot_t2", "strategy_S1", "strategy_S5", not_ok=("s5_expected_cost",))
+        diagnosis = {"status": "not_run", "reason": "탐색 RCT 창 [t1, t2) 의 입력 근거가 없다",
+                     "arms": {"T2": {"components": {"coupon_cost": {
+                         "status": "unavailable", "value": None, "reason_code": "NO_SOURCE_EVENT"}}}}}
+        results = {"S1": _branch(_measured()), "S5": {**_branch(_measured()), "s5_expected_cost": diagnosis}}
+        with _quiet(), log.stage("branch_economics", requires=("snapshot_t2",)):
+            rs.skip_if_not_run(log, "branch_economics")
+            self.assertEqual(["S1", "S5"], rs.check_branch_economics(results, log))
+        self.assertEqual("ok", log.status("branch_economics"))
+        self.assertEqual("not_run", log.status("s5_expected_cost"))  # 서로의 상태를 바꾸지 않는다
+        for key in rs.MEASURED_KEYS:
+            self.assertEqual("ok", rs.formal_measured(results["S5"], key)["status"], key)
+
+    def test_branch_economics_stage_status_follows_the_check(self) -> None:
+        """#366 — 단계 기록: 실패 → failed, 계산 불가 → not_run, 전부 ok → ok. 사유가 단계에 남는다."""
+        cases = ((_branch({"status": "failed", "reason": "OSError: No space left on device"}), "failed",
+                  "OSError: No space left on device"),
+                 (_branch({"status": "quality_failed", "reason": "분기 창 DQ-02b 실패"}), "not_run", "분기 창 DQ-02b 실패"),
+                 (_branch(_measured(NO_COST_BASIS_PROFIT)), "not_run", "NO_COST_BASIS"),
+                 (_branch(_measured(), _gate(label_window_complete=False)), "not_run", "관측 근거 미충족(관측 창)"),
+                 (_branch(_measured()), "ok", None))
+        for entry, expected, reason in cases:
+            with self.subTest(expected=expected, reason=reason):
+                log = self._log_with("snapshot_t2", "strategy_S5")
+                with _quiet(), log.stage("branch_economics", requires=("snapshot_t2",)):
+                    rs.skip_if_not_run(log, "branch_economics")
+                    rs.check_branch_economics({"S5": entry}, log)
+                self.assertEqual(expected, log.status("branch_economics"))
+                stage = log.stages[-1]
+                if reason:
+                    self.assertIn(reason, stage["reason"])
+                else:
+                    self.assertIsNone(stage["reason"])
+
     def test_rct_assign_is_deterministic_and_order_free(self) -> None:
         ids = [f"C{i:08d}" for i in range(1, 801)]
         first = rs.rct_assign(ids, 42)

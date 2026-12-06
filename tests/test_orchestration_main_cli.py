@@ -142,6 +142,72 @@ class TestCliWithoutDependencies(unittest.TestCase):
         self.assertEqual(1, cli.exit_code(report, {"f": {"status": "failed"}}))
         self.assertNotEqual(2, cli.NOT_RUN_EXIT)  # 2 는 argparse 인자 오류
 
+    def test_branch_economics_stage_drives_the_full_exit_code(self) -> None:
+        """#366 — full 에서 분기 단계가 모두 ok 여도, 측정 기여이익 실패는 1 · 계산 불가는 3 이다."""
+        full = cli.MODES["full"]
+        branches = [{"name": f"strategy_{s}", "status": "ok", "reason": None} for s in ("S0", "S1", "S5")]
+        for status, expected in (("failed", 1), ("not_run", cli.NOT_RUN_EXIT), ("ok", 0)):
+            stages = branches + [{"name": "branch_economics", "status": status,
+                                  "reason": None if status == "ok" else "S5 …"}]
+            self.assertEqual(expected, cli.exit_code(cli.stage_report(full, stages), {}), status)
+
+    def test_summary_line_marks_rows_without_measured_economics(self) -> None:
+        """#366 — 요약 줄이 「S5 ok」만 적지 않는다. 정식 측정 기여이익이 없으면 사유와, 매출 · 마케팅비 칸의 출처를 함께 적는다.
+
+        리뷰 P2 — 측정 기록의 최상위가 ok 여도 기여이익 지표가 결손(S4)이거나 관측 근거가 막으면(S3) 표시한다.
+        그때 매출이 측정값으로 남아 있으면 그렇게 적는다(「측정값 아님」으로 뭉개지 않는다).
+        """
+        measured = {"revenue": "measured_revenue", "marketing_cost": "measured_marketing_cost"}
+        rows = [{"id": "S1", "status": "ok", "n_targeted": 10, "incremental_profit_vs_S1": 0.0,
+                 "measured_economics_status": "ok", "measured_contribution_profit_status": "ok", "basis": measured},
+                {"id": "S3", "status": "ok", "n_targeted": 9, "incremental_profit_vs_S1": None,
+                 "measured_economics_status": "ok", "measured_contribution_profit_status": "not_run",
+                 "measured_contribution_profit_reason": "정식 입력 관측 근거 미충족(쓰기)",
+                 "basis": {"revenue": "revenue_krw", "marketing_cost": "planned_treatment_cost_krw"}},
+                {"id": "S4", "status": "ok", "n_targeted": 11, "incremental_profit_vs_S1": None,
+                 "measured_economics_status": "ok", "measured_contribution_profit_status": "not_run",
+                 "measured_contribution_profit_reason": "contribution_profit unavailable/NO_COST_BASIS",
+                 "basis": measured},
+                {"id": "S5", "status": "ok", "n_targeted": 12, "incremental_profit_vs_S1": None,
+                 "measured_economics_status": "failed", "measured_economics_reason": "OSError: No space left",
+                 "measured_contribution_profit_status": "failed",
+                 "measured_contribution_profit_reason": "failed — OSError: No space left",
+                 "basis": {"revenue": "revenue_krw", "marketing_cost": None}},
+                {"id": "S6", "status": "not_run", "n_targeted": None, "incremental_profit_vs_S1": None}]
+        manifest = {"run_id": "SP-x", "exit_code": 1,
+                    "stages": {"ok": [], "failed": [{"name": "branch_economics", "reason": "S5 failed — …"}],
+                               "not_run_in_scope": [], "out_of_scope": [], "unknown_selected": []},
+                    "outputs": {"files": {}}, "inputs": {}}
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            (run_dir / "strategy_comparison.json").write_text(json.dumps({"strategies": rows}), encoding="utf-8")
+            lines = cli.summary_lines(cli.MODES["full"], run_dir, manifest)
+        by_id = {line.split()[0]: line for line in lines if line.startswith("  S")}
+        self.assertNotIn("측정 기여이익", by_id["S1"])
+        self.assertIn("측정 기여이익 not_run — 정식 입력 관측 근거 미충족(쓰기)", by_id["S3"])
+        self.assertIn("매출 출처 revenue_krw · 마케팅비 출처 planned_treatment_cost_krw", by_id["S3"])
+        self.assertIn("측정 기여이익 not_run — contribution_profit unavailable/NO_COST_BASIS", by_id["S4"])
+        self.assertIn("매출 출처 measured_revenue · 마케팅비 출처 measured_marketing_cost", by_id["S4"])
+        self.assertIn("측정 기여이익 failed — failed — OSError: No space left", by_id["S5"])
+        self.assertIn("매출 출처 revenue_krw · 마케팅비 출처 없음", by_id["S5"])
+        self.assertNotIn("측정 기여이익", by_id["S6"])  # 기록이 없는 행(단계 not_run)은 단계 사유가 말한다
+        self.assertTrue(any("! branch_economics: S5 failed" in line for line in lines))
+
+    def test_summary_line_reads_results_written_before_the_formal_status(self) -> None:
+        """정식 판정 칸이 없는 옛 결과 파일은 측정 기록의 상태로 읽는다 — 표시가 사라지지 않는다."""
+        rows = [{"id": "S5", "status": "ok", "n_targeted": 12, "incremental_profit_vs_S1": None,
+                 "measured_economics_status": "failed", "measured_economics_reason": "OSError"}]
+        manifest = {"run_id": "SP-x", "exit_code": 1,
+                    "stages": {"ok": [], "failed": [], "not_run_in_scope": [], "out_of_scope": [],
+                               "unknown_selected": []},
+                    "outputs": {"files": {}}, "inputs": {}}
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            (run_dir / "strategy_comparison.json").write_text(json.dumps({"strategies": rows}), encoding="utf-8")
+            lines = cli.summary_lines(cli.MODES["full"], run_dir, manifest)
+        line = next(line for line in lines if line.startswith("  S5"))
+        self.assertIn("측정 기여이익 failed — OSError", line)
+
     def test_artifact_without_scores_is_not_run_not_empty(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             for name in (cli.UPLIFT_SCORES, cli.BUDGET_ALLOCATION):
