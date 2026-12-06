@@ -152,7 +152,7 @@ export default async function AbPage() {
           <dl className="flex flex-wrap gap-x-xl gap-y-sm">
             {power.map(([k, v]) => (
               <div key={k}>
-                <dt className="text-caption text-text-secondary">
+                <dt className="text-label-md text-text-secondary">
                   <code className="font-mono">{k}</code>
                 </dt>
                 <dd className="text-headline-sm text-text">

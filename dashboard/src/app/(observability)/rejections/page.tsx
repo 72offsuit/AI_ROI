@@ -56,13 +56,13 @@ export default async function RejectionsPage() {
 
       <section aria-label="거부 요약">
         <div className="grid grid-cols-1 gap-base md:grid-cols-3">
-          <div className="rounded-lg border border-border p-base">
+          <div className="rounded-lg border border-border bg-surface p-base">
             <MetricCell name="events_rejected" metric={report.totals.events_rejected} />
           </div>
-          <div className="rounded-lg border border-border p-base">
+          <div className="rounded-lg border border-border bg-surface p-base">
             <MetricCell name="rejection_rate" metric={report.totals.rejection_rate} />
           </div>
-          <div className="rounded-lg border border-border p-base">
+          <div className="rounded-lg border border-border bg-surface p-base">
             <MetricCell name="distinct_reasons" metric={report.totals.distinct_reasons} />
           </div>
         </div>
@@ -135,7 +135,7 @@ export default async function RejectionsPage() {
             {shownSamples.map((sample, i) => (
               <li
                 key={`${sample.reason_key}-${String(i)}`}
-                className="rounded-lg border border-border p-base"
+                className="rounded-lg border border-border bg-surface p-base"
               >
                 <div className="flex flex-wrap items-center gap-xs">
                   <code className="text-caption text-text-secondary">{sample.reason_key}</code>

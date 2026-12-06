@@ -9,7 +9,7 @@ import Link from "next/link";
 
 import { loadRunMeta, loadSprint, SPRINT_DIR, sprintSource } from "@/lib/artifacts/sprint";
 import type { SprintFileName } from "@/lib/artifacts/sprint-types";
-import { fmtId, fmtInt, fmtSeconds } from "@/lib/format/sprint";
+import { fmtId, fmtInt, fmtSeconds, fmtStamp } from "@/lib/format/sprint";
 import { sealNotice } from "@/lib/format/sprint-seal";
 import { StateChip } from "@/components/StateChip";
 import { Section, SprintGate, SprintHeader, TableWrap, TD, TDR, TH, THR } from "@/components/sprint/SprintFrame";
@@ -78,51 +78,14 @@ export default async function SprintOverviewPage() {
                 ["고객 수 N", <Val key="n" text={fmtInt(meta.artifact.N)} />],
                 ["profile", <Txt key="p" text={meta.artifact.profile} />],
                 ["simulator_version", <Txt key="v" text={meta.artifact.simulator_version} />],
-                ["생성 시각", <Txt key="g" className="text-body-md" text={meta.artifact.generated_at} />],
+                ["생성 시각", <Txt key="g" text={fmtStamp(meta.artifact.generated_at)} />],
               ].map(([k, v]) => (
                 <div key={k as string} className="flex flex-col gap-xs">
-                  <dt className="text-caption text-text-secondary">{k}</dt>
+                  <dt className="text-label-md text-text-secondary">{k}</dt>
                   <dd className="text-headline-sm text-text">{v}</dd>
                 </div>
               ))}
             </dl>
-          </Section>
-
-          <Section title="단계 상태" note="파일에 적힌 순서 그대로입니다. 미실행·실패 단계는 사유를 함께 표시합니다.">
-            {(meta.artifact.stages ?? []).length === 0 ? (
-              <StateChip state="violation" label="stages 가 비어 있습니다" />
-            ) : (
-              <TableWrap label="단계 상태 표">
-                <thead>
-                  <tr>
-                    <th className={TH}>단계</th>
-                    <th className={TH}>상태</th>
-                    <th className={TH}>사유</th>
-                    <th className={THR}>소요</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(meta.artifact.stages ?? []).map((s) => (
-                    <tr key={s.name}>
-                      <td className={TD}>
-                        <code className="font-mono">{s.name}</code>
-                      </td>
-                      <td className={TD}>{stageChip(s.status)}</td>
-                      <td className={TD}>
-                        {s.status === "ok" ? (
-                          <span className="text-text-secondary">—</span>
-                        ) : (
-                          <Txt text={s.reason} />
-                        )}
-                      </td>
-                      <td className={TDR}>
-                        <Val text={fmtSeconds(s.seconds)} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </TableWrap>
-            )}
           </Section>
         </>
       )}
@@ -175,6 +138,45 @@ export default async function SprintOverviewPage() {
           </tbody>
         </TableWrap>
       </Section>
+
+      {meta.kind !== "ok" ? null : (
+        <Section title="단계 상태" note="파일에 적힌 순서 그대로입니다. 미실행·실패 단계는 사유를 함께 표시합니다.">
+          {(meta.artifact.stages ?? []).length === 0 ? (
+            <StateChip state="violation" label="stages 가 비어 있습니다" />
+          ) : (
+            <TableWrap label="단계 상태 표">
+              <thead>
+                <tr>
+                  <th className={TH}>단계</th>
+                  <th className={TH}>상태</th>
+                  <th className={TH}>사유</th>
+                  <th className={THR}>소요</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(meta.artifact.stages ?? []).map((s) => (
+                  <tr key={s.name}>
+                    <td className={TD}>
+                      <code className="font-mono">{s.name}</code>
+                    </td>
+                    <td className={TD}>{stageChip(s.status)}</td>
+                    <td className={TD}>
+                      {s.status === "ok" ? (
+                        <span className="text-text-secondary">—</span>
+                      ) : (
+                        <Txt text={s.reason} />
+                      )}
+                    </td>
+                    <td className={TDR}>
+                      <Val text={fmtSeconds(s.seconds)} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </TableWrap>
+          )}
+        </Section>
+      )}
     </div>
   );
 }

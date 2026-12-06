@@ -36,7 +36,7 @@ export function IngestionTimeline({ partitions }: { partitions: Partition[] }) {
   if (partitions.length === 0) {
     // No axis, no empty slots, no illustration — just the fact and its basis.
     return (
-      <div className="rounded-lg border border-border p-base">
+      <div className="rounded-lg border border-border bg-surface p-base">
         <p className="text-metric text-(--obs-absent-ink)">—</p>
         <p className="mt-xs text-caption text-(--obs-basis-ink)">기준: 파티션 0개</p>
         <p className="mt-xs text-caption text-text-secondary">

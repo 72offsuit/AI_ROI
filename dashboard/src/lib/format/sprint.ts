@@ -97,6 +97,29 @@ export function fmtId(value: unknown): string | null {
   return String(value);
 }
 
+/**
+ * A timestamp the file wrote, made readable: `2026-12-03T16:08:53.079+09:00` → `2026-12-03 16:08 KST`,
+ * and a midnight boundary such as `2025-12-21T00:00:00+09:00` → `2025-12-21`.
+ *
+ * ★ Display only — the digits are the file's own. No timezone is converted and nothing is
+ *   computed from the instant: the date and the hour:minute are cut out of the string as written,
+ *   and the offset is kept (`KST` for `+09:00`, otherwise `UTC±hh:mm`; `Z` reads `UTC`).
+ *   Seconds are dropped on screen; the raw value stays in the file. Anything that is not an
+ *   ISO timestamp is returned exactly as written, and a non-string or empty value is `null`.
+ */
+const STAMP = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})?$/;
+
+export function fmtStamp(value: unknown): string | null {
+  if (typeof value !== "string" || value.trim() === "") return null;
+  const m = STAMP.exec(value.trim());
+  if (m === null) return value;
+  const [, day, hh, mm, ss, offset] = m;
+  const zone = offset === undefined ? "" : offset === "+09:00" ? " KST" : offset === "Z" ? " UTC" : ` UTC${offset}`;
+  const midnight = hh === "00" && mm === "00" && (ss === undefined || ss === "00");
+  if (midnight) return offset === undefined || offset === "+09:00" ? day : `${day}${zone}`;
+  return `${day} ${hh}:${mm}${zone}`;
+}
+
 /** A fraction shown as a percentage, e.g. `0.284` → `28.4%`. */
 export function fmtPct(value: unknown, digits = 1): string | null {
   if (!isNum(value)) return null;

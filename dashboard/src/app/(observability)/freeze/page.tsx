@@ -68,7 +68,7 @@ export default async function FreezePage() {
       <ProvenanceBar envelope={report} />
       <NoticeBar notices={report.notices} />
 
-      <section aria-label="전체 봉인 상태" className="rounded-lg border border-border px-base py-lg">
+      <section aria-label="전체 봉인 상태" className="rounded-lg border border-border bg-surface px-base py-lg">
         <StateChip state={overall.state} label={`${report.gate} · ${overall.text}`} />
         <p className="mt-sm text-caption text-text-secondary">
           {report.lock_record === undefined || report.lock_record === null

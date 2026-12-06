@@ -42,7 +42,7 @@ export function ImpactChain({
   const remaining = hops.length - shown.length;
 
   return (
-    <div className="flex flex-col gap-xs rounded-lg border border-border p-base">
+    <div className="flex flex-col gap-xs rounded-lg border border-border bg-surface p-base">
       <div className="flex flex-wrap items-center justify-between gap-sm">
         <div className="flex flex-wrap items-center gap-xs">
           <StateChip

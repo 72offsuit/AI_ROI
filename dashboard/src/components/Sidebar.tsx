@@ -9,10 +9,16 @@
  *   이탈 예측 · CLV (`/sprint/churn`), Uplift, 세그먼트, 최적화 (`/sprint/strategy`),
  *   실험 (`/sprint/ab`), 대상 고객 (`/sprint/customers` · strategy). A greyed list next to
  *   working screens read as "unfinished", not as a design decision.
+ *
+ * ★ Fixed in place (2026-12-06): from 1024px up the nav is sticky at the viewport height and
+ *   scrolls on its own when it is taller than the window, so the list of screens never leaves
+ *   while the main column scrolls. The current screen is marked by `NavLink`. Below 1024px the
+ *   nav is a block above the content and its rows wrap.
  */
 import Image from "next/image";
 import Link from "next/link";
 
+import { NavLink } from "@/components/NavLink";
 import { SPRINT_ROUTES } from "@/components/sprint/routes";
 import { SPRINT_GROUP_CAPTION } from "@/lib/format/sprint-seal";
 
@@ -28,15 +34,19 @@ const OBSERVABILITY = [
   { href: "/triggers", label: "모니터링 트리거" },
 ];
 
+const GROUP_TITLE = "px-md text-label-md text-text";
+const GROUP_CAPTION = "mt-xs px-md text-caption text-text-secondary";
+const GROUP_LIST = "mt-sm flex flex-row flex-wrap gap-xs lg:flex-col lg:flex-nowrap";
+
 export function Sidebar() {
   return (
     <nav
       aria-label="화면 이동"
-      className="w-(--container-dashboard-sidebar) shrink-0 border-r border-border bg-surface px-base py-lg"
+      className="flex w-full shrink-0 flex-col gap-lg border-b border-border bg-surface px-sm py-base lg:sticky lg:top-0 lg:h-dvh lg:w-(--spacing-dashboard-sidebar) lg:self-start lg:overflow-y-auto lg:overscroll-contain lg:border-b-0 lg:border-r lg:py-lg"
     >
       {/* Service logo slot. Swap public/brand/service-logo.svg for the Figma export —
           no code change needed. `unoptimized` because next/image refuses SVG otherwise. */}
-      <Link href="/" className="mb-lg block" aria-label="서비스 홈">
+      <Link href="/" className="flex items-center gap-sm px-md" aria-label="서비스 홈">
         <Image
           src="/brand/service-logo.svg"
           alt="서비스 로고"
@@ -46,39 +56,38 @@ export function Sidebar() {
           priority
           className="h-8 w-auto"
         />
+        <span className="text-label-md text-text">AI 리텐션 ROI</span>
       </Link>
 
-      <p className="text-label-md text-text">관측 화면군</p>
-      <p className="mt-xs text-caption text-text-muted">측정 계층 게시물</p>
-      <ul className="mt-md flex flex-col gap-xs">
-        {OBSERVABILITY.map((item) => (
-          <li key={item.href}>
-            <Link
-              href={item.href}
-              className="obs-transition block rounded-md px-sm py-sm text-body-sm text-text hover:bg-surface-selected"
-            >
-              {item.label}
-            </Link>
-          </li>
-        ))}
-      </ul>
+      <div role="group" aria-labelledby="nav-group-observability">
+        <p id="nav-group-observability" className={GROUP_TITLE}>
+          관측 화면군
+        </p>
+        <p className={GROUP_CAPTION}>측정 계층 게시물</p>
+        <ul className={GROUP_LIST}>
+          {OBSERVABILITY.map((item) => (
+            <li key={item.href}>
+              <NavLink href={item.href} label={item.label} />
+            </li>
+          ))}
+        </ul>
+      </div>
 
       {/* Sprint result screens (issue 147). Read results/sprint-v0/latest/, or the
           mock fixtures when AIROI_SPRINT_SOURCE=mock — every screen then says so. */}
-      <p className="mt-xl text-label-md text-text">스프린트 결과</p>
-      <p className="mt-xs text-caption text-text-muted">{SPRINT_GROUP_CAPTION}</p>
-      <ul className="mt-md flex flex-col gap-xs">
-        {SPRINT_ROUTES.map((item) => (
-          <li key={item.href}>
-            <Link
-              href={item.href}
-              className="obs-transition block rounded-md px-sm py-sm text-body-sm text-text hover:bg-surface-selected"
-            >
-              {item.label}
-            </Link>
-          </li>
-        ))}
-      </ul>
+      <div role="group" aria-labelledby="nav-group-sprint">
+        <p id="nav-group-sprint" className={GROUP_TITLE}>
+          스프린트 결과
+        </p>
+        <p className={GROUP_CAPTION}>{SPRINT_GROUP_CAPTION}</p>
+        <ul className={GROUP_LIST}>
+          {SPRINT_ROUTES.map((item) => (
+            <li key={item.href}>
+              <NavLink href={item.href} label={item.label} />
+            </li>
+          ))}
+        </ul>
+      </div>
     </nav>
   );
 }

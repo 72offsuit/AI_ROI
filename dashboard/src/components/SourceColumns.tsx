@@ -32,7 +32,7 @@ export function SourceColumns({
 }) {
   return (
     <div className="grid grid-cols-1 gap-base lg:grid-cols-2">
-      <section aria-label={`${name} · 커머스`} className="rounded-lg border border-border p-base">
+      <section aria-label={`${name} · 커머스`} className="rounded-lg border border-border bg-surface p-base">
         <SourceBadge source="commerce" />
         <div className="mt-sm">
           {renderCommerce !== undefined ? (
@@ -42,7 +42,7 @@ export function SourceColumns({
           )}
         </div>
       </section>
-      <section aria-label={`${name} · 시뮬레이터`} className="rounded-lg border border-border p-base">
+      <section aria-label={`${name} · 시뮬레이터`} className="rounded-lg border border-border bg-surface p-base">
         <SourceBadge source="simulator" />
         <div className="mt-sm">
           {renderSimulator !== undefined ? (
