@@ -12,7 +12,7 @@
 import { readdir, readFile } from "node:fs/promises";
 
 import { resolveArtifactPath } from "./paths";
-import type { LabAgentRecord, LabJob, LabWorld } from "./lab-types";
+import type { LabAgentRecord, LabHold, LabJob, LabWorld } from "./lab-types";
 
 export const LAB_DIR = "results/lab";
 const WORLD_ID = /^[A-Za-z0-9-]{1,64}$/;
@@ -50,6 +50,15 @@ export async function loadWorld(worldId: string): Promise<LabLoad<LabWorld>> {
 export async function loadJob(worldId: string): Promise<LabLoad<LabJob>> {
   if (!isWorldId(worldId)) return { kind: "missing" };
   return readJson<LabJob>(`${LAB_DIR}/${worldId}/job.json`);
+}
+
+/**
+ * The world's hold record, if the engine left one (`hold.json`). Missing means no hold. A file that exists but cannot
+ * be read is still a hold — there is no ground to call it lifted — so the caller treats "unreadable" as held.
+ */
+export async function loadHold(worldId: string): Promise<LabLoad<LabHold>> {
+  if (!isWorldId(worldId)) return { kind: "missing" };
+  return readJson<LabHold>(`${LAB_DIR}/${worldId}/hold.json`);
 }
 
 /** The newest agent record of a world, by file name order (`01.json`, `02.json`, …). */

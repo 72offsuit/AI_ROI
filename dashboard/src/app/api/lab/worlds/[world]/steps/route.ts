@@ -4,6 +4,7 @@
  *   { command: "advance", days, strategy?, budget_krw?, arms?, rule?, note? }
  *   { command: "schedule", steps: [{ days, strategy|null }, …], budget_krw?, arms?, rule?, note? }
  *   { command: "explore", days? }                          — the standard portfolio at the present time
+ *   { command: "check" }                                   — compare the world record with the main line; lifts a hold if equal
  *   { command: "cycle", from: <explore step>, strategy|null } — apply the decision under that experiment's own period and
  *       conditions (the engine reads them from the step's record; a period is not accepted here), move on, explore again
  * Shape is checked here; what is *allowed* (ids, ranges, a running job) is the engine's call.
@@ -50,6 +51,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ wor
     body = (await request.json()) as Record<string, unknown>;
   } catch {
     return Response.json({ message: "요청 본문이 JSON 이 아닙니다" }, { status: 400 });
+  }
+  // 본선 확인 — 세계 기록과 본선의 실행 기록을 맞대는 것도, 보류를 풀지 유지할지도 엔진이 정한다. 화면은 요청만 전한다.
+  // 보류 중인 세계에 본선을 바꾸는 명령이 와도 여기서 막지 않는다 — 엔진이 같은 확인을 하고, 거절하면 그 사유가 진행 기록에 남는다.
+  if (body.command === "check") {
+    const begun = await startLab(["check", "--world", world], world);
+    if (!begun.ok) return Response.json({ message: begun.message }, { status: begun.status });
+    return Response.json({ world_id: world });
   }
   // 자동 실험 — 조건을 받지 않는다(표준 묶음). explore = 지금 시점에서 실험만, cycle = 결정한 전략을 적용해 진행한 뒤 다시 실험.
   if (body.command === "explore" || body.command === "cycle") {

@@ -622,6 +622,7 @@ def _cycle_checks(source: Mapping[str, Any], strategy: str | None) -> Any:
 
 APPLY_UNSAVED = ("본선에 적용 · 진행을 시작한 뒤 세계 기록을 저장하기 전에 멈췄다 — 본선(이벤트 · 저장된 상태)이 세계 기록보다 "
                  "앞서 있을 수 있다")
+APPLY_UNCHANGED = "본선을 바꾸기 시작한 뒤 멈췄지만, 본선의 마지막 실행 기록이 세계 기록의 것과 같다고 확인했다 — 본선에 남은 것이 없다"
 
 
 def apply_state(world_id: str, job_id: str, progress: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -631,8 +632,10 @@ def apply_state(world_id: str, job_id: str, progress: Mapping[str, Any] | None) 
     교체로 함께 저장된다). 그 단계가 없을 때는 본선을 바꾸기 시작했는지(`lab.cmd_advance` 가 진행 기록에 적는 ``main_line``)로 가른다.
 
       ``applied``      그 단계가 있다 — 적용은 저장됐다.
-      ``not_applied``  그 단계가 없고 본선을 바꾸기 전에 멈췄다 — 아무것도 적용되지 않았다.
-      ``unknown``      세계 기록을 읽지 못했거나, 본선을 바꾸기 시작한 뒤 기록을 저장하기 전에 멈췄다 — 세계가 그대로라고 말할 수 없다.
+      ``not_applied``  그 단계가 없고 본선을 바꾸기 전에 멈췄다 — 아무것도 적용되지 않았다. 본선을 바꾸기 시작한 뒤 멈췄더라도
+                       그 자리에서 본선을 맞대 「기록보다 나아가지 않았다」고 확인된 경우(`lab.hold_if_unsettled`)는 여기에 든다.
+      ``unknown``      세계 기록을 읽지 못했거나, 본선을 바꾸기 시작한 뒤 기록을 저장하기 전에 멈췄고 본선이 그대로라고 확인되지
+                       않았다 — 세계가 그대로라고 말할 수 없다. 이 상태로 닫는 명령은 보류 기록(`hold.json`)을 남긴다.
     """
     try:
         world = lab.read_world(world_id)
@@ -642,7 +645,10 @@ def apply_state(world_id: str, job_id: str, progress: Mapping[str, Any] | None) 
     step = next((s for s in steps if isinstance(s, Mapping) and s.get("kind") == "advance" and s.get("job_id") == job_id), None)
     if step is not None:
         return {"state": "applied", "reason": None, "step": step.get("index"), "at": step.get("at"), "end": step.get("end")}
-    if isinstance(progress, Mapping) and progress.get("main_line") is not None:
+    touched = progress.get("main_line") if isinstance(progress, Mapping) else None
+    if touched == "unchanged":
+        return {"state": "not_applied", "reason": APPLY_UNCHANGED}
+    if touched is not None:
         return {"state": "unknown", "reason": APPLY_UNSAVED}
     return {"state": "not_applied", "reason": None}
 
@@ -662,7 +668,14 @@ def cmd_cycle(args: argparse.Namespace) -> str:
         progress = job.body.get("progress") or {}
         if (progress.get("apply_state") or {}).get("state") == "applied":
             return                          # 적용이 저장된 것을 이미 안다 — 뒤의 실패가 그 사실을 바꾸지 않는다
-        job.body["progress"] = {**progress, "apply_state": apply_state(args.world, job.job_id, progress)}
+        state = apply_state(args.world, job.job_id, progress)
+        if state["state"] == "unknown" and lab.read_hold(args.world) is None:
+            # 확인하지 못한 적용은 진행 기록만으로 두지 않는다 — 다음 접수가 이 기록을 덮어도 보류는 남는다(#381 재리뷰)
+            check = progress.get("main_line_check") if isinstance(progress.get("main_line_check"), Mapping) else {
+                "state": "unknown", "reason": state["reason"], "recorded_run_id": None, "head_run_id": None, "checked_at": lab.now_iso()}
+            lab.write_hold(args.world, job, check, state["reason"])
+            progress = {**progress, "held": True}
+        job.body["progress"] = {**progress, "apply_state": state}
 
     job.before_fail = closing
     board = Board(job, PHASES_CYCLE, "cycle")
@@ -713,6 +726,9 @@ def cmd_cycle(args: argparse.Namespace) -> str:
         # 쓰기 직전에 잡아 둔 값으로 적는다 — 뒤의 자동 실험이 실패해도 화면이 「적용은 끝났다」고 말할 수 있게.
         job.progress(applied={"step": kept.get("step"), "strategy": strategy or "S0", "at": kept.get("at"), "end": kept.get("end"), "days": days},
                      apply_state={"state": "applied", "reason": None, "step": kept.get("step"), "at": kept.get("at"), "end": kept.get("end")})
+        # 여기부터가 「다음 자동 실험」이다. 위의 기록 쓰기가 실패하면 이 줄에 오지 않으므로, 닫는 기록에 이 표시가 없으면
+        # 다음 실험은 시작하지 않은 것이다 — 화면이 그 경계의 실패를 「실험 실패」로 부르지 않게 한다(#381 재리뷰 P3).
+        job.body["progress"]["next_experiment"] = "started"
         explore(args.world, job, board, days)
         job.finish("done")
     except Exception as error:
