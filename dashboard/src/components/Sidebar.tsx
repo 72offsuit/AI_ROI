@@ -59,17 +59,16 @@ export function Sidebar() {
         <span className="text-label-md text-text">AI 리텐션 ROI</span>
       </Link>
 
-      <div role="group" aria-labelledby="nav-group-observability">
-        <p id="nav-group-observability" className={GROUP_TITLE}>
-          관측 화면군
+      {/* The lab comes first: it is where a run is made. The two groups below show what was made. */}
+      <div role="group" aria-labelledby="nav-group-lab">
+        <p id="nav-group-lab" className={GROUP_TITLE}>
+          실험실
         </p>
-        <p className={GROUP_CAPTION}>측정 계층 게시물</p>
+        <p className={GROUP_CAPTION}>세계 만들기 · 전략 비교 · 실험 기록</p>
         <ul className={GROUP_LIST}>
-          {OBSERVABILITY.map((item) => (
-            <li key={item.href}>
-              <NavLink href={item.href} label={item.label} />
-            </li>
-          ))}
+          <li>
+            <NavLink href="/lab" label="실험 기록" />
+          </li>
         </ul>
       </div>
 
@@ -82,6 +81,20 @@ export function Sidebar() {
         <p className={GROUP_CAPTION}>{SPRINT_GROUP_CAPTION}</p>
         <ul className={GROUP_LIST}>
           {SPRINT_ROUTES.map((item) => (
+            <li key={item.href}>
+              <NavLink href={item.href} label={item.label} />
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      <div role="group" aria-labelledby="nav-group-observability">
+        <p id="nav-group-observability" className={GROUP_TITLE}>
+          관측 화면군
+        </p>
+        <p className={GROUP_CAPTION}>측정 계층 게시물</p>
+        <ul className={GROUP_LIST}>
+          {OBSERVABILITY.map((item) => (
             <li key={item.href}>
               <NavLink href={item.href} label={item.label} />
             </li>

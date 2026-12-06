@@ -1,0 +1,172 @@
+/**
+ * Shapes of the experiment-lab records written by `src/orchestration/lab.py` (`lab-v0`) and
+ * `src/orchestration/lab_agent.py`.
+ *
+ * ★ Every value that the engine may fail to produce is `{ status, value, reason }` — the screen
+ *   branches on `status` and never treats a missing value as 0 (DG-5 · DG-9). Fields are optional
+ *   on purpose: a record written by an older engine, or cut short by a failure, must still be
+ *   drawable as "what is there" + "what is missing and why".
+ */
+export interface LabMetric {
+  status?: string;
+  value?: number | null;
+  reason?: string | null;
+  n?: number;
+}
+
+export interface LabRule {
+  min_days_since_last_purchase?: number;
+  max_days_since_last_purchase?: number;
+  min_lifetime_order_count?: number;
+  action?: string;
+}
+
+export interface LabBudget {
+  mode?: string;
+  krw?: number | null;
+  c_rule_krw?: number | null;
+  planning_krw?: number | null;
+  c_rule_reason?: string;
+}
+
+export interface LabConditions {
+  strategies?: string[];
+  arms?: string[];
+  rule?: LabRule | null;
+  churn_model?: string;
+  budget?: LabBudget;
+  costs?: Record<string, number>;
+  cost_source?: string;
+}
+
+export interface LabPrediction {
+  index_time?: string;
+  n_scored?: number;
+  eligible?: Record<string, number>;
+  scores_available?: string[];
+  scores_missing?: Record<string, string>;
+  churn?: {
+    mean?: number | null;
+    histogram?: { edges?: number[]; counts?: number[] };
+    threshold?: number | null;
+    n_at_risk?: number | null;
+    model?: string | null;
+    model_version?: string | null;
+    training?: { validation_roc_auc?: number; n_fit?: number; treated_in_label_windows?: number; note?: string } | null;
+  };
+  quadrants?: { counts?: Record<string, number>; shares?: Record<string, number>; status?: string; reason?: string };
+  clv?: { median?: number | null; n_missing?: number };
+}
+
+export interface LabPredictionCheck {
+  status?: string;
+  reason?: string;
+  n?: number;
+  roc_auc?: number;
+  top10_hit_rate?: number;
+  base_rate?: number;
+  population?: string;
+}
+
+export interface LabStrategyRow {
+  id: string;
+  name?: string | null;
+  status?: string;
+  reason?: string | null;
+  n_targeted?: number;
+  treatment_mix?: Record<string, number>;
+  planned_cost_krw?: number;
+  metrics?: { revenue?: LabMetric; contribution_profit?: LabMetric; marketing_cost?: LabMetric };
+  churn_rate?: LabMetric;
+  incremental_profit?: LabMetric;
+}
+
+export interface LabStep {
+  index: number;
+  kind: "create" | "compare" | "advance" | string;
+  at?: string;
+  end?: string;
+  days?: number;
+  note?: string | null;
+  created_at?: string;
+  seconds?: number;
+  // create
+  customers?: number;
+  event_count?: number;
+  metrics?: {
+    revenue?: LabMetric;
+    contribution_profit?: LabMetric;
+    marketing_cost?: LabMetric;
+    events_total?: LabMetric;
+    events_by_type?: Record<string, number | null>;
+  };
+  // compare
+  conditions?: LabConditions;
+  prediction?: LabPrediction | null;
+  prediction_check?: LabPredictionCheck;
+  baseline?: string | null;
+  strategies?: LabStrategyRow[];
+  // advance
+  applied?: {
+    id?: string | null;
+    name?: string | null;
+    n_targeted?: number;
+    treatment_mix?: Record<string, number>;
+    planned_cost_krw?: number;
+    conditions?: LabConditions;
+  };
+  world_advanced?: boolean;
+  measure?: string;
+}
+
+export interface LabWorld {
+  lab?: string;
+  world_id: string;
+  name?: string;
+  created_at?: string;
+  status?: string;
+  error?: string;
+  config?: { seed?: number; num_customers?: number; profile?: string; warmup_days?: number };
+  timeline?: { start?: string | null; now?: string | null };
+  models?: { path?: string | null; kinds?: string[]; trained_run?: string | null };
+  note?: string;
+  steps?: LabStep[];
+}
+
+export interface LabJob {
+  world_id?: string;
+  command?: string;
+  status?: string;
+  stage?: string;
+  started_at?: string;
+  updated_at?: string;
+  seconds?: number;
+  error?: string | null;
+  log?: { t?: number; message?: string }[];
+}
+
+export interface LabProposal {
+  command?: string;
+  strategies?: string[];
+  strategy?: string | null;
+  days?: number;
+  budget_krw?: number | null;
+  arms?: string[];
+  rule?: LabRule | null;
+  rationale?: string;
+}
+
+export interface LabAgentRecord {
+  index?: number;
+  created_at?: string;
+  status?: string;
+  reason?: string | null;
+  model?: string | null;
+  based_on_steps?: number;
+  question?: string | null;
+  summary?: string | null;
+  findings?: string[];
+  cautions?: string[];
+  proposal?: LabProposal | null;
+  proposal_rejected_reason?: string | null;
+}

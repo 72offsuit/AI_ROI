@@ -1,0 +1,91 @@
+/**
+ * POST /api/lab/worlds/:world/steps — run one step on a world.
+ *   { command: "compare", strategies: [...], days, budget_krw?, arms?, rule?, note? }
+ *   { command: "advance", days, strategy?, budget_krw?, arms?, rule?, note? }
+ *   { command: "schedule", steps: [{ days, strategy|null }, …], budget_krw?, arms?, rule?, note? }
+ * Shape is checked here; what is *allowed* (ids, ranges, a running job) is the engine's call.
+ */
+import { isWorldId } from "@/lib/artifacts/lab";
+import { isInt, refuseRequest, startLab } from "@/lib/lab/run";
+
+export const dynamic = "force-dynamic";
+
+const ID = /^[A-Z0-9]{2,6}$/;
+const isId = (value: unknown): value is string => typeof value === "string" && ID.test(value);
+
+function conditionArgs(body: Record<string, unknown>): string[] | string {
+  const args: string[] = [];
+  if (body.budget_krw !== undefined && body.budget_krw !== null) {
+    if (!isInt(body.budget_krw)) return "예산은 정수(원)로 보냅니다";
+    args.push("--budget-krw", String(body.budget_krw));
+  }
+  if (body.arms !== undefined) {
+    if (!Array.isArray(body.arms) || !body.arms.every(isId)) return "처치 목록의 형식이 맞지 않습니다";
+    args.push("--arms", body.arms.join(","));
+  }
+  if (body.rule !== undefined && body.rule !== null) {
+    const rule = body.rule as Record<string, unknown>;
+    const { min_days_since_last_purchase: lo, max_days_since_last_purchase: hi, min_lifetime_order_count: orders, action } = rule;
+    if (!isInt(lo) || !isInt(hi) || !isInt(orders) || !isId(action)) return "사용자 규칙 값의 형식이 맞지 않습니다";
+    args.push("--rule-min-days", String(lo), "--rule-max-days", String(hi), "--rule-min-orders", String(orders), "--rule-action", action);
+  }
+  if (body.churn_model !== undefined && body.churn_model !== null) {
+    if (body.churn_model !== "hist_gb" && body.churn_model !== "lstm") return "이탈 예측 모델 값이 맞지 않습니다";
+    args.push("--churn-model", body.churn_model);
+  }
+  if (typeof body.note === "string" && body.note.trim().length > 0) args.push("--note", body.note.trim().slice(0, 200));
+  return args;
+}
+
+export async function POST(request: Request, { params }: { params: Promise<{ world: string }> }) {
+  const refused = refuseRequest(request);
+  if (refused !== null && !refused.ok) return Response.json({ message: refused.message }, { status: refused.status });
+  const { world } = await params;
+  if (!isWorldId(world)) return Response.json({ message: "세계 ID 형식이 아닙니다" }, { status: 400 });
+  let body: Record<string, unknown>;
+  try {
+    body = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return Response.json({ message: "요청 본문이 JSON 이 아닙니다" }, { status: 400 });
+  }
+  const extra = conditionArgs(body);
+  if (typeof extra === "string") return Response.json({ message: extra }, { status: 400 });
+
+  let args: string[];
+  if (body.command === "schedule") {
+    // 구간을 차례로 — [{ days, strategy|null }, …] 를 엔진의 "일수:전략" 목록으로 옮긴다.
+    if (!Array.isArray(body.steps) || body.steps.length === 0) return Response.json({ message: "일정이 비어 있습니다" }, { status: 400 });
+    const parts: string[] = [];
+    for (const item of body.steps as unknown[]) {
+      const row = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>;
+      if (!isInt(row.days)) return Response.json({ message: "일정의 기간(일)은 정수로 보냅니다" }, { status: 400 });
+      if (row.strategy !== null && row.strategy !== undefined && !isId(row.strategy)) {
+        return Response.json({ message: "일정의 전략 ID 형식이 맞지 않습니다" }, { status: 400 });
+      }
+      parts.push(`${row.days}:${typeof row.strategy === "string" ? row.strategy : ""}`);
+    }
+    const started = await startLab(["schedule", "--world", world, "--steps", parts.join(","), ...extra]);
+    if (!started.ok) return Response.json({ message: started.message }, { status: started.status });
+    return Response.json({ world_id: world });
+  }
+  if (!isInt(body.days)) return Response.json({ message: "기간(일)은 정수로 보냅니다" }, { status: 400 });
+  if (body.command === "compare") {
+    if (!Array.isArray(body.strategies) || !body.strategies.every(isId)) {
+      return Response.json({ message: "전략 목록의 형식이 맞지 않습니다" }, { status: 400 });
+    }
+    args = ["compare", "--world", world, "--strategies", body.strategies.join(","), "--days", String(body.days), ...extra];
+  } else if (body.command === "advance") {
+    args = ["advance", "--world", world, "--days", String(body.days)];
+    if (body.strategy !== undefined && body.strategy !== null) {
+      if (!isId(body.strategy)) return Response.json({ message: "전략 ID 형식이 맞지 않습니다" }, { status: 400 });
+      args.push("--strategy", body.strategy, ...extra);
+    } else if (typeof body.note === "string" && body.note.trim().length > 0) {
+      args.push("--note", body.note.trim().slice(0, 200));
+    }
+  } else {
+    return Response.json({ message: "command 는 compare · advance · schedule 중 하나입니다" }, { status: 400 });
+  }
+  const started = await startLab(args);
+  if (!started.ok) return Response.json({ message: started.message }, { status: started.status });
+  return Response.json({ world_id: world });
+}

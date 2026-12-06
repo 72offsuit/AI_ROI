@@ -24,6 +24,8 @@ import {
 } from "../src/lib/format/metric.ts";
 import { fmtId, fmtPp, fmtSigned, fmtStamp, outcomeName } from "../src/lib/format/sprint.ts";
 import { strategyGloss } from "../src/lib/format/sprint-strategy.ts";
+import { churnModelTitle, ruleSentence, stepTitle, strategyPlain, strategyTitle } from "../src/lib/format/lab.ts";
+import { labEnabledFor } from "../src/lib/lab/enabled.ts";
 import { readFileSync } from "node:fs";
 
 import {
@@ -907,7 +909,80 @@ ok("shell: the current screen is marked by aria-current, weight and tint togethe
   assert.ok(!on[2].includes("font-semibold") && !on[2].includes("bg-surface-selected"), "현재 화면이 아닌 줄이 같은 표시를 쓴다");
   const sidebar = codeOnly("../src/components/Sidebar.tsx");
   assert.ok(sidebar.includes("OBSERVABILITY.map(") && sidebar.includes("SPRINT_ROUTES.map("), "사이드바가 두 화면군을 모두 그리지 않는다");
-  assert.equal((sidebar.match(/<NavLink /g) ?? []).length, 2, "사이드바 줄이 NavLink 를 거치지 않는다");
+  assert.equal((sidebar.match(/<NavLink /g) ?? []).length, 3, "사이드바 줄이 NavLink 를 거치지 않는다");
+});
+
+/* ── Experiment lab (2026-12-06) ────────────────────────────────────────────
+ * The lab is the one part of the dashboard that runs a command. These pin the three things that
+ * could go wrong quietly: a browser value reaching a shell, a missing value drawn as a number, and
+ * a gloss standing in for what the engine recorded. */
+ok("lab words: strategy names follow the deck, the id is always printed, unknown ids are shown as written", () => {
+  assert.equal(strategyPlain("S5"), "AI ④ + 예산 최적화");
+  assert.equal(strategyTitle("S1"), "S1 · 기존 규칙");
+  assert.equal(strategyTitle("RULE"), "RULE · 사용자 규칙");
+  assert.equal(strategyTitle("S9"), "S9");
+  assert.equal(strategyTitle(null), "전략 미표기");
+  for (const v of ["constructor", "__proto__", "", 5, undefined]) assert.equal(strategyPlain(v), null, String(v));
+  assert.equal(churnModelTitle("lstm"), "딥러닝(LSTM) — 이 세계의 과거로 학습");
+  assert.equal(churnModelTitle("something"), "something");
+  assert.equal(churnModelTitle(undefined), null);
+});
+ok("lab words: a custom rule is a sentence only when every value is there — never a half-filled one", () => {
+  const rule = { min_days_since_last_purchase: 14, max_days_since_last_purchase: 60, min_lifetime_order_count: 1, action: "T2" };
+  assert.equal(ruleSentence(rule), "마지막 구매 후 14~60일 · 누적 1회 이상 구매한 고객에게 T2(3,000원 쿠폰)");
+  assert.equal(ruleSentence({ ...rule, action: "T9" }), "마지막 구매 후 14~60일 · 누적 1회 이상 구매한 고객에게 T9");
+  for (const broken of [null, undefined, {}, { ...rule, min_days_since_last_purchase: "14" }, { ...rule, action: 3 }]) {
+    assert.equal(ruleSentence(broken), null);
+  }
+  assert.equal(stepTitle({ index: 2, kind: "advance", applied: { id: "S5" } }), "적용해 진행 — S5 · AI ④ + 예산 최적화");
+  assert.equal(stepTitle({ index: 2, kind: "advance", applied: { id: null } }), "처치 없이 진행");
+  assert.equal(stepTitle({ index: 9, kind: "mystery" }), "알 수 없는 단계 · mystery");
+});
+ok("lab switch: on only where the dashboard listens on this machine, unless the deployment says otherwise", () => {
+  // 설정이 없으면 이 기기에서만 여는 주소일 때만 켠다 — 컨테이너(0.0.0.0)에서 포트를 연 것만으로 엔진 실행 버튼이 열리지 않는다
+  for (const host of [undefined, "", "127.0.0.1", "localhost", "::1", " 127.0.0.1 "]) {
+    assert.equal(labEnabledFor({ AIROI_DASHBOARD_HOST: host }), true, `host=${host}`);
+  }
+  for (const host of ["0.0.0.0", "::", "192.168.0.10", "dashboard.internal"]) {
+    assert.equal(labEnabledFor({ AIROI_DASHBOARD_HOST: host }), false, `host=${host}`);
+  }
+  // 명시한 값이 이긴다 — 0 은 켬, 그 밖의 비어 있지 않은 값은 끔
+  assert.equal(labEnabledFor({ AIROI_DASHBOARD_HOST: "0.0.0.0", AIROI_LAB_DISABLE: "0" }), true);
+  for (const flag of ["1", "true", "yes"]) {
+    assert.equal(labEnabledFor({ AIROI_DASHBOARD_HOST: "127.0.0.1", AIROI_LAB_DISABLE: flag }), false, `flag=${flag}`);
+  }
+  assert.equal(labEnabledFor({ AIROI_DASHBOARD_HOST: "0.0.0.0", AIROI_LAB_DISABLE: " " }), false); // 빈 값은 설정이 아니다
+  const run = codeOnly("../src/lib/lab/run.ts");
+  assert.ok(run.includes("labEnabledFor(process.env)"), "실행기가 같은 판정을 쓰지 않는다");
+});
+ok("lab runner: arguments go to the engine as an argv array — nothing a browser sends reaches a shell", () => {
+  const run = codeOnly("../src/lib/lab/run.ts");
+  assert.ok(run.includes('spawn(python, ["-m", module, ...args]'), "엔진을 argv 배열로 띄우지 않는다");
+  assert.ok(!/shell\s*:\s*true/.test(run) && !/\bexec(?:Sync)?\(/.test(run), "셸을 거쳐 실행한다");
+  assert.ok(run.includes("AIROI_LAB_DISABLE") && run.includes('"application/json"'), "제어 끄기 · 같은 출처 JSON 검사가 없다");
+  for (const rel of ["../src/app/api/lab/worlds/route.ts", "../src/app/api/lab/worlds/[world]/steps/route.ts", "../src/app/api/lab/worlds/[world]/agent/route.ts"]) {
+    const route = codeOnly(rel);
+    assert.ok(route.includes("refuseRequest(request)"), `${rel} 가 요청 검사를 건너뛴다`);
+    assert.ok(!route.includes("child_process"), `${rel} 가 실행기를 거치지 않고 직접 실행한다`);
+  }
+  const steps = codeOnly("../src/app/api/lab/worlds/[world]/steps/route.ts");
+  assert.ok(steps.includes("isWorldId(world)") && steps.includes("const ID = /^[A-Z0-9]{2,6}$/"), "세계 ID · 전략 ID 의 형식 검사가 없다");
+});
+ok("lab screens: a value is drawn only when its status is ok, and no missing value becomes a number", () => {
+  const views = codeOnly("../src/components/lab/views.tsx");
+  assert.ok(views.includes('m.status === "ok" && isNum(m.value) ? m.value : null'), "값의 status 를 보지 않고 그린다");
+  for (const rel of ["../src/components/lab/views.tsx", "../src/components/lab/controls.tsx", "../src/app/(lab)/lab/page.tsx", "../src/app/(lab)/lab/[world]/page.tsx", "../src/app/(lab)/lab/compare/page.tsx", "../src/lib/artifacts/lab.ts"]) {
+    const code = codeOnly(rel);
+    assert.ok(!/\?\?\s*0\b|\|\|\s*0\b|\bNumber\(|parseFloat\(|toFixed\(|toLocaleString\(/.test(code), `${rel} 에 0 채우기 · 화면 계산 패턴이 있다`);
+  }
+  assert.ok(views.includes("탐색 실행") && views.includes("봉인한 최종 평가"), "탐색 실행 고지가 화면 머리에 없다");
+  const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
+  assert.ok(page.includes("[...steps].reverse()"), "단계 순서를 기록의 순서에서 뒤집는 것 말고 다르게 바꾼다");
+});
+ok("lab reader: only plain world ids are opened, through the artifact whitelist", () => {
+  const reader = codeOnly("../src/lib/artifacts/lab.ts");
+  assert.ok(reader.includes("resolveArtifactPath(") && reader.includes("/^[A-Za-z0-9-]{1,64}$/"), "세계 기록을 화이트리스트 · ID 검사 없이 읽는다");
+  assert.ok(!reader.includes("data/"), "화면이 시뮬레이터 출력 폴더를 읽는다");
 });
 
 console.log(`\n${passed} assertions passed.`);

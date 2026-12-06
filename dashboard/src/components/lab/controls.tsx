@@ -1,0 +1,444 @@
+"use client";
+
+/**
+ * The lab's controls — the only client components on these screens.
+ *
+ * Each form posts JSON to a route under /api/lab and then re-reads the page; nothing is computed in
+ * the browser and no result is ever shown that did not come back from the engine's record. A
+ * refusal from the engine (out-of-range value, reserved seed, a step already running) is shown as
+ * the engine wrote it, next to the button — there is no toast to miss (AGENTS.md §7).
+ */
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+
+import { LAB_ARMS, LAB_STRATEGIES, armTitle, strategyTitle } from "@/lib/format/lab";
+
+const FIELD = "h-control-md rounded-md border border-border-control bg-surface px-md text-body-md text-text";
+const LABEL = "text-label-md text-text";
+const HELP = "text-body-sm text-text-secondary";
+const PRIMARY =
+  "obs-transition inline-flex h-control-md items-center justify-center rounded-md bg-primary px-lg text-label-md text-on-primary hover:bg-primary-hover disabled:cursor-not-allowed disabled:bg-disabled-background disabled:text-disabled-text";
+const CHIP = "obs-transition inline-flex min-h-(--spacing-control-sm) cursor-pointer items-center gap-xs rounded-md border px-md text-body-sm";
+const chip = (on: boolean) => `${CHIP} ${on ? "border-primary bg-surface-selected font-semibold text-primary" : "border-border-control bg-surface text-text hover:bg-surface-muted"}`;
+
+/** Digits only → integer, anything else → null. `parseInt("12abc")` would quietly accept 12. */
+function toInt(text: string): number | null {
+  return /^\d{1,12}$/.test(text.trim()) ? parseInt(text.trim(), 10) : null;
+}
+
+async function post(url: string, body: unknown): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; message: string }> {
+  try {
+    const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!response.ok) return { ok: false, message: typeof data.message === "string" ? data.message : `요청이 실패했습니다(${response.status})` };
+    return { ok: true, data };
+  } catch (error) {
+    return { ok: false, message: `요청을 보내지 못했습니다 — ${(error as Error).message}` };
+  }
+}
+
+function Refusal({ message }: { message: string | null }) {
+  if (message === null) return null;
+  return (
+    <p role="alert" className="rounded-md border border-(--obs-notrun-border) bg-surface px-md py-sm text-body-sm text-(--obs-notrun-ink)">
+      실행하지 않았습니다 — {message}
+    </p>
+  );
+}
+
+/** Re-reads the page while a step is running, so the stage line and the finished record appear by themselves. */
+export function JobWatcher({ running }: { running: boolean }) {
+  const router = useRouter();
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => router.refresh(), 1500);
+    return () => clearInterval(timer);
+  }, [running, router]);
+  return null;
+}
+
+export function CreateWorldForm({ disabled }: { disabled: boolean }) {
+  const router = useRouter();
+  const [name, setName] = useState("");
+  const [customers, setCustomers] = useState("2000");
+  const [days, setDays] = useState("312");
+  const [seed, setSeed] = useState("7");
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    const [n, d, s] = [toInt(customers), toInt(days), toInt(seed)];
+    if (n === null || d === null || s === null) {
+      setRefusal("고객 수 · 과거 기간 · seed 는 숫자로 적습니다");
+      return;
+    }
+    setBusy(true);
+    setRefusal(null);
+    const result = await post("/api/lab/worlds", { name, customers: n, warmup_days: d, seed: s });
+    if (!result.ok) {
+      setBusy(false);
+      setRefusal(result.message);
+      return;
+    }
+    router.push(`/lab/${String(result.data.world_id)}`);
+  }
+
+  return (
+    <form onSubmit={submit} className="flex flex-col gap-md">
+      <div className="grid grid-cols-1 gap-md md:grid-cols-2 xl:grid-cols-4">
+        <label className="flex flex-col gap-xs">
+          <span className={LABEL}>이름</span>
+          <input className={FIELD} value={name} onChange={(e) => setName(e.target.value)} placeholder="예: 12월 2천 명" maxLength={60} />
+          <span className={HELP}>비워 두면 ID 가 이름입니다</span>
+        </label>
+        <label className="flex flex-col gap-xs">
+          <span className={LABEL}>고객 수(명)</span>
+          <input className={FIELD} inputMode="numeric" value={customers} onChange={(e) => setCustomers(e.target.value)} />
+          <span className="flex flex-wrap gap-xs">
+            {["1000", "2000", "5000"].map((v) => (
+              <button key={v} type="button" className={chip(customers === v)} onClick={() => setCustomers(v)}>
+                {v === "1000" ? "1,000" : v === "2000" ? "2,000" : "5,000"}
+              </button>
+            ))}
+          </span>
+        </label>
+        <label className="flex flex-col gap-xs">
+          <span className={LABEL}>과거 기간(일)</span>
+          <input className={FIELD} inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} />
+          <span className="flex flex-wrap gap-xs">
+            {["180", "312", "365"].map((v) => (
+              <button key={v} type="button" className={chip(days === v)} onClick={() => setDays(v)}>
+                {v}일
+              </button>
+            ))}
+          </span>
+        </label>
+        <label className="flex flex-col gap-xs">
+          <span className={LABEL}>seed</span>
+          <input className={FIELD} inputMode="numeric" value={seed} onChange={(e) => setSeed(e.target.value)} />
+          <span className={HELP}>같은 seed · 인원 · 기간이면 같은 세계가 다시 만들어집니다</span>
+        </label>
+      </div>
+      <div className="flex flex-wrap items-center gap-md">
+        <button type="submit" className={PRIMARY} disabled={busy || disabled}>
+          {busy ? "만드는 중…" : "세계 만들기"}
+        </button>
+        <span className={HELP}>2,000명 · 312일이면 30초쯤 걸립니다. 만든 뒤 예측과 전략 비교를 이어서 합니다.</span>
+      </div>
+      <Refusal message={refusal} />
+    </form>
+  );
+}
+
+export interface StepDefaults {
+  mode: "compare" | "advance" | "schedule";
+  strategies: string[];
+  strategy: string | null;
+  days: number;
+  budgetKrw: number | null;
+  arms: string[];
+  churnModel: "hist_gb" | "lstm";
+  rule: { lo: number; hi: number; orders: number; action: string };
+}
+
+export function StepForm({ worldId, disabled, defaults }: { worldId: string; disabled: boolean; defaults: StepDefaults }) {
+  const router = useRouter();
+  const [mode, setMode] = useState<"compare" | "advance" | "schedule">(defaults.mode);
+  const [plan, setPlan] = useState<{ days: string; strategy: string }[]>([
+    { days: "30", strategy: "" },
+    { days: "60", strategy: "S1" },
+    { days: "60", strategy: "S5" },
+  ]);
+  const [picked, setPicked] = useState<string[]>(defaults.strategies);
+  const [single, setSingle] = useState<string>(defaults.strategy === null ? "" : defaults.strategy);
+  const [days, setDays] = useState(String(defaults.days));
+  const [budgetMode, setBudgetMode] = useState<"c_rule" | "explicit">(defaults.budgetKrw === null ? "c_rule" : "explicit");
+  const [budget, setBudget] = useState(defaults.budgetKrw === null ? "" : String(defaults.budgetKrw));
+  const [arms, setArms] = useState<string[]>(defaults.arms);
+  const [churnModel, setChurnModel] = useState<"hist_gb" | "lstm">(defaults.churnModel);
+  const [lo, setLo] = useState(String(defaults.rule.lo));
+  const [hi, setHi] = useState(String(defaults.rule.hi));
+  const [orders, setOrders] = useState(String(defaults.rule.orders));
+  const [action, setAction] = useState(defaults.rule.action);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+
+  const usesRule = mode === "compare" ? picked.includes("RULE") : mode === "advance" ? single === "RULE" : plan.some((r) => r.strategy === "RULE");
+  const usesStrategy = mode === "compare" || (mode === "advance" ? single !== "" : plan.some((r) => r.strategy !== ""));
+  const setRow = (i: number, patch: Partial<{ days: string; strategy: string }>) => setPlan(plan.map((r, k) => (k === i ? { ...r, ...patch } : r)));
+  const toggle = (list: string[], set: (v: string[]) => void, id: string, order: readonly string[]) =>
+    set(order.filter((x) => (x === id ? !list.includes(x) : list.includes(x))));
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    const body: Record<string, unknown> = { command: mode };
+    if (mode === "schedule") {
+      const steps: { days: number; strategy: string | null }[] = [];
+      for (const row of plan) {
+        const n = toInt(row.days);
+        if (n === null) return setRefusal("일정의 기간(일)은 숫자로 적습니다");
+        steps.push({ days: n, strategy: row.strategy === "" ? null : row.strategy });
+      }
+      body.steps = steps;
+    } else {
+      const d = toInt(days);
+      if (d === null) return setRefusal("기간(일)은 숫자로 적습니다");
+      body.days = d;
+    }
+    if (note.trim().length > 0) body.note = note.trim();
+    if (mode === "compare") body.strategies = picked;
+    else if (mode === "advance" && single !== "") body.strategy = single;
+    if (usesStrategy) {
+      body.arms = arms;
+      body.churn_model = churnModel;
+      if (budgetMode === "explicit") {
+        const b = toInt(budget);
+        if (b === null) return setRefusal("예산(원)은 숫자로 적습니다");
+        body.budget_krw = b;
+      }
+      if (usesRule) {
+        const [a, b, c] = [toInt(lo), toInt(hi), toInt(orders)];
+        if (a === null || b === null || c === null) return setRefusal("사용자 규칙의 값은 숫자로 적습니다");
+        body.rule = { min_days_since_last_purchase: a, max_days_since_last_purchase: b, min_lifetime_order_count: c, action };
+      }
+    }
+    setBusy(true);
+    setRefusal(null);
+    const result = await post(`/api/lab/worlds/${worldId}/steps`, body);
+    setBusy(false);
+    if (!result.ok) return setRefusal(result.message);
+    router.replace(`/lab/${worldId}`);
+    router.refresh();
+  }
+
+  return (
+    <form onSubmit={submit} className="flex flex-col gap-md">
+      <fieldset className="flex flex-col gap-xs">
+        <legend className={LABEL}>무엇을 할까요</legend>
+        <div className="mt-xs grid grid-cols-3 gap-xs">
+          <label className={chip(mode === "compare")}>
+            <input type="radio" name="mode" className="sr-only" checked={mode === "compare"} onChange={() => setMode("compare")} />
+            전략 비교
+          </label>
+          <label className={chip(mode === "advance")}>
+            <input type="radio" name="mode" className="sr-only" checked={mode === "advance"} onChange={() => setMode("advance")} />
+            기간 진행
+          </label>
+          <label className={chip(mode === "schedule")}>
+            <input type="radio" name="mode" className="sr-only" checked={mode === "schedule"} onChange={() => setMode("schedule")} />
+            일정 실행
+          </label>
+        </div>
+        <p className={HELP}>
+          {mode === "compare"
+            ? "지금 시점에서 세계를 갈라 전략마다 따로 돌려 봅니다. 본선의 시간은 그대로입니다."
+            : mode === "advance"
+              ? "본선의 시간을 보냅니다. 전략을 고르면 지금 예측으로 대상을 정해 적용한 뒤 진행합니다."
+              : "구간을 차례로 진행합니다 — 구간마다 그 시점의 예측으로 대상을 다시 정합니다."}
+        </p>
+      </fieldset>
+
+      {mode === "compare" ? (
+        <fieldset className="flex flex-col gap-xs">
+          <legend className={LABEL}>비교할 전략 (둘 이상)</legend>
+          <div className="mt-xs flex flex-col gap-xs">
+            {LAB_STRATEGIES.map((id) => (
+              <label key={id} className={chip(picked.includes(id))}>
+                <input type="checkbox" className="sr-only" checked={picked.includes(id)} onChange={() => toggle(picked, setPicked, id, LAB_STRATEGIES)} />
+                {strategyTitle(id)}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      ) : mode === "schedule" ? (
+        <fieldset className="flex flex-col gap-xs">
+          <legend className={LABEL}>구간 (위에서부터 차례로)</legend>
+          <ol className="mt-xs flex flex-col gap-xs">
+            {plan.map((row, i) => (
+              <li key={i} className="grid grid-cols-[4.5rem_minmax(0,1fr)_2.25rem] items-center gap-xs">
+                <input className={FIELD} inputMode="numeric" value={row.days} onChange={(e) => setRow(i, { days: e.target.value })} aria-label={`구간 ${i + 1} 기간(일)`} />
+                <select className={FIELD} value={row.strategy} onChange={(e) => setRow(i, { strategy: e.target.value })} aria-label={`구간 ${i + 1} 전략`}>
+                  <option value="">처치 없이</option>
+                  {LAB_STRATEGIES.filter((id) => id !== "S0").map((id) => (
+                    <option key={id} value={id}>
+                      {strategyTitle(id)}
+                    </option>
+                  ))}
+                </select>
+                <button type="button" className={`${chip(false)} justify-center px-0`} onClick={() => setPlan(plan.filter((_, k) => k !== i))} disabled={plan.length <= 1} aria-label={`구간 ${i + 1} 빼기`}>
+                  −
+                </button>
+              </li>
+            ))}
+          </ol>
+          <button type="button" className={`${chip(false)} justify-center`} onClick={() => setPlan([...plan, { days: "42", strategy: "" }])} disabled={plan.length >= 12}>
+            구간 더하기
+          </button>
+          <p className={HELP}>왼쪽은 기간(일)입니다. 예: 30일은 그대로 두고, 다음 60일은 기존 규칙, 그다음 60일은 AI ④.</p>
+        </fieldset>
+      ) : (
+        <label className="flex flex-col gap-xs">
+          <span className={LABEL}>적용할 전략</span>
+          <select className={FIELD} value={single} onChange={(e) => setSingle(e.target.value)}>
+            <option value="">처치 없이 진행</option>
+            {LAB_STRATEGIES.filter((id) => id !== "S0").map((id) => (
+              <option key={id} value={id}>
+                {strategyTitle(id)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+
+      {mode === "schedule" ? null : (
+      <label className="flex flex-col gap-xs">
+        <span className={LABEL}>기간(일)</span>
+        <input className={FIELD} inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} />
+        <span className="flex flex-wrap gap-xs">
+          {["30", "42", "60"].map((v) => (
+            <button key={v} type="button" className={chip(days === v)} onClick={() => setDays(v)}>
+              {v}일
+            </button>
+          ))}
+        </span>
+        <span className={HELP}>쿠폰 · 알림의 효과는 보낸 날부터 42일 동안 이어집니다.</span>
+      </label>
+      )}
+
+      {usesStrategy ? (
+        <>
+          <fieldset className="flex flex-col gap-xs">
+            <legend className={LABEL}>예산 상한</legend>
+            <div className="mt-xs grid grid-cols-2 gap-xs">
+              <label className={chip(budgetMode === "c_rule")}>
+                <input type="radio" name="budget" className="sr-only" checked={budgetMode === "c_rule"} onChange={() => setBudgetMode("c_rule")} />
+                기존 규칙의 비용
+              </label>
+              <label className={chip(budgetMode === "explicit")}>
+                <input type="radio" name="budget" className="sr-only" checked={budgetMode === "explicit"} onChange={() => setBudgetMode("explicit")} />
+                직접 입력
+              </label>
+            </div>
+            {budgetMode === "explicit" ? (
+              <input className={FIELD} inputMode="numeric" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="원" aria-label="예산(원)" />
+            ) : (
+              <p className={HELP}>기존 규칙(S1)이 지금 대상 전원에게 쓰는 계획 비용을 모든 전략의 상한으로 씁니다.</p>
+            )}
+          </fieldset>
+
+          <fieldset className="flex flex-col gap-xs">
+            <legend className={LABEL}>AI 가 고를 수 있는 처치</legend>
+            <div className="mt-xs grid grid-cols-2 gap-xs">
+              {LAB_ARMS.map((arm) => (
+                <label key={arm} className={chip(arms.includes(arm))}>
+                  <input type="checkbox" className="sr-only" checked={arms.includes(arm)} onChange={() => toggle(arms, setArms, arm, LAB_ARMS)} />
+                  {armTitle(arm)}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+
+          <fieldset className="flex flex-col gap-xs">
+            <legend className={LABEL}>이탈 예측 모델</legend>
+            <div className="mt-xs grid grid-cols-2 gap-xs">
+              <label className={chip(churnModel === "hist_gb")}>
+                <input type="radio" name="churn" className="sr-only" checked={churnModel === "hist_gb"} onChange={() => setChurnModel("hist_gb")} />
+                기본 모델
+              </label>
+              <label className={chip(churnModel === "lstm")}>
+                <input type="radio" name="churn" className="sr-only" checked={churnModel === "lstm"} onChange={() => setChurnModel("lstm")} />
+                딥러닝(LSTM)
+              </label>
+            </div>
+            <p className={HELP}>
+              {churnModel === "lstm"
+                ? "이 세계의 과거 기록으로 그 자리에서 학습합니다(40초쯤 더 걸립니다). 떠날 확률이 쓰이는 S2 · S3 의 순서가 달라집니다."
+                : "개발 세계에서 학습해 고정해 둔 모델(HistGB)을 불러와 씁니다."}
+            </p>
+          </fieldset>
+        </>
+      ) : null}
+
+      {usesRule ? (
+        <fieldset className="flex flex-col gap-xs rounded-md border border-border bg-surface-muted p-md">
+          <legend className={LABEL}>사용자 규칙</legend>
+          <div className="grid grid-cols-2 gap-sm">
+            <label className="flex flex-col gap-xs">
+              <span className={HELP}>마지막 구매 후 최소(일)</span>
+              <input className={FIELD} inputMode="numeric" value={lo} onChange={(e) => setLo(e.target.value)} />
+            </label>
+            <label className="flex flex-col gap-xs">
+              <span className={HELP}>최대(일)</span>
+              <input className={FIELD} inputMode="numeric" value={hi} onChange={(e) => setHi(e.target.value)} />
+            </label>
+            <label className="flex flex-col gap-xs">
+              <span className={HELP}>누적 구매 최소(회)</span>
+              <input className={FIELD} inputMode="numeric" value={orders} onChange={(e) => setOrders(e.target.value)} />
+            </label>
+            <label className="flex flex-col gap-xs">
+              <span className={HELP}>보낼 것</span>
+              <select className={FIELD} value={action} onChange={(e) => setAction(e.target.value)}>
+                {LAB_ARMS.map((arm) => (
+                  <option key={arm} value={arm}>
+                    {armTitle(arm)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <p className={HELP}>기존 규칙(S1)은 28~90일 · 2회 이상 · T3 입니다. 값을 바꿔 견줘 볼 수 있습니다.</p>
+        </fieldset>
+      ) : null}
+
+      <label className="flex flex-col gap-xs">
+        <span className={LABEL}>메모 (선택)</span>
+        <input className={FIELD} value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} placeholder="이 단계에서 확인하려는 것" />
+      </label>
+
+      <button type="submit" className={PRIMARY} disabled={busy || disabled}>
+        {busy ? "시작하는 중…" : mode === "compare" ? "비교 실행" : mode === "advance" ? "진행" : "일정 실행"}
+      </button>
+      {disabled ? <p className={HELP}>지금 다른 단계가 돌고 있거나 세계가 준비되지 않았습니다.</p> : null}
+      <Refusal message={refusal} />
+    </form>
+  );
+}
+
+/** Asks the analysis agent. While it works the page is re-read until a newer record shows up. */
+export function AgentButton({ worldId, latestIndex, disabled }: { worldId: string; latestIndex: number | null; disabled: boolean }) {
+  const router = useRouter();
+  const [question, setQuestion] = useState("");
+  const [waitingFrom, setWaitingFrom] = useState<number | null | undefined>(undefined);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const waiting = waitingFrom !== undefined && waitingFrom === latestIndex;
+
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setInterval(() => router.refresh(), 2000);
+    const stop = setTimeout(() => setWaitingFrom(undefined), 120000);
+    return () => {
+      clearInterval(timer);
+      clearTimeout(stop);
+    };
+  }, [waiting, router]);
+
+  async function ask() {
+    setRefusal(null);
+    const result = await post(`/api/lab/worlds/${worldId}/agent`, { question });
+    if (!result.ok) return setRefusal(result.message);
+    setWaitingFrom(latestIndex);
+    router.refresh();
+  }
+
+  return (
+    <div className="flex flex-col gap-sm">
+      <input className={FIELD} value={question} onChange={(e) => setQuestion(e.target.value)} maxLength={300} placeholder="묻고 싶은 것 (선택) — 예: 예산을 줄이면?" aria-label="에이전트에게 물을 것" />
+      <button type="button" className={PRIMARY} onClick={ask} disabled={disabled || waiting}>
+        {waiting ? "분석하는 중…" : "분석 요청"}
+      </button>
+      <Refusal message={refusal} />
+    </div>
+  );
+}
