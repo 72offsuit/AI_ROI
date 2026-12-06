@@ -108,27 +108,74 @@ class AcceptedFirst(LaunchCase):
 
 
 class Guard(LaunchCase):
-    def test_a_running_command_is_not_overwritten(self) -> None:
-        path = self.root / "W-1" / "job.json"
-        for status in launch.ACTIVE:
-            with self.subTest(status=status):
-                before = {"status": status, "pid": os.getppid(), "command": "compare", "stage": "S1 — 진행"}
-                launch.write_job(path, before)
-                code, err = self.run_launch(["advance", "--world", "W-1"], "raise SystemExit('엔진을 띄우면 안 된다')")
-                self.assertEqual(code, launch.REFUSED_EXIT)
-                self.assertIn("다른 명령이 돌고 있다(compare", err)
-                self.assertEqual(self.job(), before)
+    def _lock(self, world: str, pid: int, job_id: str = "0123456789abcdef", command: str = "compare") -> Path:
+        path = launch.lock_path(world)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"job_id": job_id, "pid": pid, "command": command}), encoding="utf-8")
+        return path
 
-    def test_a_dead_or_finished_record_is_taken_over(self) -> None:
+    def test_a_running_command_is_not_overwritten(self) -> None:
+        """다른 명령이 슬롯을 쥐고 있으면 거절하고, 그 명령의 진행 기록 · 잠금은 그대로 둔다."""
         path = self.root / "W-1" / "job.json"
-        for before in ({"status": "running", "pid": 2 ** 22 + 4321, "command": "compare"},
-                       {"status": "done", "pid": os.getppid(), "command": "compare"},
-                       {"status": "running", "pid": "숫자가 아니다", "command": "compare"}):
-            with self.subTest(before=before):
-                launch.write_job(path, before)
-                code, _ = self.run_launch(["advance", "--world", "W-1"], "import sys; sys.exit(1)")
-                self.assertEqual(code, 1)
-                self.assertEqual(self.job()["command"], "advance")
+        before = {"status": "running", "pid": os.getppid(), "command": "compare", "stage": "S1 — 진행", "job_id": "0123456789abcdef"}
+        launch.write_job(path, before)
+        lock = self._lock("W-1", os.getppid())
+        held = lock.read_text(encoding="utf-8")
+        code, err = self.run_launch(["advance", "--world", "W-1"], "raise SystemExit('엔진을 띄우면 안 된다')")
+        self.assertEqual(code, launch.REFUSED_EXIT)
+        self.assertIn("다른 명령이 돌고 있다(compare", err)
+        self.assertEqual(self.job(), before)
+        self.assertEqual(lock.read_text(encoding="utf-8"), held)
+
+    def test_the_slot_is_taken_atomically_and_released_only_by_its_owner(self) -> None:
+        """PR #380 리뷰 2차 — 두 요청이 빈 자리를 함께 봐도 하나만 잡는다. 놓는 것은 잡은 쪽뿐이다."""
+        self.assertIsNone(launch.acquire_slot("W-1", "a" * 16, "compare"))
+        refused = launch.acquire_slot("W-1", "b" * 16, "advance")
+        self.assertIn("다른 명령이 돌고 있다(compare", refused)
+        launch.release_slot("W-1", "b" * 16)                       # 남의 슬롯은 놓지 못한다
+        self.assertTrue(launch.lock_path("W-1").exists())
+        launch.release_slot("W-1", "a" * 16)
+        self.assertFalse(launch.lock_path("W-1").exists())
+        self.assertIsNone(launch.acquire_slot("W-1", "b" * 16, "advance"))
+        self.assertEqual(json.loads(launch.lock_path("W-1").read_text(encoding="utf-8"))["job_id"], "b" * 16)
+        self.assertEqual([p.name for p in (self.root / "W-1").iterdir()], [launch.LOCK_NAME])   # 임시 파일을 남기지 않는다
+
+    def test_a_dead_holder_is_taken_over_and_the_slot_is_free_after_the_command(self) -> None:
+        self._lock("W-1", 2 ** 22 + 4321)                           # 죽은 프로세스가 남긴 잠금
+        launch.write_job(self.root / "W-1" / "job.json", {"status": "running", "pid": 2 ** 22 + 4321, "command": "compare"})
+        code, _ = self.run_launch(["advance", "--world", "W-1"], "import sys; sys.exit(1)")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.job()["command"], "advance")
+        self.assertFalse(launch.lock_path("W-1").exists())          # 명령이 끝나면 슬롯을 놓는다
+        code, _ = self.run_launch(["compare", "--world", "W-1"], "import sys; sys.exit(1)")
+        self.assertEqual(self.job()["command"], "compare")
+
+    def test_the_slot_is_held_while_the_engine_runs_and_the_command_id_reaches_it(self) -> None:
+        script = ("import json,os,sys;"
+                  f"root={str(self.root)!r};"
+                  "lock=json.load(open(os.path.join(root,'W-1','job.lock'),encoding='utf-8'));"
+                  "job=json.load(open(os.path.join(root,'W-1','job.json'),encoding='utf-8'));"
+                  "sys.stderr.write('ids '+str(lock['job_id']==job['job_id']==os.environ['AIROI_LAB_JOB_ID'])+'\\n');"
+                  "sys.exit(1)")
+        with mock.patch.dict(os.environ, {launch.JOB_ID_ENV: "c0ffee0123456789"}):
+            code, err = self.run_launch(["advance", "--world", "W-1"], script)
+        self.assertIn("ids True", err)
+        self.assertEqual(self.job()["job_id"], "c0ffee0123456789")   # 화면이 정해 넘긴 식별자를 쓴다
+        with mock.patch.dict(os.environ, {launch.JOB_ID_ENV: "../bad"}):
+            self.run_launch(["advance", "--world", "W-1"], "import sys; sys.exit(1)")
+        self.assertTrue(launch.valid_job_id(self.job()["job_id"]))   # 형식이 아니면 새로 만든다
+        self.assertNotEqual(self.job()["job_id"], "../bad")
+
+    def test_the_launcher_closes_only_its_own_command_record(self) -> None:
+        """PR #380 리뷰 2차 — 엔진이 끝나기 전에 진행 기록이 다른 명령의 것으로 바뀌어 있으면 창구는 그것을 닫지 않는다."""
+        other = {"job_id": "feedfacefeedface", "status": "starting", "command": "advance", "pid": 1}
+        script = ("import json,os,sys;"
+                  f"p=os.path.join({str(self.root)!r},'W-1','job.json');"
+                  f"json.dump({other!r},open(p,'w',encoding='utf-8'));"
+                  "sys.exit(1)")
+        code, _ = self.run_launch(["compare", "--world", "W-1"], script)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.job(), other)
 
     def test_a_bad_world_id_is_refused_without_writing(self) -> None:
         for bad in ("../x", "a/b", "W 1", "", "W" * 65):
@@ -155,7 +202,7 @@ class Guard(LaunchCase):
                 imported.update(alias.name.split(".")[0] for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
                 imported.add((node.module or "").split(".")[0])
-        self.assertLessEqual(imported, {"__future__", "json", "os", "subprocess", "sys", "time", "datetime", "pathlib", "typing"})
+        self.assertLessEqual(imported, {"__future__", "json", "os", "secrets", "subprocess", "sys", "time", "datetime", "pathlib", "typing"})
 
 
 if __name__ == "__main__":

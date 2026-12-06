@@ -91,7 +91,14 @@ export default async function ComparePage({ searchParams }: { searchParams: Prom
   // 이탈 예측 모델이 다르면 떠날 확률을 쓰는 전략(S2 · S3)의 대상이 달라진다 — 그 차이를 조건으로 보인다(PR #380 리뷰 P2).
   const model = (s: Side) => s.step.prediction?.churn?.model ?? s.step.conditions?.churn_model ?? null;
   const trainedOn = (s: Side): string | null =>
-    model(s) === "lstm" ? `이 세계의 과거(${fmtStamp(s.step.at) ?? "시점 미표기"} 까지) — 그 자리에서 학습` : typeof s.world.models?.trained_run === "string" ? s.world.models.trained_run : null;
+    model(s) === "lstm"
+      ? `이 세계의 과거(${fmtStamp(s.step.at) ?? "시점 미표기"} 까지) — 그 자리에서 학습`
+      : // 그 단계가 실제로 불러온 묶음의 출처가 먼저다. 그 기록이 없는 옛 단계만 세계를 만들 때 적은 값을 쓴다.
+        typeof s.step.models?.trained_run === "string"
+        ? s.step.models.trained_run
+        : typeof s.world.models?.trained_run === "string"
+          ? `${s.world.models.trained_run} (세계를 만들 때 기록)`
+          : null;
   const conditions: { label: string; cell: (s: Side) => React.ReactNode; key: (s: Side) => unknown }[] = [
     { label: "고객 수", cell: (s) => <><Val text={fmtInt(s.world.config?.num_customers)} />명</>, key: (s) => s.world.config?.num_customers },
     { label: "seed", cell: (s) => <Val text={fmtId(s.world.config?.seed)} />, key: (s) => s.world.config?.seed },

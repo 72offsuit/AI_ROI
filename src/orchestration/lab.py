@@ -132,16 +132,28 @@ class Job:
     """
 
     def __init__(self, world_id: str, command: str, args: Mapping[str, Any]) -> None:
+        self.world_id = world_id
         self.path = world_dir(world_id) / "job.json"
-        previous = lab_launch.read_job(self.path)
+        #: 실제 일을 시작했는가 — 그 전에 조건이 맞지 않아 멈추면 「거절」이고(아무것도 하지 않았다), 그 뒤면 「실패」다.
+        self.working = False
         launcher = _launcher_pid()
-        # 「우리 것」은 창구가 쓴 접수 기록뿐이다. 같은 프로세스가 이미 쓴 running 기록은 다른 명령으로 본다(한 명령 = 한 기록).
-        busy = lab_launch.busy_reason(previous, own_pids=() if launcher is None else (launcher,))
-        if busy is not None:
-            raise LabError(busy)
-        accepted = (previous or {}).get("accepted_at") if launcher is not None and (previous or {}).get("pid") == launcher else None
+        given = os.environ.get(lab_launch.JOB_ID_ENV)
+        accepted = None
+        if launcher is not None:
+            # 창구가 접수 슬롯을 잡고 접수 기록을 써 뒀다. 그 기록이 **이 명령의 것**일 때만 이어받는다(식별자 대조).
+            previous = lab_launch.read_job(self.path)
+            if not lab_launch.valid_job_id(given) or previous is None or previous.get("job_id") != given:
+                raise LabError("접수 기록이 이 명령의 것이 아니다 — 이 세계에 다른 명령이 접수됐다")
+            self.job_id, self._owns_slot, accepted = given, False, previous.get("accepted_at")
+        else:
+            # 창구 없이 바로 부른 경우(명령줄 · 시험) — 같은 슬롯을 여기서 잡는다. 끝낼 때 놓는다.
+            self.job_id = lab_launch.new_job_id()
+            busy = lab_launch.acquire_slot(world_id, self.job_id, command)
+            if busy is not None:
+                raise LabError(busy)
+            self._owns_slot = True
         self.body: dict[str, Any] = {
-            "lab": LAB, "world_id": world_id, "command": command, "args": dict(args), "pid": os.getpid(),
+            "lab": LAB, "world_id": world_id, "job_id": self.job_id, "command": command, "args": dict(args), "pid": os.getpid(),
             "status": "running", "accepted_at": accepted, "started_at": now_iso(), "updated_at": now_iso(), "stage": "시작",
             "log": [], "error": None, "progress": None,
         }
@@ -149,6 +161,7 @@ class Job:
         write_json(self.path, self.body)
 
     def stage(self, message: str) -> None:
+        self.working = True
         self.body["stage"] = message
         self.body["updated_at"] = now_iso()
         self.body["log"].append({"t": round(time.time() - self._t0, 1), "message": message})
@@ -162,8 +175,18 @@ class Job:
         write_json(self.path, self.body)
 
     def finish(self, status: str, error: str | None = None) -> None:
-        self.body.update(status=status, error=error, updated_at=now_iso(), seconds=round(time.time() - self._t0, 1))
-        write_json(self.path, self.body)
+        try:
+            self.body.update(status=status, error=error, updated_at=now_iso(), seconds=round(time.time() - self._t0, 1))
+            write_json(self.path, self.body)
+        finally:
+            if self._owns_slot:
+                lab_launch.release_slot(self.world_id, self.job_id)
+                self._owns_slot = False
+
+    def fail(self, error: BaseException) -> None:
+        """예외로 끝난 명령을 닫는다 — 일을 시작하기 전에 조건이 맞지 않아 멈춘 것은 ``refused``, 그 밖은 ``failed``."""
+        refused = isinstance(error, LabError) and not self.working
+        self.finish("refused" if refused else "failed", failure_reason(error))
 
 
 def failure_reason(error: BaseException) -> str:
@@ -445,10 +468,11 @@ def cmd_create(args: argparse.Namespace) -> str:
     models = Path(args.models) if args.models else default_models()
     world_id = args.world or f"W-{datetime.now(KST):%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
     folder = world_dir(world_id)
-    if (folder / "world.json").exists():
-        raise LabError(f"이미 있는 세계다: {world_id}")
     main_root = data_root() / world_id / "raw" / "main"
     job = Job(world_id, "create", {"customers": args.customers, "seed": args.seed, "warmup_days": args.warmup_days})
+    if (folder / "world.json").exists():   # 슬롯을 잡은 뒤에 본다 — 같은 ID 의 만들기 둘이 함께 통과하지 않게
+        job.fail(LabError(f"이미 있는 세계다: {world_id}"))
+        raise LabError(f"이미 있는 세계다: {world_id}")
     world: dict[str, Any] = {
         "lab": LAB, "world_id": world_id, "name": args.name or world_id, "created_at": now_iso(), "status": "running",
         "config": {"seed": args.seed, "num_customers": args.customers, "profile": PROFILE, "warmup_days": args.warmup_days},
@@ -497,7 +521,11 @@ def _decision_point(world: Mapping[str, Any], job: Job, conditions: Mapping[str,
     job.stage("이벤트 읽기")
     events = rs.decision_fn("load_events")(main_root)
     job.stage("예측 — 이탈 · 쿠폰 효과 · 고객 가치")
-    loaded, _ = load_models(world)
+    loaded, manifest = load_models(world)
+    # 이 단계가 실제로 불러온 묶음의 출처 — 세계를 만들 때 적은 값이 아니라 지금 읽은 manifest 의 값이다(같은 경로에 다른 묶음이
+    # 놓였을 수 있다).
+    models = {"path": (world.get("models") or {}).get("path"), "kinds": sorted(loaded),
+              "trained_run": (manifest.get("run") or {}).get("run_id")}
     _, history_raw = window_metrics(start, at)
     lstm = None
     if conditions.get("churn_model") == "lstm":
@@ -524,24 +552,26 @@ def _decision_point(world: Mapping[str, Any], job: Job, conditions: Mapping[str,
     budget["planning_krw"] = budget["krw"] if budget["mode"] == "explicit" else c_rule
     eligible = [cid for cid, flag in scores["eligible"].items() if flag] if "eligible" in scores else []
     return {"main_root": main_root, "at": at, "events": events, "scores": scores, "prediction": prediction,
-            "costs": costs, "cost_source": cost_source, "budget": budget, "eligible": eligible}
+            "costs": costs, "cost_source": cost_source, "budget": budget, "eligible": eligible, "models": models}
 
 
 def cmd_compare(args: argparse.Namespace) -> str:
     conditions = parse_conditions(args, single=False)
     if not (7 <= args.days <= MAX_STEP_DAYS):
         raise LabError(f"비교 기간은 7 ~ {MAX_STEP_DAYS} 일 사이로 고른다")
-    world = read_world(args.world)
-    if world.get("status") != "ready":
-        raise LabError(f"세계가 준비 상태가 아니다: {world.get('status')}")
     job = Job(args.world, "compare", {**conditions, "days": args.days})
     t0 = time.time()
     attempt = new_attempt()
     branches: list[Path] = []
-    index = len(world["steps"])
-    job.progress(kind="compare", step_index=index, attempt=attempt, strategies=list(conditions["strategies"]), done=[],
-                 current=None, recorded=False)
+    saved = False
     try:
+        # 세계의 상태는 접수 슬롯을 잡은 **뒤에** 읽는다 — 앞 명령이 방금 바꾼 기록을 놓치지 않는다.
+        world = read_world(args.world)
+        if world.get("status") != "ready":
+            raise LabError(f"세계가 준비 상태가 아니다: {world.get('status')}")
+        index = len(world["steps"])
+        job.progress(kind="compare", step_index=index, attempt=attempt, strategies=list(conditions["strategies"]), done=[],
+                     current=None, recorded=False)
         point = _decision_point(world, job, conditions)
         at, scores, costs, budget = point["at"], point["scores"], point["costs"], point["budget"]
         main_proof = rs.verify_event_run(point["main_root"], world["state"]["main_run_id"])
@@ -593,16 +623,29 @@ def cmd_compare(args: argparse.Namespace) -> str:
             "note": args.note or None, "conditions": {**conditions, "budget": budget, "costs": costs,
                                                       "cost_source": point["cost_source"]},
             "prediction": point["prediction"], "prediction_check": check, "baseline": baseline, "strategies": rows,
-            "attempt": attempt,
+            "attempt": attempt, "models": point["models"],
             "world_advanced": False, "measure": MEASURE_NOTE, "created_at": now_iso(), "seconds": round(time.time() - t0, 1),
         })
         write_json(world_dir(args.world) / "world.json", world)
+        saved = True
         job.progress(recorded=True)
         job.finish("done")
     except Exception as error:
+        if saved:
+            # 단계는 이미 세계 기록에 있다 — 그 뒤(진행 기록 쓰기)에서 난 오류로 분기 폴더를 지우지 않는다(PR #380 리뷰 2차 P2).
+            # 단계 · 분기 · 진행 기록이 같은 말을 하도록 진행 기록만 다시 닫아 본다. 그것도 안 되면 사유를 표준 오류에 남긴다.
+            try:
+                job.progress(recorded=True)
+                job.finish("done")
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+                print(f"비교 단계는 저장됐지만 진행 기록을 닫지 못했다: {failure_reason(error)}", file=sys.stderr)
+            return args.world
         # 비교는 전략이 전부 끝나야 단계로 남는다 — 이번 시도는 기록에 없다. 만든 분기 폴더를 지워 같은 조건으로 다시 실행할 수 있게 한다.
-        job.progress(recorded=False, cleanup=remove_branches(world["world_id"], branches))
-        job.finish("failed", failure_reason(error))
+        try:
+            job.progress(recorded=False, cleanup=remove_branches(args.world, branches))
+        finally:
+            job.fail(error)
         raise
     return args.world
 
@@ -611,13 +654,13 @@ def cmd_advance(args: argparse.Namespace, outer: Job | None = None) -> str:
     """본선의 시간을 보낸다. ``outer`` 는 일정 실행(`schedule`)이 넘기는 진행 기록이다 — 있으면 이 단계가 끝내지 않는다."""
     if not (1 <= args.days <= MAX_STEP_DAYS):
         raise LabError(f"진행 기간은 1 ~ {MAX_STEP_DAYS} 일 사이로 고른다")
-    world = read_world(args.world)
-    if world.get("status") != "ready":
-        raise LabError(f"세계가 준비 상태가 아니다: {world.get('status')}")
     conditions = parse_conditions(args, single=True) if args.strategy else None
     job = outer or Job(args.world, "advance", {"days": args.days, "strategy": args.strategy})
     t0 = time.time()
     try:
+        world = read_world(args.world)   # 접수 슬롯을 잡은 뒤의 최신 기록
+        if world.get("status") != "ready":
+            raise LabError(f"세계가 준비 상태가 아니다: {world.get('status')}")
         applied: dict[str, Any] = {"id": None, "name": "처치 없이 진행"}
         prediction = None
         if conditions is not None:
@@ -629,7 +672,7 @@ def cmd_advance(args: argparse.Namespace, outer: Job | None = None) -> str:
             except rs.NotRun as reason:
                 raise LabError(f"{strategy} 배정을 만들지 못했다 — {reason}") from reason
             applied = {**strategy_entry(strategy, assignments, point["costs"]),
-                       "conditions": {**conditions, "budget": point["budget"]}}
+                       "conditions": {**conditions, "budget": point["budget"]}, "models": point["models"]}
             prediction = point["prediction"]
             if assignments:
                 job.stage(f"{strategy} 적용 — {len(assignments):,}명")
@@ -653,7 +696,7 @@ def cmd_advance(args: argparse.Namespace, outer: Job | None = None) -> str:
         if outer is None:
             job.finish("done")
     except Exception as error:
-        job.finish("failed", failure_reason(error))
+        job.fail(error)
         raise
     return args.world
 
@@ -692,10 +735,14 @@ def cmd_schedule(args: argparse.Namespace) -> str:
     items = parse_schedule(args.steps)
     if any(strategy == "RULE" for _, strategy in items):
         parse_conditions(argparse.Namespace(**{**vars(args), "strategy": "RULE"}), single=True)  # 규칙 값을 먼저 검사한다
-    world = read_world(args.world)
-    if world.get("status") != "ready":
-        raise LabError(f"세계가 준비 상태가 아니다: {world.get('status')}")
     job = Job(args.world, "schedule", {"steps": [{"days": d, "strategy": s} for d, s in items]})
+    try:
+        world = read_world(args.world)   # 접수 슬롯을 잡은 뒤의 최신 기록
+        if world.get("status") != "ready":
+            raise LabError(f"세계가 준비 상태가 아니다: {world.get('status')}")
+    except Exception as error:
+        job.fail(error)
+        raise
     job.progress(kind="schedule", total=len(items), completed=0, completed_until=world["timeline"].get("now"),
                  steps_recorded=[], current=None)
     for number, (days, strategy) in enumerate(items, start=1):

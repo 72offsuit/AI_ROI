@@ -1026,7 +1026,11 @@ ok("lab runner: arguments go to the engine as an argv array — nothing a browse
 ok("lab runner: the front desk is what gets started, and environment paths are read from the dashboard folder", () => {
   const run = codeOnly("../src/lib/lab/run.ts");
   // 접수 기록을 먼저 쓰는 창구를 띄운다 — 엔진을 바로 띄우면 불러오다 죽은 요청이 「시작됨」으로 돌아가고 기록은 없다
-  assert.ok(run.includes('return start("src.orchestration.lab_launch", args);'), "엔진을 접수 창구 없이 바로 띄운다");
+  assert.ok(run.includes('return start("src.orchestration.lab_launch", args, worldId);'), "엔진을 접수 창구 없이 바로 띄운다");
+  // 「접수됨」은 이 명령의 접수 기록(같은 job_id)이 읽힐 때만 답한다 — 정해진 시간이 지났다고 성공으로 답하지 않는다
+  assert.ok(run.includes("AIROI_LAB_JOB_ID: jobId") && run.includes('job.kind === "ok" && job.record.job_id === jobId'), "접수 기록을 확인하지 않고 접수됐다고 답한다");
+  assert.ok(run.includes("접수 기록이 준비되지 않았습니다"), "접수 기록이 끝내 안 생긴 경우의 사유가 없다");
+  assert.ok(/worldId === null\) \{\s*handles\.timer = setTimeout/.test(run), "접수 기록이 없는 명령(에이전트) 말고도 시간만 보고 답한다");
   assert.ok(run.includes("resolvePython(process.env.AIROI_PYTHON, process.cwd())") && run.includes("resolveFolder(process.env.AIROI_LAB_MODELS, process.cwd())"),
     "환경 변수의 상대 경로를 대시보드 폴더 기준으로 풀지 않는다");
   // 문서의 예: cd dashboard && AIROI_PYTHON=../.venv/bin/python AIROI_LAB_MODELS=../models/RUN npm run dev — 엔진은 저장소 루트에서 돈다
@@ -1126,6 +1130,7 @@ ok("lab conditions: 「이걸로 진행」 runs with the comparison's own condit
 ok("lab compare: the two experiments' churn models are a condition row, and each row's shown value and compared value are one entry", () => {
   const page = codeOnly("../src/app/(lab)/lab/compare/page.tsx");
   for (const label of ["이탈 예측 모델", "모델 버전", "모델을 학습한 기록"]) assert.ok(page.includes(`label: "${label}"`), `나란히 보기에 「${label}」 줄이 없다`);
+  assert.ok(page.includes("s.step.models?.trained_run"), "모델의 학습 기록을 그 단계가 실제로 불러온 묶음에서 읽지 않는다");
   assert.ok(page.includes("s.step.prediction?.churn?.model ?? s.step.conditions?.churn_model"), "모델을 예측 기록에서 읽지 않는다");
   assert.ok(page.includes("conditions.map(({ label, cell, key })") && !page.includes("function conditionKey("), "조건 줄과 「같은가」의 값이 따로 놓여 있다");
 });

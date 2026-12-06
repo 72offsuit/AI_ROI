@@ -31,7 +31,7 @@ export async function POST(request: Request) {
   const id = worldId();
   const args = ["create", "--world", id, "--customers", String(customers), "--seed", String(seed), "--warmup-days", String(warmupDays)];
   if (typeof name === "string" && name.trim().length > 0) args.push("--name", name.trim().slice(0, 60));
-  const started = await startLab(args);
+  const started = await startLab(args, id);
   if (!started.ok) return Response.json({ message: started.message }, { status: started.status });
   return Response.json({ world_id: id });
 }

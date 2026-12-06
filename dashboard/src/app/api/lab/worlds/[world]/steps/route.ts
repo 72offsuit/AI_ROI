@@ -64,7 +64,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ wor
       }
       parts.push(`${row.days}:${typeof row.strategy === "string" ? row.strategy : ""}`);
     }
-    const started = await startLab(["schedule", "--world", world, "--steps", parts.join(","), ...extra]);
+    const started = await startLab(["schedule", "--world", world, "--steps", parts.join(","), ...extra], world);
     if (!started.ok) return Response.json({ message: started.message }, { status: started.status });
     return Response.json({ world_id: world });
   }
@@ -85,7 +85,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ wor
   } else {
     return Response.json({ message: "command 는 compare · advance · schedule 중 하나입니다" }, { status: 400 });
   }
-  const started = await startLab(args);
+  const started = await startLab(args, world);
   if (!started.ok) return Response.json({ message: started.message }, { status: started.status });
   return Response.json({ world_id: world });
 }

@@ -106,29 +106,58 @@ class Records(unittest.TestCase):
         lab.Job("W-j", "advance", {}).finish("failed", "사유")
         body = json.loads((lab.world_dir("W-j") / "job.json").read_text(encoding="utf-8"))
         self.assertEqual((body["status"], body["error"]), ("failed", "사유"))
-        # 죽은 프로세스가 남긴 running 은 이어서 쓴다
+        # 죽은 프로세스가 남긴 잠금 · running 기록은 이어서 쓴다
         body.update(status="running", pid=2 ** 22 + 12345)
         (lab.world_dir("W-j") / "job.json").write_text(json.dumps(body), encoding="utf-8")
+        lab.lab_launch.lock_path("W-j").write_text(json.dumps({"job_id": "0" * 16, "pid": 2 ** 22 + 12345, "command": "advance"}),
+                                                  encoding="utf-8")
         lab.Job("W-j", "compare", {}).finish("done")
+        self.assertFalse(lab.lab_launch.lock_path("W-j").exists())   # 끝낸 명령은 슬롯을 놓는다
 
-    def test_job_continues_the_record_its_own_launcher_accepted(self):
-        """PR #380 리뷰 P2 — 창구(`lab_launch`)가 먼저 쓴 접수 기록은 「다른 명령」이 아니다. 접수 시각을 남긴 채 이어 쓴다."""
+    def test_job_continues_only_the_record_of_its_own_command(self):
+        """PR #380 리뷰 P2 — 창구가 쓴 접수 기록을 이어받되, 명령 식별자가 같을 때만이다. 남의 기록은 덮어쓰지 않는다."""
         path = lab.world_dir("W-a") / "job.json"
-        launcher = os.getppid()   # 살아 있는 다른 프로세스
-        accepted = {"status": "starting", "pid": launcher, "command": "compare", "accepted_at": "2026-12-06T20:00:00+09:00"}
+        launcher = os.getppid()   # 살아 있는 다른 프로세스 = 창구
+        accepted = {"status": "starting", "pid": launcher, "command": "compare", "job_id": "a" * 16,
+                    "accepted_at": "2026-12-06T20:00:00+09:00"}
         lab.lab_launch.write_job(path, accepted)
-        with self.assertRaises(lab.LabError):   # 창구를 모르는 프로세스에게는 돌고 있는 남의 명령이다
+        lab.lab_launch.lock_path("W-a").write_text(json.dumps({"job_id": "a" * 16, "pid": launcher, "command": "compare"}),
+                                                  encoding="utf-8")
+        with self.assertRaises(lab.LabError):   # 창구 없이 온 명령에게는 슬롯이 잡혀 있다
             lab.Job("W-a", "compare", {})
+        with mock.patch.dict(os.environ, {lab.lab_launch.LAUNCH_PID_ENV: str(launcher), lab.lab_launch.JOB_ID_ENV: "b" * 16}), \
+                self.assertRaises(lab.LabError) as caught:   # 창구는 있지만 접수 기록이 다른 명령의 것이다
+            lab.Job("W-a", "compare", {})
+        self.assertIn("이 명령의 것이 아니다", str(caught.exception))
         self.assertEqual(json.loads(path.read_text(encoding="utf-8")), accepted)
-        with mock.patch.dict(os.environ, {lab.lab_launch.LAUNCH_PID_ENV: str(launcher)}):
+        with mock.patch.dict(os.environ, {lab.lab_launch.LAUNCH_PID_ENV: str(launcher), lab.lab_launch.JOB_ID_ENV: "a" * 16}):
             job = lab.Job("W-a", "compare", {"days": 42})
         body = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual((body["status"], body["pid"], body["accepted_at"]), ("running", os.getpid(), accepted["accepted_at"]))
+        self.assertEqual((body["status"], body["pid"], body["job_id"], body["accepted_at"]),
+                         ("running", os.getpid(), "a" * 16, accepted["accepted_at"]))
         job.progress(kind="compare", done=["S0"])
         job.progress(current="S1")
         job.finish("failed", "사유")
         body = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(body["progress"], {"kind": "compare", "done": ["S0"], "current": "S1"})
+        self.assertTrue(lab.lab_launch.lock_path("W-a").exists())   # 슬롯은 창구의 것이다 — 엔진이 놓지 않는다
+
+    def test_a_condition_that_stops_before_any_work_is_a_refusal_not_a_failure(self):
+        """슬롯을 잡은 뒤 최신 세계 기록을 읽는다. 준비되지 않은 세계는 아무것도 하지 않고 거절로 남는다."""
+        world = self._ready_world("W-n")
+        world["status"] = "running"
+        lab.write_json(lab.world_dir("W-n") / "world.json", world)
+        import contextlib
+        import io
+
+        for argv in (["compare", "--world", "W-n", "--strategies", "S0,S1"], ["advance", "--world", "W-n", "--days", "5"],
+                     ["schedule", "--world", "W-n", "--steps", "5:"]):
+            with self.subTest(command=argv[0]), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(lab.main(argv), 2)
+                job = json.loads((lab.world_dir("W-n") / "job.json").read_text(encoding="utf-8"))
+                self.assertEqual((job["command"], job["status"]), (argv[0], "refused"))
+                self.assertIn("준비 상태가 아니다", job["error"])
+                self.assertFalse(lab.lab_launch.lock_path("W-n").exists())
 
     def test_each_comparison_attempt_gets_its_own_branch_folders(self):
         """PR #380 리뷰 P2 — 실패한 비교를 같은 조건으로 다시 돌려도 앞 시도의 폴더에 걸리지 않는다."""
@@ -166,7 +195,8 @@ class Records(unittest.TestCase):
         self._ready_world("W-c")
         at = datetime(2025, 11, 9, tzinfo=lab.KST)
         point = {"main_root": Path(self.tmp.name), "at": at, "events": None, "scores": {}, "prediction": {}, "costs": {},
-                 "cost_source": "시험", "budget": {"mode": "c_rule", "krw": None, "planning_krw": 1.0, "c_rule_krw": 1.0}, "eligible": []}
+                 "cost_source": "시험", "budget": {"mode": "c_rule", "krw": None, "planning_krw": 1.0, "c_rule_krw": 1.0}, "eligible": [],
+                 "models": {"path": "models/SP-x", "kinds": ["churn"], "trained_run": "SP-x"}}
         metric = {"status": "ok", "value": 1.0, "reason": None}
         fail_on = {"S1"}
         seen: list[Path] = []
@@ -219,6 +249,27 @@ class Records(unittest.TestCase):
             job = json.loads((lab.world_dir("W-c") / "job.json").read_text(encoding="utf-8"))
             self.assertEqual((job["status"], job["progress"]["done"], job["progress"]["recorded"]), ("done", ["S0", "S1"], True))
             self.assertTrue(all(p.exists() for p in seen[2:]))
+            self.assertEqual(world["steps"][1]["models"]["trained_run"], "SP-x")   # 이 단계가 실제로 불러온 묶음의 출처
+
+            # PR #380 리뷰 2차 — 비교를 세계 기록에 저장한 **뒤** 진행 기록 쓰기가 한 번 실패해도, 그 비교의 분기를 지우지 않는다
+            real_progress, failed_once = lab.Job.progress, []
+
+            def flaky(job_self, **fields):
+                if fields.get("recorded") is True and not failed_once:
+                    failed_once.append(True)
+                    raise OSError("시험용 — 진행 기록 쓰기 실패")
+                return real_progress(job_self, **fields)
+
+            stack.enter_context(mock.patch.object(lab.Job, "progress", flaky))
+            before = len(seen)
+            self.assertEqual(lab.main(argv), 0)
+            self.assertTrue(failed_once)
+            world = lab.read_world("W-c")
+            self.assertEqual([(s["index"], s["kind"]) for s in world["steps"]], [(0, "create"), (1, "compare"), (2, "compare")])
+            self.assertTrue(all(p.exists() for p in seen[before:]), "저장한 비교의 분기 폴더가 지워졌다")
+            job = json.loads((lab.world_dir("W-c") / "job.json").read_text(encoding="utf-8"))
+            self.assertEqual((job["status"], job["progress"]["recorded"]), ("done", True))   # 단계 · 분기 · 진행 기록이 같은 말을 한다
+            self.assertNotIn("cleanup", job["progress"])
 
     def test_schedule_failure_says_how_far_it_got(self):
         """PR #380 리뷰 P2 — 일정의 앞 구간이 이미 기록된 뒤 실패하면, 끝난 구간 · 세계의 시각 · 멈춘 자리가 진행 기록에 남는다."""

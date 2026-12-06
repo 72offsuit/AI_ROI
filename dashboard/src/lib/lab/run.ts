@@ -24,16 +24,21 @@
  *     `AIROI_LAB_DISABLE=1` turns them off anywhere (`./enabled.ts`).
  */
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 
+import { loadJob } from "@/lib/artifacts/lab";
 import { RESULTS_DIR } from "@/lib/artifacts/paths";
 
 import { labEnabledFor } from "./enabled";
 import { resolveFolder, resolvePython } from "./paths";
 
 const REPO_ROOT = resolve(process.cwd(), "..");
-/** How long the route waits to hear a refusal before answering "started". */
+/** How long the agent route waits to hear a refusal before answering "started" (the agent writes no accepted record). */
 const GRACE_MS = 1500;
+/** How often the accepted record is looked for, and for how long, before the request is answered. */
+const ACCEPT_POLL_MS = 100;
+const ACCEPT_TIMEOUT_MS = 15000;
 
 export function labEnabled(): boolean {
   return labEnabledFor(process.env);
@@ -41,17 +46,35 @@ export function labEnabled(): boolean {
 
 export type StartResult = { ok: true } | { ok: false; status: number; message: string };
 
-function start(module: string, args: string[]): Promise<StartResult> {
+/**
+ * Starts `python -m <module> …args`.
+ *
+ * With `worldId` (the lab engine): the request is answered "accepted" only once the accepted record of THIS
+ * command can be read — `job.json` carrying the command id handed to the front desk (#380 review, 2nd round).
+ * A front desk that ends before writing it is reported back to the form with its last line, not as a success
+ * that leads to a page with no record. Without `worldId` (the agent, which writes no accepted record) the old
+ * grace period is used.
+ */
+function start(module: string, args: string[], worldId: string | null): Promise<StartResult> {
   const python = resolvePython(process.env.AIROI_PYTHON, process.cwd());
   const models = resolveFolder(process.env.AIROI_LAB_MODELS, process.cwd());
+  const jobId = randomUUID().replace(/-/g, "");
   return new Promise((done) => {
     let settled = false;
     let stderr = "";
+    let exited: number | null | undefined;
+    const handles: { poll?: ReturnType<typeof setInterval>; timer?: ReturnType<typeof setTimeout> } = {};
     const finish = (result: StartResult) => {
       if (settled) return;
       settled = true;
+      if (handles.poll !== undefined) clearInterval(handles.poll);
+      if (handles.timer !== undefined) clearTimeout(handles.timer);
       done(result);
     };
+    const ended = (code: number | null): StartResult =>
+      code === 0
+        ? { ok: true }
+        : { ok: false, status: code === 2 || code === 3 ? 400 : 500, message: lastLine(stderr) || `엔진이 종료 코드 ${String(code)} 로 끝났습니다` };
     const child = spawn(python, ["-m", module, ...args], {
       cwd: REPO_ROOT,
       detached: true,
@@ -59,6 +82,7 @@ function start(module: string, args: string[]): Promise<StartResult> {
       env: {
         ...process.env,
         AIROI_LAB_RESULTS: resolve(RESULTS_DIR, "lab"),
+        AIROI_LAB_JOB_ID: jobId,
         ...(models === null ? {} : { AIROI_LAB_MODELS: models }),
         PYTHONUNBUFFERED: "1",
       },
@@ -68,13 +92,30 @@ function start(module: string, args: string[]): Promise<StartResult> {
     });
     child.on("error", (error) => finish({ ok: false, status: 500, message: `엔진을 시작하지 못했습니다 — ${error.message}` }));
     child.on("exit", (code) => {
-      if (code === 0) finish({ ok: true });
-      else finish({ ok: false, status: code === 2 || code === 3 ? 400 : 500, message: lastLine(stderr) || `엔진이 종료 코드 ${code} 로 끝났습니다` });
+      exited = code;
+      // 접수 기록을 쓰기 전에 끝났거나(기록 없음) 곧바로 거절 · 실패한 경우 — 사유를 요청 화면에 돌려준다.
+      finish(ended(code));
     });
-    setTimeout(() => {
+    if (worldId === null) {
+      handles.timer = setTimeout(() => {
+        child.unref();
+        finish({ ok: true });
+      }, GRACE_MS);
+      return;
+    }
+    handles.poll = setInterval(() => {
+      void loadJob(worldId).then((job) => {
+        if (settled || exited !== undefined) return;
+        if (job.kind === "ok" && job.record.job_id === jobId) {
+          child.unref();
+          finish({ ok: true });
+        }
+      });
+    }, ACCEPT_POLL_MS);
+    handles.timer = setTimeout(() => {
       child.unref();
-      finish({ ok: true });
-    }, GRACE_MS);
+      finish({ ok: false, status: 500, message: "접수 기록이 준비되지 않았습니다 — 엔진이 뜨지 못했을 수 있습니다. 대시보드를 띄운 터미널의 출력과 AIROI_PYTHON 을 확인합니다." });
+    }, ACCEPT_TIMEOUT_MS);
   });
 }
 
@@ -83,12 +124,13 @@ function lastLine(text: string): string {
   return lines.length === 0 ? "" : lines[lines.length - 1];
 }
 
-export function startLab(args: string[]): Promise<StartResult> {
-  return start("src.orchestration.lab_launch", args);
+/** Starts a lab command on `worldId` through the front desk and answers once its accepted record is readable. */
+export function startLab(args: string[], worldId: string): Promise<StartResult> {
+  return start("src.orchestration.lab_launch", args, worldId);
 }
 
 export function startAgent(args: string[]): Promise<StartResult> {
-  return start("src.orchestration.lab_agent", args);
+  return start("src.orchestration.lab_agent", args, null);
 }
 
 /** Same-origin JSON only — a cross-site form post cannot carry `application/json` without a preflight. */

@@ -108,6 +108,8 @@ export interface LabStep {
   strategies?: LabStrategyRow[];
   /** Name of the attempt that produced this comparison — branch folders are per attempt. */
   attempt?: string;
+  /** The model bundle this step actually loaded (read from its manifest at that moment), not the one noted when the world was made. */
+  models?: { path?: string | null; kinds?: string[]; trained_run?: string | null };
   // advance
   applied?: {
     id?: string | null;
@@ -160,6 +162,8 @@ export interface LabJobProgress {
 
 export interface LabJob {
   world_id?: string;
+  /** The command's own id — the front desk, the engine and the request that started it all check it. */
+  job_id?: string;
   command?: string;
   /** `starting` (accepted, engine loading) · `running` · `done` · `failed` · `refused` (the engine declined the request). */
   status?: string;
