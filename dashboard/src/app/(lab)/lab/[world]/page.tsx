@@ -167,7 +167,7 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
 
       <LedgerStrip ledger={world.ledger} />
 
-      {autoRunning && job !== null ? <AutoProgress job={job} estimate={estimate} /> : <JobBanner job={job} />}
+      {autoRunning && job !== null ? <AutoProgress job={job} estimate={estimate} /> : <JobBanner job={job} world={world} />}
       {world.status === "failed" ? (
         <section className="rounded-lg border border-(--obs-notrun-border) bg-surface px-base py-md" role="alert">
           <StateChip state="violation" label="세계를 만들지 못했습니다" /> <Txt text={world.error} />

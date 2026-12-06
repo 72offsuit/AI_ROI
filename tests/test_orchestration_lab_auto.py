@@ -198,28 +198,41 @@ CONDITIONS = {"strategies": ["S0", "S1", "S2", "S3", "S6"], "arms": ["T1", "T2",
               "budget": {"mode": "c_rule", "krw": None, "c_rule_krw": 50.0, "planning_krw": 50.0}, "costs": {"T3": 7030.0}, "cost_source": "x"}
 
 
+AT = "2025-11-09T00:00:00+09:00"
+
+
+def at_time():
+    return lab.parse_stamp(AT)
+
+
 def plan_rows():
-    """`standard_rows` 에 그 실험이 만든 배정(대상 수 · 처치 구성)을 붙인 것 — 적용이 같은 배정이었는지 대조할 재료."""
+    """`standard_rows` 에 그 실험이 만든 배정(대상 수 · 처치 구성 · 식별값)을 붙인 것 — 적용이 같은 배정이었는지 대조할 재료."""
     rows = standard_rows()
     for item, (n, mix) in zip(rows, ((0, {}), (10, {"T3": 10}), (10, {"T3": 10}), (12, {"T2": 5, "T4": 7}), (10, {"T1": 10}))):
-        item.update(n_targeted=n, treatment_mix=mix)
+        item.update(n_targeted=n, treatment_mix=mix, assignment_id=f"plan-{item['id']}")
     return rows
 
 
 @unittest.skipUnless(HAS_DEPS, "pandas · PyYAML 이 없다 — 실행 루프를 불러올 수 없다")
 class Ledger(unittest.TestCase):
     def source(self, index=1, days=42):
-        return {"index": index, "kind": "explore", "days": days, "strategies": plan_rows(), "conditions": dict(CONDITIONS), "models": dict(MODELS),
-                "decision": {"pick": "S3", "verdict": "candidate"}}
+        return {"index": index, "kind": "explore", "at": AT, "days": days, "strategies": plan_rows(), "conditions": dict(CONDITIONS),
+                "models": dict(MODELS), "decision": {"pick": "S3", "verdict": "candidate"}}
 
-    def advance(self, index, profit, strategy="S3", *, days=42, models=None, arms=None, planning=50.0, n=None, mix=None, planned=None):
+    def advance(self, index, profit, strategy="S3", *, days=42, models=None, arms=None, planning=50.0, n=None, mix=None, planned=None,
+                at=AT, assignment="same", costs="same"):
         row = next(r for r in plan_rows() if r["id"] == (strategy or "S0"))
         applied = {"id": None} if strategy is None else {
             "id": strategy, "n_targeted": row["n_targeted"] if n is None else n, "treatment_mix": row["treatment_mix"] if mix is None else mix,
             "planned_cost_krw": row["planned_cost_krw"] if planned is None else planned, "models": dict(MODELS if models is None else models),
             "conditions": {"strategies": [strategy], "arms": list(CONDITIONS["arms"] if arms is None else arms), "rule": None,
                            "churn_model": "hist_gb", "budget": {"mode": "c_rule", "krw": None, "c_rule_krw": planning, "planning_krw": planning}}}
-        return {"index": index, "kind": "advance", "days": days, "at": "2025-11-09T00:00:00+09:00", "end": "2025-12-21T00:00:00+09:00",
+        if strategy is not None:
+            if assignment is not None:
+                applied["assignment_id"] = row["assignment_id"] if assignment == "same" else assignment
+            if costs is not None:
+                applied["costs"] = dict(CONDITIONS["costs"]) if costs == "same" else costs
+        return {"index": index, "kind": "advance", "days": days, "at": at, "end": "2025-12-21T00:00:00+09:00",
                 "applied": applied, "metrics": {"contribution_profit": cell(profit)}}
 
     def test_an_entry_copies_what_the_experiment_measured_and_what_then_happened(self):
@@ -258,6 +271,9 @@ class Ledger(unittest.TestCase):
             "대상 고객 수": self.advance(2, 0.0, days=7, n=99),
             "처치 구성": self.advance(2, 0.0, days=7, mix={"T3": 12}),
             "계획 비용": self.advance(2, 0.0, days=7, planned=999.0),
+            "시작 시각": self.advance(2, 0.0, days=7, at="2025-11-10T00:00:00+09:00"),      # 길이는 같고 하루 늦게 시작
+            "처치별 비용 가정": self.advance(2, 0.0, days=7, costs={"T3": 7031.0}),
+            "고객별 배정": self.advance(2, 0.0, days=7, assignment="plan-other"),
         }
         for label, step in cases.items():
             with self.subTest(differs=label):
@@ -286,6 +302,94 @@ class Ledger(unittest.TestCase):
         lost = lab_auto.build_ledger([orphan])
         self.assertEqual(lost["entries"][0]["conditions"], {"verified": None, "reason": "출처 자동 실험 단계를 찾지 못했다"})
         self.assertEqual(lost["totals"]["vs_rule"]["status"], "not_run")
+
+    def test_same_counts_and_cost_do_not_make_the_same_assignment(self):
+        """재리뷰 반례(#381): A→T2 · B→T3 으로 견준 뒤 A 를 C 로 바꾸거나 A · B 의 처치를 맞바꿔도 대상 수 · 처치별 수 · 비용 합이 같다."""
+        when = at_time()
+        measured = {"C00000001": "T2", "C00000002": "T3"}
+        swapped_customer = {"C00000003": "T2", "C00000002": "T3"}
+        swapped_arms = {"C00000001": "T3", "C00000002": "T2"}
+        costs = {"T0": 0.0, "T2": 10.0, "T3": 20.0}
+        row = lab.strategy_entry("S3", measured, costs, when)
+        self.assertRegex(row["assignment_id"], r"^\d+-[0-9a-f]{16}$")
+        self.assertEqual(row["assignment_id"], lab.strategy_entry("S3", dict(reversed(list(measured.items()))), costs, when)["assignment_id"],
+                         "같은 배정인데 순서에 따라 식별값이 달라진다")
+        source = self.source(days=7)
+        source["conditions"] = {**CONDITIONS, "costs": costs}
+        s3 = next(r for r in source["strategies"] if r["id"] == "S3")
+        s3.update(row, status="ok", metrics={"contribution_profit": cell(0.0)})
+        for label, plan in {"고객 교체": swapped_customer, "처치 맞바꿈": swapped_arms}.items():
+            with self.subTest(case=label):
+                again = lab.strategy_entry("S3", plan, costs, when)
+                self.assertEqual((again["n_targeted"], again["treatment_mix"], again["planned_cost_krw"]),
+                                 (row["n_targeted"], row["treatment_mix"], row["planned_cost_krw"]), "반례가 되려면 수 · 구성 · 비용 합이 같아야 한다")
+                self.assertNotEqual(again["assignment_id"], row["assignment_id"])
+                # 적용 직전 — 바뀐 배정은 적용하지 않는다
+                with self.assertRaises(lab.LabError) as caught:
+                    lab_auto._cycle_checks(source, "S3")(again, {"models": dict(MODELS), "costs": costs, "budget": {"planning_krw": 50.0}})
+                self.assertIn("고객 또는 처치가 다르다", str(caught.exception))
+                # 장부 — 이미 그렇게 적용된 기록은 일치로 부르지도 더하지도 않는다
+                step = self.advance(2, 0.0, days=7, costs=costs)
+                step["applied"].update(again)
+                entry = lab_auto.decision_entry(source, step, "S3")
+                self.assertEqual(entry["conditions"], {"verified": False, "reason": "그 자동 실험과 다른 것: 고객별 배정"})
+                self.assertIsNone(entry["realized"]["matches_experiment"])
+                step["decided"] = entry
+                self.assertEqual(lab_auto.build_ledger([source, step])["totals"]["vs_rule"]["status"], "not_run")
+        same = self.advance(2, 0.0, days=7, costs=costs)
+        same["applied"].update(lab.strategy_entry("S3", measured, costs, when))
+        self.assertEqual(lab_auto.decision_entry(source, same, "S3")["conditions"], {"verified": True, "reason": None})
+        # 다른 날의 같은 배정은 다른 배정이다(식별값에 배정 시각이 들어 있다)
+        self.assertNotEqual(lab.strategy_entry("S3", measured, costs, when + lab.timedelta(days=1))["assignment_id"], row["assignment_id"])
+
+    def test_an_empty_assignment_and_a_malformed_one_are_told_apart(self):
+        when = at_time()
+        empty = lab.assignment_id(when, {})
+        self.assertRegex(empty, r"^\d+-empty$")                                  # 보낼 고객이 없는 배정 — 값이 있다
+        self.assertEqual(empty, lab.assignment_id(when, {}))
+        self.assertNotEqual(empty, lab.assignment_id(when + lab.timedelta(days=1), {}))
+        self.assertIsNone(lab.assignment_id(when, {"A": "T2"}))                  # 형식이 맞지 않으면 근거가 없다(값을 지어내지 않는다)
+        self.assertIsNone(lab.assignment_id(when.replace(tzinfo=None), {}))
+        self.assertNotIn("assignment_id", lab.strategy_entry("S3", {}, {}))      # 시각을 주지 않으면 싣지 않는다
+
+    def test_cost_per_treatment_and_start_time_are_part_of_the_conditions(self):
+        """재리뷰 반례(#381): 합이 같은 10/20 ↔ 11/19 · 적용 쪽 비용 기록 결손 · 길이는 같고 시작이 하루 다른 기록."""
+        source = self.source()
+        source["conditions"] = {**CONDITIONS, "costs": {"T2": 10.0, "T3": 20.0}}
+        other = lab_auto.decision_entry(source, self.advance(2, 1200.0, costs={"T2": 11.0, "T3": 19.0}), "S3")
+        self.assertEqual(other["conditions"], {"verified": False, "reason": "그 자동 실험과 다른 것: 처치별 비용 가정"})
+        missing = lab_auto.decision_entry(source, self.advance(2, 1200.0, costs=None), "S3")
+        self.assertEqual(missing["conditions"], {"verified": None, "reason": "기록이 없어 대조하지 못한 것: 처치별 비용 가정"})
+        self.assertIsNone(missing["realized"]["matches_experiment"])
+        arms = lab_auto.decision_entry(source, self.advance(2, 1200.0, costs={"T2": 10.0}), "S3")      # 처치 하나의 단가가 빠졌다
+        self.assertIs(arms["conditions"]["verified"], False)
+        late = lab_auto.decision_entry(source, self.advance(2, 1200.0, costs={"T2": 10.0, "T3": 20.0}, at="2025-11-10T00:00:00+09:00"), "S3")
+        self.assertEqual(late["conditions"], {"verified": False, "reason": "그 자동 실험과 다른 것: 시작 시각"})
+        idle = lab_auto.decision_entry(source, self.advance(2, 950.0, None, at="2025-11-10T00:00:00+09:00"), None)   # 보내지 않는 진행도 시각은 본다
+        self.assertIs(idle["conditions"]["verified"], False)
+        same = lab_auto.decision_entry(source, self.advance(2, 1200.0, costs={"T3": 20.0, "T2": 10.0}), "S3")
+        self.assertEqual(same["conditions"], {"verified": True, "reason": None})
+
+    def test_records_from_before_the_assignment_id_are_left_unjudged(self):
+        """옛 기록(식별값 · 비용 기록이 없다)은 다시 대조할 근거가 없다 — 일치 판정과 합계에서 빠진다."""
+        source = self.source()
+        for item in source["strategies"]:
+            item.pop("assignment_id")
+        old = self.advance(2, 1200.0, assignment=None, costs=None)
+        entry = lab_auto.decision_entry(source, old, "S3")
+        self.assertIsNone(entry["conditions"]["verified"])
+        self.assertEqual(entry["conditions"]["reason"], "기록이 없어 대조하지 못한 것: 처치별 비용 가정 · 고객별 배정")
+        self.assertIsNone(entry["realized"]["matches_experiment"])
+        old["decided"] = entry
+        total = lab_auto.build_ledger([source, old])["totals"]["vs_rule"]
+        self.assertEqual((total["status"], total["value"]), ("not_run", None))
+        with self.assertRaises(lab.LabError) as caught:                          # 그런 실험으로는 적용도 하지 않는다
+            row = next(r for r in self.source()["strategies"] if r["id"] == "S3")
+            applied = {"n_targeted": row["n_targeted"], "treatment_mix": dict(row["treatment_mix"]), "planned_cost_krw": row["planned_cost_krw"],
+                       "assignment_id": "plan-S3"}
+            lab_auto._cycle_checks(source, "S3")(applied, {"models": dict(MODELS), "costs": dict(CONDITIONS["costs"]), "budget": {"planning_krw": 50.0}})
+        self.assertIn("그 자동 실험의 기록에 고객별 배정의 식별값이 없어", str(caught.exception))
+        self.assertIn("다시 돌린 뒤 결정한다", str(caught.exception))
 
     def test_totals_add_only_when_every_decision_is_verified_and_has_a_value(self):
         first = self.advance(2, 1200.0)
@@ -320,7 +424,8 @@ class Ledger(unittest.TestCase):
         source = self.source()
         check = lab_auto._cycle_checks(source, "S3")
         row = next(r for r in source["strategies"] if r["id"] == "S3")
-        applied = {"n_targeted": row["n_targeted"], "treatment_mix": dict(row["treatment_mix"]), "planned_cost_krw": row["planned_cost_krw"]}
+        applied = {"n_targeted": row["n_targeted"], "treatment_mix": dict(row["treatment_mix"]), "planned_cost_krw": row["planned_cost_krw"],
+                   "assignment_id": row["assignment_id"]}
         point = {"models": dict(MODELS), "costs": dict(CONDITIONS["costs"]), "budget": {"planning_krw": 50.0}}
         check(applied, point)                                                     # 같으면 지나간다
         for label, (a, pt) in {
@@ -328,6 +433,8 @@ class Ledger(unittest.TestCase):
             "비용 가정": (applied, {**point, "costs": {"T3": 3030.0}}),
             "예산 상한": (applied, {**point, "budget": {"planning_krw": 200.0}}),
             "배정": ({**applied, "n_targeted": 99}, point),
+            "고객별 배정": ({**applied, "assignment_id": "plan-other"}, point),
+            "식별값 없음": ({k: v for k, v in applied.items() if k != "assignment_id"}, point),
         }.items():
             with self.subTest(differs=label), self.assertRaises(lab.LabError) as caught:
                 check(a, pt)
@@ -389,7 +496,7 @@ class Refusals(unittest.TestCase):
         lab.write_json(lab.world_dir(world_id) / "world.json", body)
 
     def run_main(self, argv):
-        with contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             code = lab.main(argv)
         return code, json.loads((lab.world_dir(argv[2]) / "job.json").read_text(encoding="utf-8"))
 
@@ -455,6 +562,104 @@ class Refusals(unittest.TestCase):
         with mock.patch.object(lab, "cmd_advance", fake_advance):
             code, job = self.run_main(["cycle", "--world", "W-e", "--from-step", "1", "--strategy", "S3"])
         self.assertEqual(seen, {"days": 7, "strategy": "S3", "arms": "T2", "budget_krw": 100, "churn_model": "hist_gb", "checks": True, "attach": True})
+
+    # ── 적용이 저장됐는가 — 뒤의 실패와 따로 가른다(#381 재리뷰 P2) ──────────────────────────────
+    def cycle_world(self, world_id):
+        explore = {"index": 1, "kind": "explore", "at": AT, "days": 7, "models": {"path": "models/SP-x"},
+                   "conditions": {"arms": ["T2"], "churn_model": "hist_gb", "budget": {"mode": "explicit", "krw": 100, "planning_krw": 100.0},
+                                  "costs": {"T2": 10.0}},
+                   "strategies": [{"id": "S3", "status": "ok"}], "decision": {"pick": "S3", "verdict": "candidate"}}
+        self.world(world_id, [{"index": 0, "kind": "create"}, explore])
+
+    @staticmethod
+    def advance_double(stop=None, on_saved=None):
+        """`cmd_advance` 의 대역 — 실제와 같은 순서(본선을 바꾼다고 적는다 → 단계를 붙인다 → `before_save` → 한 번에 쓴다)."""
+        def fake(ns, outer=None, before_apply=None, before_save=None):
+            outer.stage("대역 — 예측")
+            if stop == "before_apply":
+                raise lab.LabError("대역 — 배정이 그 실험과 다르다")
+            outer.progress(main_line="changing")
+            if stop == "before_save":
+                raise OSError("대역 — 세계 기록을 쓰지 못했다")
+            record = json.loads((lab.world_dir(ns.world) / "world.json").read_text(encoding="utf-8"))
+            step = {"index": len(record["steps"]), "kind": "advance", "at": AT, "end": "2025-11-16T00:00:00+09:00", "days": ns.days,
+                    "applied": {"id": ns.strategy}, "metrics": {}}
+            record["steps"].append(step)
+            record["timeline"]["now"] = step["end"]
+            before_save(record, step)
+            lab.write_json(lab.world_dir(ns.world) / "world.json", record)
+            if on_saved is not None:
+                on_saved()
+            return ns.world
+        return fake
+
+    def test_a_saved_application_is_known_without_reading_the_world_again(self):
+        """재리뷰 반례: 단계 · 결정 · 장부를 저장한 직후 세계 기록 읽기만 실패 — 적용은 끝났다고 남아야 한다."""
+        self.cycle_world("W-h")
+        real_read = lab.read_world
+        state = {"saved": False}
+
+        def read(world_id):
+            if state["saved"]:
+                raise OSError("대역 — 저장 뒤에는 읽지 못한다")
+            return real_read(world_id)
+
+        with mock.patch.object(lab, "cmd_advance", self.advance_double(on_saved=lambda: state.update(saved=True))), \
+                mock.patch.object(lab, "read_world", read):
+            code, job = self.run_main(["cycle", "--world", "W-h", "--from-step", "1", "--strategy", "S3"])
+        self.assertEqual((code, job["status"]), (1, "failed"))
+        self.assertIn("저장 뒤에는 읽지 못한다", job["error"])
+        self.assertEqual(job["progress"]["applied"], {"step": 2, "strategy": "S3", "at": AT, "end": "2025-11-16T00:00:00+09:00", "days": 7})
+        self.assertEqual(job["progress"]["apply_state"]["state"], "applied")
+        saved = real_read("W-h")
+        self.assertEqual(saved["steps"][2]["job_id"], job["job_id"], "적용 단계에 이 명령의 식별자가 함께 저장되지 않았다")
+        self.assertEqual(saved["steps"][2]["decided"]["from_step"], 1)
+        self.assertEqual(saved["ledger"]["n_decisions"], 1)
+
+    def test_a_failure_before_anything_was_applied_says_so(self):
+        self.cycle_world("W-i")
+        with mock.patch.object(lab, "cmd_advance", self.advance_double(stop="before_apply")):
+            code, job = self.run_main(["cycle", "--world", "W-i", "--from-step", "1", "--strategy", "S3"])
+        self.assertEqual((code, job["status"]), (2, "failed"))                  # 예측까지 돌았다 — 거절이 아니라 실패다
+        self.assertEqual(job["progress"]["apply_state"], {"state": "not_applied", "reason": None})
+        self.assertNotIn("applied", job["progress"])
+        self.assertEqual(len(lab.read_world("W-i")["steps"]), 2)
+        # 접수하자마자 거절된 결정도 같다 — 아무것도 적용되지 않았다
+        code, job = self.run_main(["cycle", "--world", "W-i", "--from-step", "1", "--strategy", "RULE"])
+        self.assertEqual((job["status"], job["progress"]["apply_state"]["state"]), ("refused", "not_applied"))
+
+    def test_a_failure_after_the_main_line_started_changing_is_not_called_unchanged(self):
+        """본선 진행 · 상태 저장은 세계 기록의 교체보다 앞선다 — 그 사이에 멈추면 「세계가 그대로」라고 말할 근거가 없다."""
+        self.cycle_world("W-j")
+        with mock.patch.object(lab, "cmd_advance", self.advance_double(stop="before_save")):
+            code, job = self.run_main(["cycle", "--world", "W-j", "--from-step", "1", "--strategy", "S3"])
+        self.assertEqual((code, job["status"]), (1, "failed"))
+        self.assertEqual(job["progress"]["apply_state"], {"state": "unknown", "reason": lab_auto.APPLY_UNSAVED})
+        self.assertNotIn("applied", job["progress"])
+
+    def test_an_unreadable_world_record_leaves_the_application_unknown(self):
+        self.cycle_world("W-k")
+        self.assertEqual(lab_auto.apply_state("W-k", "job-x", {}), {"state": "not_applied", "reason": None})
+        self.assertEqual(lab_auto.apply_state("W-k", "job-x", {"main_line": "changing"})["state"], "unknown")
+        record = lab.read_world("W-k")
+        record["steps"].append({"index": 2, "kind": "advance", "job_id": "job-x", "at": AT, "end": "2025-11-16T00:00:00+09:00"})
+        lab.write_json(lab.world_dir("W-k") / "world.json", record)
+        self.assertEqual(lab_auto.apply_state("W-k", "job-x", {"main_line": "changing"}),
+                         {"state": "applied", "reason": None, "step": 2, "at": AT, "end": "2025-11-16T00:00:00+09:00"})
+        self.assertEqual(lab_auto.apply_state("W-k", "job-other", {})["state"], "not_applied")     # 다른 명령의 단계는 근거가 아니다
+        with mock.patch.object(lab, "read_world", side_effect=OSError("읽지 못했다")):
+            unreadable = lab_auto.apply_state("W-k", "job-x", {})
+        self.assertEqual(unreadable["state"], "unknown")
+        self.assertIn("세계 기록을 읽지 못했다", unreadable["reason"])
+
+    def test_the_closing_hook_never_blocks_the_failure_record(self):
+        self.world("W-l", [{"index": 0, "kind": "create"}])
+        job = lab.Job("W-l", "advance", {})
+        job.before_fail = lambda error: (_ for _ in ()).throw(RuntimeError("덧붙일 기록을 만들지 못했다"))
+        job.fail(lab.LabError("멈춘다"))
+        closed = json.loads((lab.world_dir("W-l") / "job.json").read_text(encoding="utf-8"))
+        self.assertEqual((closed["status"], closed["error"]), ("refused", "멈춘다"))
+        self.assertFalse(lab.lab_launch.lock_path("W-l").exists())
 
 
 if __name__ == "__main__":

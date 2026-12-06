@@ -41,10 +41,11 @@ import sys
 import time
 import traceback
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
+from src.measurement import branch_key
 from src.measurement import contracts as mc
 from src.orchestration import lab_launch
 from src.orchestration import run_sprint as rs
@@ -136,6 +137,8 @@ class Job:
         self.path = world_dir(world_id) / "job.json"
         #: 실제 일을 시작했는가 — 그 전에 조건이 맞지 않아 멈추면 「거절」이고(아무것도 하지 않았다), 그 뒤면 「실패」다.
         self.working = False
+        #: 실패로 닫기 직전에 불린다(``before_fail(error)``) — 닫는 기록과 **같은 쓰기** 에 「어디까지 저장됐나」를 싣는 자리다.
+        self.before_fail: Any = None
         launcher = _launcher_pid()
         given = os.environ.get(lab_launch.JOB_ID_ENV)
         accepted = None
@@ -186,6 +189,11 @@ class Job:
     def fail(self, error: BaseException) -> None:
         """예외로 끝난 명령을 닫는다 — 일을 시작하기 전에 조건이 맞지 않아 멈춘 것은 ``refused``, 그 밖은 ``failed``."""
         refused = isinstance(error, LabError) and not self.working
+        if self.before_fail is not None:
+            try:
+                self.before_fail(error)
+            except Exception:  # noqa: BLE001 — 덧붙일 기록을 못 만들어도 실패는 그대로 닫는다
+                pass
         self.finish("refused" if refused else "failed", failure_reason(error))
 
 
@@ -449,12 +457,36 @@ def prediction_check(churn_p: Any, outcomes: Any, eligible: list[str]) -> dict[s
         return {"status": "not_run", "reason": f"{type(error).__name__}: {error}"}
 
 
-def strategy_entry(strategy: str, assignments: Mapping[str, str], costs: Mapping[str, float]) -> dict[str, Any]:
+def assignment_id(at: Any, assignments: Mapping[str, str]) -> str | None:
+    """배정의 식별값 — **누구에게 · 무엇을 · 언제** 배정했나(#381 리뷰: 대상 수 · 처치별 수 · 비용 합이 같아도 고객이 바뀌었거나
+    처치를 맞바꾼 배정은 다른 배정이다).
+
+    측정 계층의 연결 키(`branch_key.assignment_key` — 배정 시각 epoch ms + 정렬한 (고객, 처치) 쌍의 digest 16자)를 그대로 쓴다.
+    시뮬레이터가 `apply_treatment` 마다 남기는 파일 이름과 같은 규칙이라, 같은 값이면 같은 시각의 같은 배정이다. 빈 배정은 그 키가
+    없으므로(시뮬레이터가 파일을 쓰지 않는다) ``"<배정 시각 ms>-empty"`` 로 적는다. 시각이나 고객 · 처치 형식이 맞지 않아 키를 내지
+    못하면 ``None`` — 「대조할 근거가 없다」는 뜻이고, 그런 배정은 결정으로 적용하지 않는다.
+    """
+    try:
+        if assignments:
+            return branch_key.assignment_key(at, assignments)
+        if not isinstance(at, datetime) or at.tzinfo is None or at.utcoffset() is None:
+            return None
+        moment = -((datetime(1970, 1, 1, tzinfo=timezone.utc) - at) // timedelta(milliseconds=1))   # `assignment_key` 와 같은 올림
+        return None if moment < 0 else f"{moment}-empty"
+    except (TypeError, ValueError):
+        return None
+
+
+def strategy_entry(strategy: str, assignments: Mapping[str, str], costs: Mapping[str, float], at: Any = None) -> dict[str, Any]:
+    """전략 하나의 배정 요약. ``at`` (배정 시각)을 주면 배정의 식별값(`assignment_id`)도 싣는다."""
     counts = Counter(assignments.values())
-    return {"id": strategy, "name": "사용자 규칙" if strategy == "RULE" else rs._strategy_name(strategy),
-            "n_targeted": sum(n for arm, n in counts.items() if arm != "T0"),
-            "treatment_mix": {arm: n for arm, n in sorted(counts.items()) if arm != "T0"},
-            "planned_cost_krw": rs.assignment_planned_cost(counts, costs)}
+    entry = {"id": strategy, "name": "사용자 규칙" if strategy == "RULE" else rs._strategy_name(strategy),
+             "n_targeted": sum(n for arm, n in counts.items() if arm != "T0"),
+             "treatment_mix": {arm: n for arm, n in sorted(counts.items()) if arm != "T0"},
+             "planned_cost_krw": rs.assignment_planned_cost(counts, costs)}
+    if at is not None:
+        entry["assignment_id"] = assignment_id(at, assignments)
+    return entry
 
 
 # ── 명령 ───────────────────────────────────────────────────────────────────
@@ -685,18 +717,21 @@ def cmd_advance(args: argparse.Namespace, outer: Job | None = None, before_apply
                                        conditions["rule"])
             except rs.NotRun as reason:
                 raise LabError(f"{strategy} 배정을 만들지 못했다 — {reason}") from reason
-            applied = {**strategy_entry(strategy, assignments, point["costs"]),
-                       "conditions": {**conditions, "budget": point["budget"]}, "models": point["models"]}
+            applied = {**strategy_entry(strategy, assignments, point["costs"], at),
+                       "conditions": {**conditions, "budget": point["budget"]}, "models": point["models"],
+                       "costs": point["costs"], "cost_source": point["cost_source"]}
             prediction = point["prediction"]
             if before_apply is not None:
                 before_apply(applied, point)
             if assignments:
                 job.stage(f"{strategy} 적용 — {len(assignments):,}명")
+                job.progress(main_line="changing")     # 여기부터 본선이 바뀐다 — 뒤에서 멈추면 「세계가 그대로」라고 말할 수 없다
                 sim.apply_treatment(assignments)
         else:
             job.stage("세계 이어 붙이기")
             _, at = resume(world)
         job.stage(f"{args.days}일 진행")
+        job.progress(main_line="changing")
         summary = sim.advance(args.days)
         metrics, _ = window_metrics(at, summary.end)
         state_id = sim.save_state()

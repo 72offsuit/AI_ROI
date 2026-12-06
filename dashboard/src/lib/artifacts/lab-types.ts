@@ -76,6 +76,8 @@ export interface LabStrategyRow {
   n_targeted?: number;
   treatment_mix?: Record<string, number>;
   planned_cost_krw?: number;
+  /** Who was assigned what, and when — the measurement layer's assignment key, or "<ms>-empty". Absent on older records. */
+  assignment_id?: string | null;
   metrics?: { revenue?: LabMetric; contribution_profit?: LabMetric; marketing_cost?: LabMetric };
   churn_rate?: LabMetric;
   incremental_profit?: LabMetric;
@@ -185,8 +187,14 @@ export interface LabStep {
     n_targeted?: number;
     treatment_mix?: Record<string, number>;
     planned_cost_krw?: number;
+    assignment_id?: string | null;
     conditions?: LabConditions;
+    /** The per-treatment planning costs this application used — compared with the experiment's when the ledger is rebuilt. */
+    costs?: Record<string, number>;
+    cost_source?: string;
   };
+  /** On an advance step made by a decision (`cycle`): the id of the command that saved it — the proof that its application was recorded. */
+  job_id?: string;
   world_advanced?: boolean;
   measure?: string;
 }
@@ -259,6 +267,14 @@ export interface LabJobProgress {
   branches?: { total?: number; done?: string[]; current?: string | null };
   /** `cycle` only: the chosen strategy was applied and recorded as this step — written before the next experiment starts. */
   applied?: { step?: number; strategy?: string; at?: string; end?: string; days?: number };
+  /**
+   * `cycle` only: whether the application reached the world record — "applied" (a step carrying this command's id is in
+   * the record), "not_applied" (it stopped before the main line was touched), "unknown" (the record could not be read, or
+   * it stopped after the main line started changing and before the record was saved). Written when the command closes.
+   */
+  apply_state?: { state?: string; reason?: string | null; step?: number; at?: string; end?: string };
+  /** Set by the engine the moment it starts changing the main line (applying a treatment or advancing time). */
+  main_line?: string;
 }
 
 export interface LabJob {
@@ -266,6 +282,8 @@ export interface LabJob {
   /** The command's own id — the front desk, the engine and the request that started it all check it. */
   job_id?: string;
   command?: string;
+  /** What the command was asked to do, as the engine recorded it (for `cycle`: `from_step` · `strategy`). */
+  args?: Record<string, unknown>;
   /** `starting` (accepted, engine loading) · `running` · `done` · `failed` · `refused` (the engine declined the request). */
   status?: string;
   stage?: string;
