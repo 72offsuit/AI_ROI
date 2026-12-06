@@ -23,8 +23,11 @@
     있다). 그래서 실행이 t2 에 읽은 명부의 지문(``run_meta.signup_rosters.t2``)과 같아야 쓴다. 그 지문을 남기기 전의 실행은
     ``split_roster.csv`` 의 ``tenure_days``(기준일 − 가입일)로 명부 행의 고객만 대조하고, 대조하지 못한 고객 수를 적은 채
     ``partial`` 로 낸다(`verify_signups`). 어느 쪽으로도 대조할 수 없으면 ``not_run`` 이다.
-  - 이탈 직전 창 [t1 − 30일, t1) 은 통째로 관측됐을 때만 쓴다 — 관측이 창 도중에 시작했으면 그 앞부분은 「활동 없음」이 아니라
-    「기록 없음」이라 두 절(행동 패턴 · 빈도)을 내지 않는다(`pre_window_observation`).
+  - 이탈 직전 창 [t1 − 30일, t1) 은 **실행 기록으로** 통째로 관측됐다고 확인될 때만 쓴다(`pre_window_observation`). 그 창에
+    이벤트가 있는지로 판단하지 않는다 — 이벤트가 드문 것과 기록이 빠진 것은 이벤트만 봐서는 구분되지 않는다. 보는 것은 셋이다:
+    관측 시작(``timeline.start``)이 창 시작보다 늦지 않은가, 본선 읽기가 실행 기록과 같은가(`verify_stream`), 창과 겹칠 수 있는
+    실행에 **쓰기 거부**가 없는가(`window_rejections`). 거부된 이벤트는 시각을 알 수 없어, 그 실행이 창보다 앞서 끝났다고
+    보일 수 없으면 창 안의 누락을 배제하지 못한다. 하나라도 어긋나면 두 절(행동 패턴 · 빈도)을 내지 않는다.
 
 상태: 본선 대조가 실패하면 ``not_run``(수치 없음, 종료 코드 3). S0 대조만 실패하면 잔존율의 관측 끝이 t2 로 줄고 ``partial``.
 """
@@ -310,28 +313,86 @@ def verify_signups(signups: Mapping[str, Any], generated_at: Any, ctx: Mapping[s
             "reason": f"{why} — 명부 행의 {check['n_checked']}명만 대조했고 {unchecked}명은 대조하지 못했다"}
 
 
-def pre_window_observation(start: pd.Timestamp, t1: pd.Timestamp, first_event_at: pd.Timestamp | None, days: int) -> dict[str, Any]:
-    """이탈 직전 창 [t1 − ``days``, t1) 이 통째로 관측됐는가(리뷰 P2).
+def _partition_days(files: Any) -> list[str]:
+    """실행 기록의 파일 목록(``events/date=YYYY-MM-DD/part-…``)에서 날짜만."""
+    days = []
+    for name in files if isinstance(files, list) else []:
+        if isinstance(name, str) and name.startswith("events/date=") and len(name) >= 22:
+            days.append(name[12:22])
+    return sorted(days)
 
-    관측이 창 도중에 시작했으면 그 앞부분은 활동이 없던 것이 아니라 기록이 없던 것이다 — 「30일 동안 활동 없음」 · 빈도 0 으로
-    세면 결손이 관측된 0 으로 둔갑한다. 관측 시작은 실행이 적은 ``timeline.start`` 와 본선의 첫 관측 이벤트 시각 중 **늦은 쪽**으로
-    본다(실행이 일찍 시작했다고 적었어도 창이 시작되기 전의 이벤트가 하나도 없으면 창 전체를 덮었는지 확인할 수 없다).
+
+def window_rejections(root: Path, run_rejections: Mapping[str, int], lo: pd.Timestamp) -> dict[str, Any]:
+    """검증된 사슬의 실행 가운데 쓰기 거부가 있고 **창 시작(``lo``)보다 앞서 끝났다고 보일 수 없는** 것을 고른다(리뷰 P2).
+
+    실행 기록은 거부된 건수만 적는다 — 거부된 이벤트가 언제 것인지는 알 수 없다. 실행은 시간 순으로 이어지므로, 어떤 실행의
+    **다음 실행**이 창 시작 이틀 전보다 앞선 날짜에 파일을 썼다면 그 실행은 창보다 앞서 끝난 것이다(날짜 폴더의 시간대 차이를 하루
+    여유로 본다). 그렇게 보일 수 없는 실행 — 사슬의 마지막 실행, 다음 실행이 파일을 쓰지 않았거나 창 근처에서 시작한 실행 — 의 거부는
+    창 안일 수 있다. 실행 기록 자체(파일 · 다이제스트 · 행 수)는 `verify_stream` 이 이미 대조했다.
+    """
+    from src.measurement import sink
+
+    records = {r.get("run_id"): r for r in sink.run_records(root) if isinstance(r, Mapping)}
+    child = {r.get("parent_run_id"): rid for rid, r in records.items() if isinstance(r.get("parent_run_id"), str)}
+    boundary = (lo.tz_convert("Asia/Seoul").date() - pd.Timedelta(days=1).to_pytimedelta()).isoformat()
+    may_overlap, before = [], []
+    for rid in sorted(run_rejections):
+        rejected = run_rejections[rid]
+        if not rejected:
+            continue
+        next_days = _partition_days((records.get(child.get(rid)) or {}).get("files"))
+        entry = {"run_id": rid, "rejected": rejected,
+                 "next_run_first_day": next_days[0] if next_days else None}
+        if next_days and next_days[0] < boundary:
+            before.append(entry)
+        else:
+            may_overlap.append(entry)
+    return {"chain_rejected_total": int(sum(run_rejections.values())), "may_overlap_window": may_overlap,
+            "ended_before_window": before,
+            "rule": "거부가 있는 실행의 다음 실행이 창 시작 이틀 전보다 앞선 날짜에 파일을 썼으면 창보다 앞서 끝난 것으로 본다"}
+
+
+def pre_window_observation(start: pd.Timestamp, t1: pd.Timestamp, days: int, *, first_event_at: pd.Timestamp | None,
+                           write: Mapping[str, Any]) -> dict[str, Any]:
+    """이탈 직전 창 [t1 − ``days``, t1) 이 통째로 관측됐는가 — **실행 기록으로** 판정한다(리뷰 P2 · 2차).
+
+    창에 이벤트가 있는지는 근거가 못 된다. 창 시작 시각에 이벤트가 있어도 그 실행에 쓰기 거부가 있으면 창 안의 기록이 빠졌을 수
+    있고, 반대로 이벤트가 드물어도 실행 기록이 완전하면 그 0 은 관측된 0 이다. 그래서
+
+    1. 관측 시작(실행이 적은 ``timeline.start``)이 창 시작보다 늦으면 — 그 앞은 기록이 없다. 내지 않는다.
+    2. 창과 겹칠 수 있는 실행에 쓰기 거부가 있으면(`window_rejections`) — 거부된 이벤트의 시각을 알 수 없어 창 안의 누락을
+       배제하지 못한다. 내지 않는다.
+    3. 본선에 관측 이벤트가 하나도 없으면 — 볼 것이 없다. 내지 않는다.
+
+    본선 읽기의 완전성(파일 · 다이제스트 · 행 수 = 실행 기록)과 관측 끝(사슬의 머리가 t2 읽기 근거의 실행 — t1 뒤)은 호출 전에
+    `verify_stream` 이 대조한다. 창 시작 전에 관측된 이벤트가 없는 것은 막지 않고 ``events_before_window_start`` 로 따로 적는다 —
+    이벤트가 드문 것이지 관측이 없던 것이 아니다.
     """
     lo = t1 - pd.Timedelta(days=days)
-    window = {"start": lo.isoformat(), "end": t1.isoformat(), "days": days}
-    basis = "run_meta.timeline.start 와 본선 첫 관측 이벤트 시각 중 늦은 쪽"
+    record: dict[str, Any] = {
+        "window": {"start": lo.isoformat(), "end": t1.isoformat(), "days": days},
+        "basis": "실행 기록 — timeline.start · 본선 읽기 대조(verify_stream) · 창과 겹칠 수 있는 실행의 쓰기 거부 수",
+        "observed_from": start.isoformat(), "read": "본선 사슬의 파일 · 다이제스트 · 행 수가 실행 기록과 같다",
+        "write": dict(write),
+        "first_event_at": None if first_event_at is None else first_event_at.isoformat(),
+        "events_before_window_start": None if first_event_at is None else bool(first_event_at <= lo),
+    }
     if first_event_at is None:
-        return {"status": "not_run", "window": window, "observed_from": None, "basis": basis,
-                "reason": f"본선에 관측 이벤트가 없다 — 이탈 직전 {days}일 창을 관측했는지 확인할 수 없다"}
-    observed_from = max(start, first_event_at)
-    record = {"window": window, "observed_from": observed_from.isoformat(), "timeline_start": start.isoformat(),
-              "first_event_at": first_event_at.isoformat(), "basis": basis}
-    if observed_from <= lo:
-        return {"status": "ok", "reason": None, **record}
-    covered = max((t1 - observed_from) / pd.Timedelta(days=1), 0.0)
-    return {"status": "not_run", **record, "observed_days": covered,
-            "reason": f"이탈 직전 {days}일 창 [{lo.isoformat()}, {t1.isoformat()}) 중 관측된 것은 마지막 {covered:.1f}일뿐이다"
-                      f"(관측 시작 {observed_from.isoformat()}) — 그 앞은 활동이 없던 것이 아니라 기록이 없다"}
+        return {"status": "not_run", **record,
+                "reason": f"본선에 관측 이벤트가 없다 — 이탈 직전 {days}일 창에서 볼 것이 없다"}
+    if start > lo:
+        covered = max((t1 - start) / pd.Timedelta(days=1), 0.0)
+        return {"status": "not_run", **record, "observed_days": covered,
+                "reason": f"이탈 직전 {days}일 창 [{lo.isoformat()}, {t1.isoformat()}) 중 관측된 것은 마지막 {covered:.1f}일뿐이다"
+                          f"(관측 시작 {start.isoformat()}) — 그 앞은 활동이 없던 것이 아니라 기록이 없다"}
+    risky = write.get("may_overlap_window") or []
+    if risky:
+        total = sum(int(entry.get("rejected") or 0) for entry in risky)
+        runs = ", ".join(str(entry.get("run_id")) for entry in risky)
+        return {"status": "not_run", **record,
+                "reason": f"창과 겹칠 수 있는 실행에 쓰기 거부가 {total}건 있다(실행 {runs}) — 거부된 이벤트의 시각을 알 수 없어 "
+                          f"이탈 직전 {days}일 창 안의 기록이 빠졌는지 배제할 수 없다. 「활동 없음」 · 빈도 0 을 관측된 0 으로 내지 않는다"}
+    return {"status": "ok", "reason": None, **record}
 
 
 def _observation(meta: Mapping[str, Any], t1: pd.Timestamp, window_days: int) -> dict[str, Any]:
@@ -511,7 +572,9 @@ def build(results: Path) -> dict[str, Any]:
                         "generated_at": bundle.generated_at.isoformat(), "run_link": link}
     if link["status"] != "ok":
         reasons.append(f"가입일 명부를 실행 기록과 전부 대조하지 못했다(가입월 코호트 · 여정의 가입일): {link['reason']}")
-    pre_window = pre_window_observation(ctx["start"], t1, main["first_event_at"], cj.PRE_CHURN_DAYS)
+    pre_window = pre_window_observation(
+        ctx["start"], t1, cj.PRE_CHURN_DAYS, first_event_at=main["first_event_at"],
+        write=window_rejections(ctx["main_root"], main_audit["run_rejections"], window[0]))
     inputs["pre_churn_window"] = pre_window
 
     purchases_all = main["purchases"] if s0_purchases is None else pd.concat(

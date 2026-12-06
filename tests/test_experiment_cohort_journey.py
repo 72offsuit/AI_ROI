@@ -377,28 +377,96 @@ class TestJourneyOrder(unittest.TestCase):
         self.assertAlmostEqual(dwell["mean_days"], 9 / 24)
 
 
+NO_REJECTIONS = {"chain_rejected_total": 0, "may_overlap_window": [], "ended_before_window": []}
+
+
 @unittest.skipUnless(DEPS, REASON)
 class TestPreChurnWindowObservation(unittest.TestCase):
-    """리뷰 P2 — 이탈 직전 30일 창이 통째로 관측되지 않았으면 「활동 없음」 · 빈도 0 을 내지 않는다."""
+    """리뷰 P2 — 이탈 직전 30일 창이 통째로 관측됐다고 **실행 기록으로** 확인될 때만 「활동 없음」 · 빈도 0 을 낸다."""
 
-    def test_window_must_be_observed_from_its_start(self) -> None:
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _run(self, run_id: str, parent: str | None, days: list[str], rejected: int = 0) -> None:
+        runs = self.root / "runs"
+        runs.mkdir(exist_ok=True)
+        record = {"run_id": run_id, "parent_run_id": parent, "rows": 1, "rejected": rejected, "sha256": "0" * 64,
+                  "sources": {"simulator": 1}, "files": [f"events/date={day}/part-0000.jsonl" for day in days]}
+        (runs / f"run-{run_id}.json").write_text(json.dumps(record), encoding="utf-8")
+
+    def test_observation_must_start_before_the_window(self) -> None:
         t1 = pd.Timestamp(T1)
         lo = t1 - pd.Timedelta(days=30)
-        full = cr.pre_window_observation(pd.Timestamp(OBS_START), t1, pd.Timestamp("2025-01-01T08:00:00+09:00"), 30)
-        self.assertEqual((full["status"], full["reason"]), ("ok", None))
-        self.assertEqual(cr.pre_window_observation(lo, t1, lo, 30)["status"], "ok")   # 창 시작과 같은 순간부터면 통째다
+        first = pd.Timestamp("2025-01-01T08:00:00+09:00")
+        full = cr.pre_window_observation(pd.Timestamp(OBS_START), t1, 30, first_event_at=first, write=NO_REJECTIONS)
+        self.assertEqual((full["status"], full["reason"], full["events_before_window_start"]), ("ok", None, True))
+        self.assertEqual(cr.pre_window_observation(lo, t1, 30, first_event_at=lo, write=NO_REJECTIONS)["status"], "ok")   # 창 시작과 같은 순간부터면 통째다
 
-        short_start = t1 - pd.Timedelta(days=6)
-        short = cr.pre_window_observation(short_start, t1, short_start + pd.Timedelta(hours=1), 30)
+        short_start = t1 - pd.Timedelta(days=6)   # 1차 리뷰의 반례 — t1 전 6일
+        short = cr.pre_window_observation(short_start, t1, 30, first_event_at=short_start, write=NO_REJECTIONS)
         self.assertEqual(short["status"], "not_run")
-        self.assertAlmostEqual(short["observed_days"], 6 - 1 / 24)
+        self.assertAlmostEqual(short["observed_days"], 6.0)
         self.assertIn("기록이 없다", short["reason"])
+        self.assertEqual(cr.pre_window_observation(pd.Timestamp(OBS_START), t1, 30, first_event_at=None,
+                                                   write=NO_REJECTIONS)["status"], "not_run")
 
-        # 실행은 일찍 시작했다고 적었지만 창이 시작되기 전의 이벤트가 하나도 없다 — 창 전체를 덮었는지 확인할 수 없다
-        late = cr.pre_window_observation(pd.Timestamp(OBS_START), t1, t1 - pd.Timedelta(days=3), 30)
-        self.assertEqual(late["status"], "not_run")
-        self.assertEqual(late["observed_from"], (t1 - pd.Timedelta(days=3)).isoformat())
-        self.assertEqual(cr.pre_window_observation(pd.Timestamp(OBS_START), t1, None, 30)["status"], "not_run")
+    def test_sparse_events_are_not_missing_observation(self) -> None:
+        """실행 기록이 완전하면(일찍 시작 · 쓰기 거부 0) 창 시작 전에 이벤트가 없어도 그 0 은 관측된 0 이다 — 따로 적을 뿐 막지 않는다."""
+        t1 = pd.Timestamp(T1)
+        sparse = cr.pre_window_observation(pd.Timestamp(OBS_START), t1, 30, first_event_at=t1 - pd.Timedelta(days=3),
+                                           write=NO_REJECTIONS)
+        self.assertEqual((sparse["status"], sparse["events_before_window_start"]), ("ok", False))
+
+    def test_a_write_rejection_that_may_fall_in_the_window_withholds_the_sections(self) -> None:
+        """2차 리뷰의 반례 — 창 시작 시각에 이벤트가 있어도, 창과 겹치는 warmup 실행에 쓰기 거부가 1건 있으면 내지 않는다."""
+        t1 = pd.Timestamp(T1)                         # 2025-11-09, 창 = [2025-10-10, 2025-11-09)
+        lo = t1 - pd.Timedelta(days=30)
+        self._run("warmup", None, ["2025-01-01", "2025-10-10", "2025-11-08"], rejected=1)
+        self._run("label", "warmup", ["2025-11-09", "2025-12-20"], rejected=0)
+        write = cr.window_rejections(self.root, {"warmup": 1, "label": 0}, lo)
+        self.assertEqual(write["chain_rejected_total"], 1)
+        self.assertEqual([(e["run_id"], e["rejected"], e["next_run_first_day"]) for e in write["may_overlap_window"]],
+                         [("warmup", 1, "2025-11-09")])
+        got = cr.pre_window_observation(pd.Timestamp(OBS_START), t1, 30, first_event_at=lo, write=write)
+        self.assertEqual(got["status"], "not_run")
+        self.assertIn("쓰기 거부가 1건", got["reason"])
+        self.assertIn("warmup", got["reason"])
+        self.assertTrue(got["events_before_window_start"])   # 이벤트가 있다는 것은 근거가 못 된다
+
+    def test_a_rejection_in_a_run_that_ended_before_the_window_does_not_withhold(self) -> None:
+        """거부가 있는 실행의 다음 실행이 창보다 한참 앞서 파일을 썼으면, 그 거부는 창 밖이다."""
+        t1 = pd.Timestamp(T1)
+        lo = t1 - pd.Timedelta(days=30)
+        self._run("early", None, ["2025-01-01", "2025-03-01"], rejected=2)
+        self._run("warmup", "early", ["2025-03-02", "2025-11-08"], rejected=0)
+        self._run("label", "warmup", ["2025-11-09"], rejected=0)
+        write = cr.window_rejections(self.root, {"early": 2, "warmup": 0, "label": 0}, lo)
+        self.assertEqual((write["may_overlap_window"], [e["run_id"] for e in write["ended_before_window"]]), ([], ["early"]))
+        self.assertEqual(cr.pre_window_observation(pd.Timestamp(OBS_START), t1, 30, first_event_at=lo, write=write)["status"], "ok")
+
+    def test_a_rejection_whose_run_end_is_unknown_withholds(self) -> None:
+        """끝난 때를 보일 수 없는 실행의 거부 — 사슬의 마지막 실행, 다음 실행이 파일을 쓰지 않았거나 창 근처에서 시작한 경우."""
+        t1 = pd.Timestamp(T1)
+        lo = t1 - pd.Timedelta(days=30)               # 2025-10-10 → 경계는 2025-10-09 보다 앞
+        cases = {
+            "사슬의 마지막 실행": [("only", None, ["2025-01-01"], 1)],
+            "다음 실행이 파일을 쓰지 않았다": [("a", None, ["2025-01-01"], 1), ("b", "a", [], 0)],
+            "다음 실행이 창 시작 전날에 시작": [("a", None, ["2025-01-01"], 1), ("b", "a", ["2025-10-09"], 0)],
+        }
+        for name, runs in cases.items():
+            with self.subTest(name):
+                for path in (self.root / "runs").glob("run-*.json") if (self.root / "runs").is_dir() else []:
+                    path.unlink()
+                for run_id, parent, days, rejected in runs:
+                    self._run(run_id, parent, days, rejected)
+                write = cr.window_rejections(self.root, {run_id: rejected for run_id, _p, _d, rejected in runs}, lo)
+                self.assertEqual(len(write["may_overlap_window"]), 1, write)
+                self.assertEqual(cr.pre_window_observation(pd.Timestamp(OBS_START), t1, 30, first_event_at=lo,
+                                                           write=write)["status"], "not_run")
 
 
 @unittest.skipUnless(DEPS, REASON)
@@ -504,7 +572,7 @@ class TestBuildWiring(unittest.TestCase):
         self.tmp.cleanup()
 
     def _build(self, *, start: str = OBS_START, first_event_at: str = "2025-01-01T08:00:00+09:00",
-               signups: dict | None = None, meta: dict | None = None) -> dict:
+               signups: dict | None = None, meta: dict | None = None, rejected: int = 0) -> dict:
         t1, t2 = pd.Timestamp(T1), pd.Timestamp(T2)
         if meta is None:
             meta = {"signup_rosters": {"t2": {"status": "ok", "reason": None, **roster_fingerprint(self.SIGNUPS)}}}
@@ -520,7 +588,8 @@ class TestBuildWiring(unittest.TestCase):
                 "first_event_at": pd.Timestamp(first_event_at)}
         bundle = SimpleNamespace(signup_dates=self.SIGNUPS if signups is None else signups, generated_at=t2.to_pydatetime())
         with mock.patch.object(cr, "read_run", return_value=ctx), \
-                mock.patch.object(cr, "verify_stream", return_value={"fingerprints": {}, "verified_run_ids": ["R"]}), \
+                mock.patch.object(cr, "verify_stream", return_value={"fingerprints": {}, "verified_run_ids": ["R"],
+                                                                     "run_rejections": {"R": rejected}}), \
                 mock.patch.object(cr, "read_stream", return_value=main), \
                 mock.patch("src.measurement.exchange.read_exchange", return_value=bundle), \
                 mock.patch.object(cr, "read_roster", return_value={"a": "T0", "b": "T0"}), \
@@ -549,6 +618,21 @@ class TestBuildWiring(unittest.TestCase):
             self.assertEqual(body[key]["status"], "ok", key)
         self.assertTrue(any("이탈 직전 행동" in reason for reason in body["status_reasons"]))
         self.assertEqual(body["inputs"]["pre_churn_window"]["status"], "not_run")
+
+    def test_write_rejection_in_the_window_run_withholds_only_the_two_pre_churn_sections(self) -> None:
+        """2차 리뷰의 반례 — 일찍 시작했고 창 시작에 이벤트도 있지만, 창을 덮는 실행에 쓰기 거부 1건. 전에는 두 절이 ok 였다."""
+        body = self._build(first_event_at="2025-10-10T00:00:00+09:00", rejected=1)
+        self.assertEqual(body["status"], "partial")
+        for key in ("pre_churn_patterns", "pre_churn_frequency"):
+            self.assertEqual(body[key]["status"], "not_run", key)
+            self.assertIn("쓰기 거부가 1건", body[key]["reason"])
+            self.assertNotIn("items", body[key])
+            self.assertNotIn("patterns", body[key])
+        for key in ("retention", "cohort_churn", "journey_funnel"):
+            self.assertEqual(body[key]["status"], "ok", key)
+        window = body["inputs"]["pre_churn_window"]
+        self.assertEqual((window["status"], window["write"]["chain_rejected_total"]), ("not_run", 1))
+        self.assertEqual(self._build(rejected=0)["inputs"]["pre_churn_window"]["status"], "ok")   # 거부가 없으면 그대로 낸다
 
     def test_rewritten_roster_stops_the_report(self) -> None:
         with self.assertRaises(cr.Stop) as caught:
