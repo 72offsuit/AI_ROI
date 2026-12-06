@@ -362,6 +362,41 @@ class TestRulesAreEvaluatedPerMetric(unittest.TestCase):
         found = [a for a in alerts(None, trend, {"roc_auc_floor": 0.78}) if a["type"] == "performance_not_evaluable"]
         self.assertEqual({a["cause"] for a in found}, {"invalid_time"})
 
+    def test_grouped_alert_keeps_each_rules_reason(self):
+        """#361 승인 리뷰 P3 — t1 기준일이 잘못되고(NaT) t2 의 ROC-AUC 가 비면 t2 하한은 「값 결손」, 하락은 「기준 시점
+        기준일 오류」다. 두 규칙을 묶은 경보에 첫 사유(missing_metric)만 남았다 — 규칙별 사유를 함께 싣는다."""
+        trend = pd.DataFrame({"time_problem": ["ISO 8601 시각이 아니다(NaT)", None], "roc_auc": [None, None],
+                              "pr_auc": [None, 0.85], "brier": [None, 0.15]}, index=["t1 NaT", "t2"])
+        found = {(a["time"], a["metric"]): a for a in alerts(None, trend, {"roc_auc_floor": 0.78})
+                 if a["type"] == "performance_not_evaluable"}
+        grouped = found[("t2", "roc_auc")]
+        self.assertEqual(grouped["rules"], ["roc_auc_floor", "roc_auc_drop"])
+        self.assertEqual([(r["rule"], r["cause"]) for r in grouped["rule_reasons"]],
+                         [("roc_auc_floor", "missing_metric"), ("roc_auc_drop", "invalid_time")])
+        self.assertEqual(grouped["cause"], "mixed")          # 첫 사유 하나를 대표로 남기지 않는다
+        self.assertIn("roc_auc_floor: 이 시점 값 결손", grouped["message"])
+        self.assertIn("roc_auc_drop: 기준 시점 기준일 오류", grouped["message"])
+        # 규칙 평가 목록의 규칙별 사유와 경보의 rule_reasons 가 같다(한 벌의 규칙 구현)
+        checks = {(c["rule"], c["time"]): c for c in performance_rule_checks(trend, {"roc_auc_floor": 0.78})}
+        for r in grouped["rule_reasons"]:
+            self.assertEqual((r["cause"], r["reason"]), (checks[(r["rule"], "t2")]["cause"], checks[(r["rule"], "t2")]["reason"]))
+        # 사유가 하나뿐인 경보는 전과 같다 — cause 는 그 사유, 문장에 규칙 이름을 붙이지 않는다
+        single = found[("t2", "pr_auc")]
+        self.assertEqual((single["cause"], single["rules"]), ("invalid_time", ["pr_auc_drop"]))
+        self.assertEqual(single["message"], "t2 pr_auc 비교 불가 — 기준 시점 기준일 오류 — ISO 8601 시각이 아니다(NaT)")
+        self.assertEqual(len(single["rule_reasons"]), 1)
+        # 잘못된 발화 · 정상 판정은 없다
+        self.assertFalse(any(a["type"] in ("performance", "performance_floor") for a in alerts(None, trend, {"roc_auc_floor": 0.78})))
+
+    def test_same_cause_different_wording_lists_rules_but_keeps_cause(self):
+        # 같은 missing_metric 이라도 문장이 다르면(「이 시점 값 결손」 · 「두 시점 값 결손」) 규칙마다 적고 cause 는 그대로다
+        trend = pd.DataFrame({"roc_auc": [None, None], "pr_auc": [0.85, 0.85], "brier": [0.15, 0.15]}, index=["t1", "t2"])
+        grouped = [a for a in alerts(None, trend, {"roc_auc_floor": 0.78})
+                   if a["type"] == "performance_not_evaluable" and a["time"] == "t2"][0]
+        self.assertEqual(grouped["cause"], "missing_metric")
+        self.assertIn("roc_auc_floor: 이 시점 값 결손", grouped["message"])
+        self.assertIn("roc_auc_drop: 두 시점 값 결손", grouped["message"])
+
     def test_trend_without_the_column_is_unchanged(self):
         # 기존 호출자(performance_trend 의 출력)에는 time_problem 칸이 없다 — 동작이 그대로다.
         y = np.array([0, 0, 1, 1] * 50)
