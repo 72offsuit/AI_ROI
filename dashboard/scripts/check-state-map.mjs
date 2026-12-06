@@ -1209,6 +1209,16 @@ ok("auto screens: every number is the engine's — no ranking, no arithmetic, no
   const home = codeOnly("../src/app/(lab)/lab/page.tsx");
   assert.ok(home.includes("<AutoStartForm") && home.indexOf("<AutoStartForm") < home.indexOf("<CreateWorldForm"), "직접 만들기가 자동 실험보다 앞에 있다");
 });
+ok("auto ledger: the running total is the engine's — the screen shows it with the engine's own caveat and adds nothing", () => {
+  const auto = codeOnly("../src/components/lab/auto.tsx");
+  const strip = auto.slice(auto.indexOf("export function LedgerStrip"), auto.indexOf("export function DecisionLogLine"));
+  assert.ok(strip.includes("ledger.totals?.vs_rule") && strip.includes("ledger.totals?.vs_no_action"), "합계를 장부에서 읽지 않는다");
+  assert.ok(strip.includes("ledger.basis"), "합계가 무엇인지(무엇이 아닌지) 적은 엔진의 문장을 보이지 않는다");
+  assert.ok(!/\+\s*okValue|\.reduce\(/.test(strip), "화면이 결정들의 값을 스스로 더한다");
+  assert.ok(auto.includes("realized?.matches_experiment === true") && auto.includes("realized?.matches_experiment === false"), "적용 뒤 값이 실험과 같았는지 · 달랐는지를 가려 보이지 않는다");
+  const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
+  assert.ok(page.includes("<LedgerStrip ledger={world.ledger}"), "세계 화면이 장부를 보이지 않는다");
+});
 ok("auto briefing: asked without a click only when the key is in the server's environment and the lab is on", () => {
   const local = { AIROI_DASHBOARD_HOST: "127.0.0.1" };
   assert.equal(autoBriefFor({ ...local }), false);

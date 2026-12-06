@@ -136,7 +136,15 @@ function lastLine(text: string): string {
 }
 
 /** Starts a lab command on `worldId` through the front desk and answers once its accepted record is readable. */
-export function startLab(args: string[], worldId: string): Promise<StartResult> {
+export async function startLab(args: string[], worldId: string): Promise<StartResult> {
+  const first = await start("src.orchestration.lab_launch", args, worldId);
+  if (first.ok || !first.message.includes("다른 명령이 돌고 있다")) return first;
+  // 방금 끝난 명령은 「끝남」을 적은 뒤에 자리를 비운다. 그 짧은 틈에 온 요청이 「돌고 있다」로 거절됐고 기록은 이미
+  // 끝났다고 말하면, 잠깐 뒤 한 번만 다시 접수한다. 정말 돌고 있는 명령(기록이 진행 중)에는 다시 시도하지 않는다.
+  const job = await loadJob(worldId);
+  const status = job.kind === "ok" ? job.record.status : undefined;
+  if (status !== "done" && status !== "failed" && status !== "refused") return first;
+  await new Promise((resolve) => setTimeout(resolve, 1500));
   return start("src.orchestration.lab_launch", args, worldId);
 }
 

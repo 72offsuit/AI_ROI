@@ -11,7 +11,7 @@
  * or recomputes. The verdict is the engine's, by a rule fixed before the results (`decision.rule`); the strongest
  * word it has is 적용 후보 — one run of one world is not a recommendation to ship, and the screen says so.
  */
-import type { LabDecisionCheck, LabJob, LabMetric, LabStep, LabStrategyRow } from "@/lib/artifacts/lab-types";
+import type { LabDecisionCheck, LabJob, LabLedger, LabMetric, LabStep, LabStrategyRow } from "@/lib/artifacts/lab-types";
 import { armTitle, jobNotice, phaseWord, strategyPlain, strategyShort, strategyTitle, verdictWords } from "@/lib/format/lab";
 import { fmtDec, fmtInt, fmtKrw, fmtPct, fmtSeconds, fmtStamp, isNum } from "@/lib/format/sprint";
 import { quadrantGloss } from "@/lib/format/sprint-customers";
@@ -21,6 +21,8 @@ import { LabeledBars } from "@/components/sprint/charts";
 import { Section, TableWrap, TD, TDR, TH, THR } from "@/components/sprint/SprintFrame";
 import { Txt, Val } from "@/components/sprint/Value";
 
+/** How many rows of the target list the screen shows — the record's first rows, in the record's order. */
+const TARGET_ROWS = 8;
 const okValue = (m: LabMetric | undefined | null): number | null => (m && m.status === "ok" && isNum(m.value) ? m.value : null);
 const plain = (id: unknown): string => strategyPlain(id) ?? (typeof id === "string" ? id : "전략 미표기");
 
@@ -32,12 +34,17 @@ export function AutoProgress({ job }: { job: LabJob }) {
   const done = Array.isArray(branches?.done) ? branches.done : [];
   const current = typeof branches?.current === "string" ? branches.current : null;
   const log = Array.isArray(job.log) ? job.log : [];
+  const running = phases.find((phase) => phase.status === "running");
   return (
     <section className="flex flex-col gap-lg rounded-lg border border-primary bg-surface p-lg" aria-live="polite">
       <div>
         <p className="text-label-md text-primary">{job.status === "starting" ? "시작 대기" : "자동 실험 중"}</p>
-        <h2 className="mt-xs text-headline-lg text-text">{job.status === "starting" ? "준비 중 — 곧 시작합니다" : (notice?.title ?? "진행 상황을 읽는 중입니다")}</h2>
-        <p className="mt-xs text-body-md text-text-secondary">끝나면 이 화면이 결정 화면으로 바뀝니다. 다른 화면을 보다가 돌아와도 됩니다.</p>
+        <h2 className="mt-xs text-headline-lg text-text">
+          {job.status === "starting" ? "준비 중 — 곧 시작합니다" : typeof running?.label === "string" ? running.label : (notice?.title ?? "진행 상황을 읽는 중입니다")}
+        </h2>
+        <p className="mt-xs text-body-md text-text-secondary">
+          {current === null ? "끝나면 이 화면이 결정 화면으로 바뀝니다. 다른 화면을 보다가 돌아와도 됩니다." : `지금 — ${branchName(current)} · 끝나면 이 화면이 결정 화면으로 바뀝니다.`}
+        </p>
       </div>
       {phases.length > 0 ? null : (
         <div className="flex flex-col gap-xs rounded-lg border border-border bg-surface-muted px-base py-md">
@@ -73,6 +80,10 @@ export function AutoProgress({ job }: { job: LabJob }) {
           <p className="text-label-md text-text">
             평행 세계 — 같은 고객 · 같은 시점에서 갈라 방법마다 따로 돌립니다 · <Val text={fmtInt(done.length)} /> / <Val text={fmtInt(branches.total)} /> 끝남
           </p>
+          {/* 끝난 세계의 수를 그대로 그린 막대 — 순위나 결과가 아니다 */}
+          <div className="h-2 w-full overflow-hidden rounded-full bg-surface-muted" aria-hidden="true">
+            <div className="obs-transition h-full rounded-full bg-primary" style={{ width: `${(done.length / branches.total) * 100}%` }} />
+          </div>
           <ul className="grid grid-cols-2 gap-sm md:grid-cols-3 xl:grid-cols-5">
             {done.map((label) => (
               <li key={label} className="rounded-md border border-border bg-surface px-md py-sm">
@@ -116,27 +127,25 @@ function branchName(label: string): string {
   return name === null ? label : [`${id} · ${name}`, ...rest].join(" · ");
 }
 
-function checkValue(check: LabDecisionCheck): React.ReactNode {
-  if (check.unit === "rate") {
-    return (
-      <>
-        <Val text={fmtPct(check.value)} /> <span className="text-text-secondary">(전체 <Val text={fmtPct(check.limit)} />)</span>
-      </>
-    );
-  }
-  if (check.key === "within_budget") {
-    return (
-      <>
-        <Val text={fmtKrw(check.value)} /> <span className="text-text-secondary">/ 상한 <Val text={fmtKrw(check.limit)} /></span>
-      </>
-    );
-  }
+/** The number a check rests on, as its card's big figure. A check that could not be judged shows 계산 불가. */
+function checkFigure(check: LabDecisionCheck): React.ReactNode {
+  if (check.unit === "rate") return <Val text={fmtPct(check.value)} />;
+  if (check.key === "within_budget") return <Val text={fmtKrw(check.value)} />;
   return <Val text={fmtKrw(check.value, true)} />;
 }
 
+/** The line under the figure — what the number is, and the number it is held against. */
+function checkNote(check: LabDecisionCheck, row: LabStrategyRow | undefined, days: number | undefined): React.ReactNode {
+  if (check.key === "beats_rule") return <>같은 고객 · 같은 <Val text={fmtInt(days)} />일의 이익 차이</>;
+  if (check.key === "beats_nothing") return <>지킨 고객 <Val text={fmtInt(okValue(row?.saved_customers))} />명</>;
+  if (check.key === "within_budget") return <>계획 비용 · 상한 <Val text={fmtKrw(check.limit)} /> · 보내는 고객 <Val text={fmtInt(row?.n_targeted)} />명</>;
+  if (check.key === "prediction_sound") return <>떠날 확률 상위 10% 의 실제 이탈 · 전체는 <Val text={fmtPct(check.limit)} /></>;
+  return <Txt text={check.detail} />;
+}
+
 /**
- * The answer, first. What the engine picked, how much more it left than the rule and than doing nothing, who gets
- * something, and the one button. The cautions sit right under the button — not in a footnote.
+ * The answer, first — and the whole argument in one view: what the engine picked, the four checks of the rule each
+ * with the number behind it, the one button, and the cautions right under it (lighter, never hidden).
  */
 export function DecisionHero({ step, worldId, canAct }: { step: LabStep; worldId: string; canAct: boolean }) {
   const decision = step.decision;
@@ -144,6 +153,7 @@ export function DecisionHero({ step, worldId, canAct }: { step: LabStep; worldId
   const pick = typeof decision?.pick === "string" ? decision.pick : null;
   const row = (step.strategies ?? []).find((r) => r.id === pick);
   const keep = decision?.verdict === "keep_rule";
+  const checks = decision?.checks ?? [];
   const headline =
     pick === null
       ? "이번 실험으로는 무엇을 고를지 정하지 못했습니다"
@@ -164,23 +174,27 @@ export function DecisionHero({ step, worldId, canAct }: { step: LabStep; worldId
         </div>
       </div>
 
-      <dl className="grid grid-cols-1 gap-md md:grid-cols-3">
-        <div className="rounded-lg border border-border bg-surface-muted px-base py-md">
-          <dt className="text-label-md text-text-secondary">기존 규칙보다</dt>
-          <dd className="mt-xs text-headline-lg text-text"><Val text={fmtKrw(okValue(row?.incremental_profit), true)} /></dd>
-          <dd className="text-body-sm text-text-secondary">같은 고객 · 같은 <Val text={fmtInt(step.days)} />일의 이익 차이</dd>
+      {checks.length === 0 ? (
+        <p className="text-body-md text-text"><StateChip state="not_run" label="확인하지 못함" /> <Txt text={decision?.reason} /></p>
+      ) : (
+        <div className="flex flex-col gap-sm">
+          <p className="text-label-md text-text-secondary">근거 — 결과를 보기 전에 정해 둔 확인 네 가지</p>
+          <ul className="grid grid-cols-1 gap-md md:grid-cols-2 xl:grid-cols-4">
+            {checks.map((check) => (
+              <li key={check.key ?? check.label} className="flex flex-col gap-xs rounded-lg border border-border bg-surface-muted px-base py-md">
+                <div className="flex items-start justify-between gap-sm">
+                  <span className="text-label-md text-text-secondary">{check.label ?? "확인 항목 미표기"}</span>
+                  <span className="shrink-0 whitespace-nowrap">
+                    {check.pass === true ? <StateChip state="ok" label="통과" /> : check.pass === false ? <StateChip state="violation" label="통과하지 못함" /> : <StateChip state="not_run" label="판정하지 못함" />}
+                  </span>
+                </div>
+                <p className="text-headline-md text-text">{checkFigure(check)}</p>
+                <p className="text-body-sm text-text-secondary">{checkNote(check, row, step.days)}</p>
+              </li>
+            ))}
+          </ul>
         </div>
-        <div className="rounded-lg border border-border bg-surface-muted px-base py-md">
-          <dt className="text-label-md text-text-secondary">아무것도 하지 않을 때보다</dt>
-          <dd className="mt-xs text-headline-lg text-text"><Val text={fmtKrw(okValue(row?.vs_no_action), true)} /></dd>
-          <dd className="text-body-sm text-text-secondary">지킨 고객 <Val text={fmtInt(okValue(row?.saved_customers))} />명</dd>
-        </div>
-        <div className="rounded-lg border border-border bg-surface-muted px-base py-md">
-          <dt className="text-label-md text-text-secondary">보내는 고객</dt>
-          <dd className="mt-xs text-headline-lg text-text"><Val text={fmtInt(row?.n_targeted)} />명</dd>
-          <dd className="text-body-sm text-text-secondary">계획 비용 <Val text={fmtKrw(row?.planned_cost_krw)} /> · 상한 <Val text={fmtKrw(step.conditions?.budget?.planning_krw)} /></dd>
-        </div>
-      </dl>
+      )}
 
       <div className="flex flex-col gap-sm">
         <div className="flex flex-wrap items-start gap-md">
@@ -192,53 +206,25 @@ export function DecisionHero({ step, worldId, canAct }: { step: LabStep; worldId
           )}
           <a href="#others" className="inline-flex h-control-lg items-center text-label-md text-primary underline">다른 방법 고르기</a>
         </div>
-        <p className="text-body-sm text-text-secondary">
-          누르면 고른 방법을 실제로 적용해 <Val text={fmtInt(step.days)} />일을 보내고, 그 시점에서 일곱 가지를 다시 실험합니다. 권고는 강제가 아닙니다 — 고르는 것은 사람입니다.
-        </p>
-        <ul className="flex flex-col gap-xs rounded-md border border-(--obs-provisional-border) bg-(--obs-gap-surface) px-base py-sm text-body-sm text-text" role="note">
+        <ul className="flex flex-col gap-xs border-l-2 border-(--obs-provisional-border) pl-md text-body-sm text-text-secondary" role="note">
+          <li className="text-text">권고는 강제가 아닙니다 — 고르는 것은 사람입니다. 누르면 고른 방법을 적용해 <Val text={fmtInt(step.days)} />일을 보내고, 그 시점에서 다시 실험합니다.</li>
           {(decision?.cautions ?? []).map((line) => (
             <li key={line}>{line}</li>
           ))}
         </ul>
+        {(decision?.not_ok ?? []).length === 0 ? null : (
+          <ul className="text-body-sm text-text">
+            {(decision?.not_ok ?? []).map((line) => (
+              <li key={line}><StateChip state="not_run" label="끝나지 않은 방법" /> {line}</li>
+            ))}
+          </ul>
+        )}
+        <details className="text-body-sm text-text-secondary">
+          <summary className="cursor-pointer text-label-md text-text-secondary">결정 규칙 전문</summary>
+          <p className="mt-xs text-text"><Txt text={decision?.rule} /></p>
+        </details>
       </div>
     </section>
-  );
-}
-
-/** Why: the four checks of the rule, each with the number behind it. A check that could not be judged says so. */
-export function DecisionChecks({ step }: { step: LabStep }) {
-  const decision = step.decision;
-  const checks = decision?.checks ?? [];
-  return (
-    <Section title="왜 이 방법인가" note="결과를 보기 전에 정해 둔 확인 네 가지입니다. 하나라도 통과하지 못하면 「적용 후보」가 되지 않습니다.">
-      {checks.length === 0 ? (
-        <p className="text-body-md text-text"><StateChip state="not_run" label="확인하지 못함" /> <Txt text={decision?.reason} /></p>
-      ) : (
-        <ul className="grid grid-cols-1 gap-sm md:grid-cols-2">
-          {checks.map((check) => (
-            <li key={check.key ?? check.label} className="flex flex-col gap-xs rounded-lg border border-border bg-surface-muted px-base py-md">
-              <div className="flex flex-wrap items-center justify-between gap-sm">
-                <span className="text-label-md text-text">{check.label ?? "확인 항목 미표기"}</span>
-                {check.pass === true ? <StateChip state="ok" label="통과" /> : check.pass === false ? <StateChip state="violation" label="통과하지 못함" /> : <StateChip state="not_run" label="판정하지 못함" />}
-              </div>
-              <p className="text-headline-sm text-text">{checkValue(check)}</p>
-              <p className="text-body-sm text-text-secondary"><Txt text={check.detail} /></p>
-            </li>
-          ))}
-        </ul>
-      )}
-      {(decision?.not_ok ?? []).length === 0 ? null : (
-        <ul className="text-body-sm text-text">
-          {(decision?.not_ok ?? []).map((line) => (
-            <li key={line}><StateChip state="not_run" label="끝나지 않은 방법" /> {line}</li>
-          ))}
-        </ul>
-      )}
-      <details className="rounded-md border border-border bg-surface-muted px-base py-sm">
-        <summary className="cursor-pointer text-label-md text-text">결정 규칙 전문</summary>
-        <p className="mt-sm text-body-sm text-text"><Txt text={decision?.rule} /></p>
-      </details>
-    </Section>
   );
 }
 
@@ -264,6 +250,7 @@ export function StrategyBoard({ step, worldId, canAct }: { step: LabStep; worldI
               value: v,
               display: fmtKrw(v, true),
               mark: r.id === pick ? "엔진의 선택" : null,
+              highlight: r.id === pick,
               action: r.status === "ok" ? <DecideButton worldId={worldId} from={step.index} strategy={r.id} label={r.id === "S0" ? "보내지 않고 진행" : "이걸로 진행"} tone="quiet" disabled={!canAct} /> : null,
             };
           })}
@@ -337,7 +324,7 @@ export function BudgetScenarios({ step }: { step: LabStep }) {
 export function TargetList({ step }: { step: LabStep }) {
   const t = step.targets;
   if (t === undefined || t === null) return null;
-  const rows = t.preview ?? [];
+  const rows = (t.preview ?? []).slice(0, TARGET_ROWS);
   const missing = Object.entries(t.missing ?? {});
   return (
     <Section
@@ -393,6 +380,38 @@ export function TargetList({ step }: { step: LabStep }) {
   );
 }
 
+/**
+ * What the decisions so far added up to — the engine's ledger, shown as it is. The total is the sum of what each
+ * automatic experiment measured for the chosen strategy; the engine's own sentence says what it is not.
+ */
+export function LedgerStrip({ ledger }: { ledger: LabLedger | null | undefined }) {
+  if (ledger === null || ledger === undefined || !isNum(ledger.n_decisions) || ledger.n_decisions < 1) return null;
+  const rule = ledger.totals?.vs_rule;
+  const nothing = ledger.totals?.vs_no_action;
+  return (
+    <section className="flex flex-col gap-sm rounded-lg border border-border bg-surface px-base py-md" aria-label="지금까지의 결정이 남긴 것">
+      <dl className="grid grid-cols-1 gap-md md:grid-cols-3">
+        <div>
+          <dt className="text-label-md text-text-secondary">지금까지 내린 결정</dt>
+          <dd className="mt-xs text-headline-md text-text"><Val text={fmtInt(ledger.n_decisions)} />번</dd>
+          <dd className="text-body-sm text-text-secondary">엔진이 고른 대로 <Val text={fmtInt(ledger.n_followed)} />번</dd>
+        </div>
+        <div>
+          <dt className="text-label-md text-text-secondary">결정으로 더 남긴 이익 — 기존 규칙 대비</dt>
+          <dd className="mt-xs text-headline-md text-text"><Val text={fmtKrw(okValue(rule), true)} /></dd>
+          {okValue(rule) === null && rule?.reason ? <dd className="text-body-sm text-text-secondary">{rule.reason}</dd> : null}
+        </div>
+        <div>
+          <dt className="text-label-md text-text-secondary">아무것도 하지 않을 때보다</dt>
+          <dd className="mt-xs text-headline-md text-text"><Val text={fmtKrw(okValue(nothing), true)} /></dd>
+          {okValue(nothing) === null && nothing?.reason ? <dd className="text-body-sm text-text-secondary">{nothing.reason}</dd> : null}
+        </div>
+      </dl>
+      <p className="text-body-sm text-text-secondary"><Txt text={ledger.basis} /></p>
+    </section>
+  );
+}
+
 /** One past automatic experiment as a single line of the decision log — what was picked then, and by how much. */
 export function DecisionLogLine({ step, applied }: { step: LabStep; applied: LabStep | null }) {
   const words = verdictWords(step.decision);
@@ -411,7 +430,21 @@ export function DecisionLogLine({ step, applied }: { step: LabStep; applied: Lab
         {applied === null ? (
           <span className="text-text-secondary">아직 진행하지 않았습니다</span>
         ) : (
-          <>실제로 진행한 것 — {typeof took === "string" && took.length > 0 ? strategyTitle(took) : "처치 없이"} · <Txt text={fmtStamp(applied.at)} /> ~ <Txt text={fmtStamp(applied.end)} /></>
+          <>
+            실제로 진행한 것 — {typeof took === "string" && took.length > 0 ? strategyTitle(took) : "처치 없이"} · <Txt text={fmtStamp(applied.at)} /> ~ <Txt text={fmtStamp(applied.end)} />
+            {applied.decided === undefined || applied.decided === null ? null : (
+              <span className="mt-xs flex flex-wrap items-center gap-xs text-text-secondary">
+                적용 뒤 이익 <Val text={fmtKrw(okValue(applied.decided.realized?.contribution_profit))} />
+                {applied.decided.realized?.matches_experiment === true ? (
+                  <StateChip state="ok" label="실험에서 본 값 그대로" />
+                ) : applied.decided.realized?.matches_experiment === false ? (
+                  <StateChip state="violation" label="실험에서 본 값과 다름" />
+                ) : (
+                  <StateChip state="not_run" label="견주지 못함" />
+                )}
+              </span>
+            )}
+          </>
         )}
       </span>
     </li>

@@ -150,6 +150,8 @@ export interface LabeledBarRow {
   mark?: string | null;
   /** A control that acts on this row (a link or a button), drawn after the value. */
   action?: React.ReactNode;
+  /** Tints the row. A mark of attention only — the row keeps its place. */
+  highlight?: boolean;
 }
 
 /**
@@ -179,7 +181,7 @@ export function LabeledBars({ rows, ariaLabel }: { rows: LabeledBarRow[]; ariaLa
         return (
           <li
             key={r.key}
-            className={`grid grid-cols-1 items-center gap-x-lg gap-y-sm border-t border-border py-md first:border-t-0 ${
+            className={`grid grid-cols-1 items-center gap-x-lg gap-y-sm border-t border-border py-md first:border-t-0 ${r.highlight === true ? "rounded-md bg-surface-selected px-md" : ""} ${
               acts ? "md:grid-cols-[minmax(0,22rem)_minmax(6rem,1fr)_9rem_8rem]" : "md:grid-cols-[minmax(0,24rem)_minmax(8rem,1fr)_10rem]"
             }`}
           >

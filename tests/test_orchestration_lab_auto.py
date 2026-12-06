@@ -193,6 +193,59 @@ class Targets(unittest.TestCase):
         self.assertEqual(read[1], ["C1", "0.8", "", "1000.0", "", "", "T3"])
 
 
+@unittest.skipUnless(HAS_DEPS, "pandas · PyYAML 이 없다 — 실행 루프를 불러올 수 없다")
+class Ledger(unittest.TestCase):
+    def source(self):
+        return {"index": 1, "kind": "explore", "strategies": standard_rows(), "decision": {"pick": "S3", "verdict": "candidate"}}
+
+    def advance(self, index, profit):
+        return {"index": index, "kind": "advance", "at": "2025-11-09T00:00:00+09:00", "end": "2025-12-21T00:00:00+09:00",
+                "metrics": {"contribution_profit": cell(profit)}}
+
+    def test_an_entry_copies_what_the_experiment_measured_and_what_then_happened(self):
+        entry = lab_auto.decision_entry(self.source(), self.advance(2, 1200.0), "S3")
+        self.assertEqual((entry["from_step"], entry["advance_step"], entry["engine_pick"], entry["applied"], entry["followed"]),
+                         (1, 2, "S3", "S3", True))
+        self.assertEqual(entry["measured"]["incremental_profit"]["value"], 200.0)
+        self.assertEqual(entry["measured"]["vs_no_action"]["value"], 300.0)
+        self.assertEqual(entry["realized"]["contribution_profit"]["value"], 1200.0)
+        self.assertIs(entry["realized"]["matches_experiment"], True)
+        self.assertEqual(entry["realized"]["note"], lab_auto.REALIZED_NOTE)
+
+    def test_a_different_choice_and_a_different_outcome_are_recorded_as_such(self):
+        other = lab_auto.decision_entry(self.source(), self.advance(2, 1000.0), "S1")
+        self.assertEqual((other["applied"], other["followed"]), ("S1", False))
+        self.assertEqual(other["measured"]["incremental_profit"]["value"], 0.0)
+        nothing = lab_auto.decision_entry(self.source(), self.advance(2, 950.0), None)       # 보내지 않고 진행
+        self.assertEqual((nothing["applied"], nothing["measured"]["incremental_profit"]["value"]), ("S0", -100.0))
+        self.assertIs(nothing["realized"]["matches_experiment"], False)                       # 실험은 900, 본선은 950
+        unknown = lab_auto.decision_entry(self.source(), self.advance(2, None), "S5")         # 그 실험에 없던 전략 · 재지 못한 본선
+        self.assertEqual(unknown["measured"]["incremental_profit"]["status"], "not_run")
+        self.assertIsNone(unknown["realized"]["matches_experiment"])
+
+    def test_totals_add_only_when_every_decision_has_a_value(self):
+        first = self.advance(2, 1200.0)
+        first["decided"] = lab_auto.decision_entry(self.source(), first, "S3")
+        second = self.advance(4, 1010.0)
+        second["decided"] = lab_auto.decision_entry(self.source(), second, "S2")
+        steps = [{"index": 0, "kind": "create"}, self.source(), first, {"index": 3, "kind": "explore"}, second,
+                 {"index": 5, "kind": "advance", "metrics": {}}]                              # 직접 진행 — 결정이 아니다
+        ledger = lab_auto.build_ledger(steps)
+        self.assertEqual((ledger["n_decisions"], ledger["n_followed"]), (2, 1))
+        self.assertEqual(ledger["totals"]["vs_rule"], {"status": "ok", "value": 210.0, "reason": None})
+        self.assertEqual(ledger["totals"]["vs_no_action"]["value"], 410.0)
+        self.assertEqual(ledger["basis"], lab_auto.LEDGER_BASIS)
+        self.assertIn("기존 규칙만 쓴 세계와의 차이와는 다를 수 있습니다", lab_auto.LEDGER_BASIS)
+
+        third = self.advance(6, None)
+        third["decided"] = lab_auto.decision_entry(self.source(), third, "S5")                # 값이 없는 결정
+        partial = lab_auto.build_ledger(steps + [third])
+        self.assertEqual((partial["totals"]["vs_rule"]["status"], partial["totals"]["vs_rule"]["value"]), ("not_run", None))
+        self.assertIn("3번 중 1번", partial["totals"]["vs_rule"]["reason"])
+        empty = lab_auto.build_ledger([{"index": 0, "kind": "create"}])
+        self.assertEqual((empty["n_decisions"], empty["totals"]["vs_rule"]["status"]), (0, "not_run"))
+
+
 class FakeJob:
     def __init__(self):
         self.seen = []

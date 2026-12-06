@@ -32,9 +32,9 @@ export function LabHeader({ title, description, children }: { title: string; des
         {children}
       </div>
       <p className="max-w-[80ch] text-body-md text-text-secondary">{description}</p>
-      <p className="rounded-lg border border-(--obs-provisional-border) bg-(--obs-gap-surface) px-base py-sm text-body-sm text-text" role="note">
-        <StateChip state="provisional" label="탐색 실행" /> 가상 고객 시뮬레이션에서 한 번씩 돌려 보는 실험입니다. 봉인한 최종 평가(스프린트 결과)와 별개이고,
-        이익은 그 기간 세계 전체의 값이며 구간 추정이 없습니다 — 방향을 보는 용도입니다.
+      <p className="flex flex-wrap items-center gap-sm text-body-sm text-text-secondary" role="note">
+        <StateChip state="provisional" label="탐색 실행" />
+        <span>가상 고객으로 한 번씩 돌려 보는 실험입니다. 봉인한 최종 평가(스프린트 결과)와 별개이고, 이익은 그 기간 세계 전체의 값이며 구간 추정이 없습니다 — 방향을 보는 용도입니다.</span>
       </p>
     </header>
   );

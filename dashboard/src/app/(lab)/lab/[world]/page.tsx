@@ -16,7 +16,7 @@ import { LAB_ARMS, LAB_STRATEGIES, jobActive, pendingDecision, restoreConditions
 import { agentKeyPresent, autoBrief, labEnabled } from "@/lib/lab/run";
 import { fmtId, fmtInt, fmtStamp, isNum } from "@/lib/format/sprint";
 import { StateChip } from "@/components/StateChip";
-import { AutoProgress, BudgetScenarios, DecisionChecks, DecisionHero, DecisionLogLine, StrategyBoard, TargetList } from "@/components/lab/auto";
+import { AutoProgress, BudgetScenarios, DecisionHero, DecisionLogLine, LedgerStrip, StrategyBoard, TargetList } from "@/components/lab/auto";
 import { AgentButton, AutoBrief, ExploreButton, JobWatcher, StepForm, type StepDefaults } from "@/components/lab/controls";
 import { AgentNote, JobBanner, LabHeader, Prediction, StepCard, Timeline } from "@/components/lab/views";
 import { Fact, Section } from "@/components/sprint/SprintFrame";
@@ -126,6 +126,7 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
   const briefCurrent = agent !== null && agent.based_on_steps === steps.length;
   const briefAuto = pending !== null && !briefCurrent && ready && enabled && autoBrief();
   const keyless = enabled && !autoBrief() && !agentKeyPresent();
+  const briefLow = agent === null && keyless;
   const briefing = (
     <Section
       title="AI 브리핑 — 이 결정을 풀어 읽기"
@@ -152,30 +153,18 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
       <JobWatcher running={running} />
       <LabHeader
         title={typeof world.name === "string" && world.name.length > 0 ? world.name : worldId}
-        description="자동 실험이 끝나면 맨 위에 「결정할 것」이 나옵니다. 한 번 누르면 고른 방법을 적용해 시간을 보내고, 다음 실험까지 이어서 돕니다."
+        description={
+          world.status === "running" && typeof world.timeline?.now !== "string"
+            ? `가상 고객 ${fmtInt(world.config?.num_customers) ?? "?"}명의 세계를 만드는 중입니다.`
+            : `가상 고객 ${fmtInt(world.config?.num_customers) ?? "?"}명 · ${fmtStamp(world.timeline?.start) ?? "시작 미표기"} ~ ${fmtStamp(world.timeline?.now) ?? "지금 미표기"} · 결정은 한 번 누르면 적용 · 진행 · 다음 실험까지 이어집니다.`
+        }
       >
         <Link href="/lab" className="obs-transition inline-flex h-control-md shrink-0 items-center rounded-md border border-primary bg-surface px-base text-label-md text-primary hover:bg-surface-selected">
           실험실 처음으로
         </Link>
       </LabHeader>
 
-      <section className="rounded-lg border border-border bg-surface px-base py-md">
-        <dl className="grid grid-cols-2 gap-md md:grid-cols-[1fr_2fr_1fr_1fr_2fr]">
-          <Fact label="가상 고객" strong><Val text={fmtInt(world.config?.num_customers)} />명</Fact>
-          <Fact label="세계의 기간" strong>
-            {world.status === "running" && typeof world.timeline?.now !== "string" ? (
-              <span className="text-text-secondary">만드는 중</span>
-            ) : (
-              <><Txt text={fmtStamp(world.timeline?.start)} /> ~ <Txt text={fmtStamp(world.timeline?.now)} /></>
-            )}
-          </Fact>
-          <Fact label="내린 결정" strong><Val text={fmtInt(steps.filter((s) => s.kind === "advance").length)} />번</Fact>
-          <Fact label="seed"><Val text={fmtId(world.config?.seed)} /></Fact>
-          <Fact label="예측 모델(학습한 실행)">
-            {world.status === "running" && typeof world.models?.trained_run !== "string" ? <span className="text-text-secondary">불러오는 중</span> : <Txt text={world.models?.trained_run ?? null} />}
-          </Fact>
-        </dl>
-      </section>
+      <LedgerStrip ledger={world.ledger} />
 
       {autoRunning && job !== null ? <AutoProgress job={job} /> : <JobBanner job={job} />}
       {world.status === "failed" ? (
@@ -187,8 +176,8 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
       {pending !== null ? (
         <>
           <DecisionHero step={pending} worldId={worldId} canAct={ready && enabled} />
-          <DecisionChecks step={pending} />
-          {briefing}
+          {/* 브리핑이 있거나 곧 올 때만 결론 바로 아래에 둔다 — 키가 없을 때의 안내 한 줄은 맨 아래로 내린다 */}
+          {briefLow ? null : briefing}
           <StrategyBoard step={pending} worldId={worldId} canAct={ready && enabled} />
           <BudgetScenarios step={pending} />
           <TargetList step={pending} />
@@ -218,7 +207,7 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
         </Section>
       )}
 
-      {pending === null && !running && steps.length >= 2 ? briefing : null}
+      {(pending === null && !running && steps.length >= 2) || (pending !== null && briefLow) ? briefing : null}
 
       <details id="next" className="scroll-mt-lg rounded-lg border border-border bg-surface p-lg" open={manualOpen}>
         <summary className="cursor-pointer text-headline-sm text-text">직접 실험 — 전략 · 예산 · 처치 · 규칙 · 모델을 손으로 정하기</summary>
@@ -243,6 +232,12 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
       <details className="rounded-lg border border-border bg-surface p-lg">
         <summary className="cursor-pointer text-headline-sm text-text">모든 단계 기록 — 타임라인과 단계별 상세</summary>
         <div className="mt-md flex flex-col gap-lg">
+          <dl className="grid grid-cols-2 gap-md md:grid-cols-4">
+            <Fact label="세계 ID"><code className="font-mono text-body-sm">{worldId}</code></Fact>
+            <Fact label="seed"><Val text={fmtId(world.config?.seed)} /></Fact>
+            <Fact label="과거 기간(일)"><Val text={fmtInt(world.config?.warmup_days)} /></Fact>
+            <Fact label="예측 모델(학습한 실행)"><Txt text={world.models?.trained_run ?? null} /></Fact>
+          </dl>
           {steps.length === 0 ? null : <Timeline world={world} />}
           {/* Newest first — the step that was just run is the one being read. The timeline above keeps time order. */}
           {[...steps].reverse().map((step) => (

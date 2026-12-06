@@ -158,6 +158,8 @@ export interface LabStep {
   models?: { path?: string | null; kinds?: string[]; trained_run?: string | null };
   // explore — the standard portfolio run in one go, with the engine's recommendation
   decision?: LabDecision;
+  /** On an advance step that came from a decision: what the experiment measured for the chosen strategy and what then happened. */
+  decided?: LabDecided;
   budget_scenarios?: {
     status?: string;
     strategy?: string | null;
@@ -189,6 +191,30 @@ export interface LabStep {
   measure?: string;
 }
 
+/** One decision in the world's ledger — the engine's pick, the person's choice, the measured and the realized value. */
+export interface LabDecided {
+  from_step?: number;
+  advance_step?: number;
+  at?: string;
+  end?: string;
+  engine_pick?: string | null;
+  verdict?: string;
+  applied?: string;
+  /** Whether the person chose what the engine picked; null when the engine had no pick. */
+  followed?: boolean | null;
+  measured?: { incremental_profit?: LabMetric; vs_no_action?: LabMetric; saved_customers?: LabMetric; n_targeted?: number; contribution_profit?: LabMetric };
+  realized?: { contribution_profit?: LabMetric; matches_experiment?: boolean | null; note?: string };
+}
+
+/** The running total of a world's decisions. The engine adds; the screen only shows. `basis` says what the total is — and is not. */
+export interface LabLedger {
+  n_decisions?: number;
+  n_followed?: number;
+  totals?: { vs_rule?: LabMetric; vs_no_action?: LabMetric };
+  basis?: string;
+  entries?: LabDecided[];
+}
+
 export interface LabWorld {
   lab?: string;
   world_id: string;
@@ -201,6 +227,7 @@ export interface LabWorld {
   models?: { path?: string | null; kinds?: string[]; trained_run?: string | null };
   note?: string;
   steps?: LabStep[];
+  ledger?: LabLedger;
 }
 
 /**

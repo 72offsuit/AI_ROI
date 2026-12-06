@@ -26,7 +26,7 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "실험실" };
 
 const HOW = [
-  { n: "1", title: "가상 고객을 만듭니다", body: "고른 인원의 고객이 장보기몰에서 열 달쯤 생활한 기록이 생깁니다." },
+  { n: "1", title: "가상 고객을 만듭니다", body: "고른 인원의 고객이 장보기몰에서 열두 달 생활한 기록이 생깁니다." },
   { n: "2", title: "일곱 가지 방법을 한꺼번에 실험합니다", body: "같은 고객 · 같은 시점에서 세계를 갈라, 보내는 방법마다 따로 6주를 돌립니다." },
   { n: "3", title: "무엇을 고를지 정리해 드립니다", body: "가장 많이 남긴 방법, 그 근거 네 가지, 보낼 고객 목록. 고르는 것은 사람입니다." },
 ] as const;

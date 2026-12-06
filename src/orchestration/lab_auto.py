@@ -54,6 +54,16 @@ CAUTIONS = (
     "가상 고객 시뮬레이션입니다. 봉인한 최종 평가(스프린트 결과)와 별개의 탐색 실행입니다.",
 )
 
+#: 결정 장부의 합계가 무엇인지 — 화면 · 기록에 그대로 실린다. 합계를 「기존 규칙만 쓴 세계와의 차이」로 읽으면 안 된다.
+LEDGER_BASIS = (
+    "결정마다, 그 시점의 자동 실험이 같은 고객 · 같은 기간으로 잰 「고른 방법 − 기존 규칙」 이익 차이를 더한 값입니다. "
+    "결정 뒤에는 세계가 그 선택대로 흘러가므로, 처음부터 끝까지 기존 규칙만 쓴 세계와의 차이와는 다를 수 있습니다."
+)
+REALIZED_NOTE = (
+    "본선은 실험 분기와 같은 시점 · 같은 난수에서 출발하므로, 같은 방법을 적용하면 실험에서 본 값이 그대로 나와야 합니다. "
+    "다르면 적용 조건이 실험과 달랐다는 뜻입니다. 실제 서비스에서는 이 둘이 다를 수 있고, 그 차이를 보는 자리가 여기입니다."
+)
+
 PHASES_AUTO = (("create", "가상 고객 만들기"), ("history", "과거 생활 시뮬레이션"), ("predict", "예측 — 떠날 고객 · 쿠폰 효과 · 고객 가치"),
                ("branches", "평행 세계에서 전략 실험"), ("budget", "예산을 바꿔 다시 실험"), ("decide", "결과 정리 · 권고"))
 PHASES_EXPLORE = PHASES_AUTO[2:]
@@ -205,6 +215,54 @@ def decide(rows: list[dict[str, Any]], check: Mapping[str, Any], budget: Mapping
         reason = "확인하지 못했거나 통과하지 못한 것: " + " · ".join(failed)
     runner = next((sid for sid in ranking if sid not in (best["id"],)), None)
     return {**record, "verdict": verdict, "pick": pick, "best": best["id"], "runner_up": runner, "checks": checks, "reason": reason}
+
+
+# ── 결정 장부 ───────────────────────────────────────────────────────────────
+def decision_entry(source: Mapping[str, Any], advance: Mapping[str, Any], strategy: str | None) -> dict[str, Any]:
+    """결정 한 번 — 엔진이 고른 것 · 사람이 고른 것 · 그 실험이 잰 값 · 적용 뒤 본선에서 실제로 나온 값.
+
+    잰 값은 그 자동 실험 단계의 줄에서 옮긴다(다시 계산하지 않는다). 실제 값은 진행 단계의 창 지표다.
+    """
+    applied = strategy or "S0"
+    row = next((r for r in source.get("strategies", []) if isinstance(r, Mapping) and r.get("id") == applied), None) or {}
+    decision = source.get("decision") if isinstance(source.get("decision"), Mapping) else {}
+    cell = lambda record, reason: dict(record) if isinstance(record, Mapping) else _measure(None, reason)   # noqa: E731
+    missing = f"자동 실험 단계에 {applied} 의 결과가 없다"
+    expected = cell((row.get("metrics") or {}).get("contribution_profit"), missing)
+    actual = cell((advance.get("metrics") or {}).get("contribution_profit"), "진행 단계의 이익을 재지 못했다")
+    want, got = _value(expected), _value(actual)
+    return {
+        "from_step": source.get("index"), "advance_step": advance.get("index"), "at": advance.get("at"), "end": advance.get("end"),
+        "engine_pick": decision.get("pick"), "verdict": decision.get("verdict"), "applied": applied,
+        "followed": None if decision.get("pick") is None else decision.get("pick") == applied,
+        "measured": {"incremental_profit": cell(row.get("incremental_profit"), missing), "vs_no_action": cell(row.get("vs_no_action"), missing),
+                     "saved_customers": cell(row.get("saved_customers"), missing), "n_targeted": row.get("n_targeted"),
+                     "contribution_profit": expected},
+        "realized": {"contribution_profit": actual,
+                     "matches_experiment": None if want is None or got is None else abs(want - got) < 0.5,
+                     "note": REALIZED_NOTE},
+    }
+
+
+def _total(entries: list[Mapping[str, Any]], key: str) -> dict[str, Any]:
+    """합계는 모든 결정에 값이 있을 때만 낸다 — 빠진 결정을 0 으로 치지 않는다."""
+    values = [_value((entry.get("measured") or {}).get(key)) for entry in entries]
+    lacking = sum(1 for value in values if value is None)
+    if not entries:
+        return _measure(None, "아직 내린 결정이 없다")
+    if lacking:
+        return _measure(None, f"결정 {len(entries)}번 중 {lacking}번은 값을 재지 못해 더하지 않았다")
+    return _measure(float(sum(values)), "")
+
+
+def build_ledger(steps: list[Mapping[str, Any]]) -> dict[str, Any]:
+    """세계의 결정 장부 — 진행 단계에 붙은 결정들을 차례로 모으고 합계를 낸다(화면이 더하지 않도록)."""
+    entries = [step["decided"] for step in steps if isinstance(step, Mapping) and step.get("kind") == "advance"
+               and isinstance(step.get("decided"), Mapping)]
+    followed = [entry for entry in entries if entry.get("followed") is True]
+    return {"n_decisions": len(entries), "n_followed": len(followed),
+            "totals": {"vs_rule": _total(entries, "incremental_profit"), "vs_no_action": _total(entries, "vs_no_action")},
+            "basis": LEDGER_BASIS, "entries": entries}
 
 
 # ── 대상 고객 목록 (SRS DB-010) ──────────────────────────────────────────────
@@ -443,6 +501,13 @@ def cmd_cycle(args: argparse.Namespace) -> str:
                                      rule_min_days=28, rule_max_days=90, rule_min_orders=2, rule_action="T3",
                                      churn_model="hist_gb", note=note)
         lab.cmd_advance(advance, outer=job)
+        # 방금 쓴 진행 단계에 「어느 실험의 결정이었고 무엇을 쟀었나」를 붙이고 장부를 다시 쓴다
+        world = lab.read_world(args.world)
+        last = world["steps"][-1]
+        if last.get("kind") == "advance":
+            last["decided"] = decision_entry(source, last, strategy)
+            world["ledger"] = build_ledger(world["steps"])
+            lab.write_json(lab.world_dir(args.world) / "world.json", world)
         explore(args.world, job, board, days)
         job.finish("done")
     except Exception as error:

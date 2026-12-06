@@ -131,11 +131,14 @@ export function CreateWorldForm({ disabled }: { disabled: boolean }) {
   );
 }
 
-/** Sizes offered for a one-click start. The seconds are what a laptop took on 2026-12-06; they are a guide, not a promise. */
+/**
+ * Sizes offered for a one-click start. The last one is the assignment's own scale (20,000 customers, 12 months).
+ * The minutes are what one laptop took on 2026-12-06 with a 12-month history; they are a guide, not a promise.
+ */
 const AUTO_SIZES = [
-  { customers: 1000, label: "빠르게", people: "1,000명", time: "1분 안팎" },
-  { customers: 2000, label: "보통", people: "2,000명", time: "2분 안팎" },
-  { customers: 5000, label: "크게", people: "5,000명", time: "5분 안팎" },
+  { customers: 2000, label: "빠르게", people: "2,000명", time: "약 2분" },
+  { customers: 5000, label: "보통", people: "5,000명", time: "약 5분" },
+  { customers: 20000, label: "과제 규모", people: "20,000명", time: "약 25분" },
 ] as const;
 
 /**
@@ -147,7 +150,7 @@ export function AutoStartForm({ disabled }: { disabled: boolean }) {
   const router = useRouter();
   const [customers, setCustomers] = useState<number>(2000);
   const [name, setName] = useState("");
-  const [days, setDays] = useState("312");
+  const [days, setDays] = useState("365");
   const [seed, setSeed] = useState("7");
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -172,7 +175,7 @@ export function AutoStartForm({ disabled }: { disabled: boolean }) {
   return (
     <form onSubmit={submit} className="flex flex-col gap-lg">
       <fieldset>
-        <legend className={LABEL}>가상 고객 수</legend>
+        <legend className={LABEL}>가상 고객 수 — 모두 12개월의 생활 기록을 만듭니다</legend>
         <div className="mt-sm grid grid-cols-1 gap-sm sm:grid-cols-3">
           {AUTO_SIZES.map((size) => {
             const on = customers === size.customers;
