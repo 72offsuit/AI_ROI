@@ -37,9 +37,44 @@ const STRATEGY_SHORT: Record<string, string> = {
   RULE: "사용자가 정한 규칙의 고객에게, 정한 것",
 };
 
+/**
+ * Who a strategy sends to, as a noun phrase — for the decision headline, which answers the screen's own question
+ * (「누구에게 보내야 남을까요?」) with people, not with a method's name. A gloss of `src/decision/strategies.py`.
+ */
+const STRATEGY_WHO: Record<string, string> = {
+  S1: "마지막 구매 뒤 28~90일이 지난 고객",
+  S2: "떠날 확률이 높은 고객",
+  S3: "쿠폰 효과가 있을 것으로 예측된 고객",
+  S4: "쿠폰 효과와 고객 가치를 따져 고른 고객",
+  S5: "예산 안에서 효과와 가치를 따져 고른 고객",
+  S6: "기존 규칙이 고른 고객",
+};
+
+export function strategyWho(id: unknown): string | null {
+  if (typeof id !== "string") return null;
+  return Object.hasOwn(STRATEGY_WHO, id) ? STRATEGY_WHO[id] : null;
+}
+
 export function strategyShort(id: unknown): string | null {
   if (typeof id !== "string") return null;
   return Object.hasOwn(STRATEGY_SHORT, id) ? STRATEGY_SHORT[id] : null;
+}
+
+/**
+ * Sizes offered for a one-click start. The last one is the assignment's own scale (20,000 customers, 12 months).
+ * The minutes are what one laptop took on 2026-12-06 ~ 07 with a 12-month history (2,000: 2m03s · 5,000: 5m31s ·
+ * 20,000: 25m09s); they are a guide, not a promise.
+ */
+export const AUTO_SIZES = [
+  { customers: 2000, label: "빠르게", people: "2,000명", time: "약 2분" },
+  { customers: 5000, label: "보통", people: "5,000명", time: "약 6분" },
+  { customers: 20000, label: "과제 규모", people: "20,000명", time: "약 25분" },
+] as const;
+
+/** "이 규모는 보통 약 25분 걸립니다" — only for a size in the table; any other size has no measured time to quote. */
+export function autoEstimate(customers: unknown): string | null {
+  const size = AUTO_SIZES.find((item) => item.customers === customers);
+  return size === undefined ? null : `이 규모는 보통 ${size.time} 걸립니다`;
 }
 
 /** Order the forms list strategies in. */
@@ -247,6 +282,12 @@ export function verdictWords(decision: LabDecision | null | undefined): VerdictW
   if (verdict === "keep_rule") return { state: "planned", title: "기존 규칙 유지 — 더 남긴 방법이 없음", action: "기존 규칙으로 진행" };
   if (verdict === "review") return { state: "gap", title: "검토 필요 — 확인을 다 통과하지 못함", action: "그래도 이 방법으로 진행" };
   return { state: "not_run", title: "판정하지 못함", action: "진행" };
+}
+
+/** The short tag put on the picked row of a chart — the verdict's own first words, never 권장. */
+export function verdictMark(decision: LabDecision | null | undefined): string {
+  const verdict = decision?.verdict;
+  return verdict === "candidate" ? "적용 후보" : verdict === "keep_rule" ? "기존 규칙 유지" : verdict === "review" ? "검토 필요" : "판정하지 못함";
 }
 
 /** The latest automatic experiment made at the world's present time — the one a decision is pending on. */

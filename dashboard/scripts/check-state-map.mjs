@@ -24,7 +24,7 @@ import {
 } from "../src/lib/format/metric.ts";
 import { fmtId, fmtPp, fmtSigned, fmtStamp, outcomeName } from "../src/lib/format/sprint.ts";
 import { strategyGloss } from "../src/lib/format/sprint-strategy.ts";
-import { churnModelTitle, isComparison, jobActive, jobNotice, pendingDecision, phaseWord, restoreConditions, ruleSentence, stepTitle, strategyPlain, strategyShort, strategyTitle, verdictWords } from "../src/lib/format/lab.ts";
+import { AUTO_SIZES, autoEstimate, churnModelTitle, isComparison, jobActive, jobNotice, pendingDecision, phaseWord, restoreConditions, ruleSentence, stepTitle, strategyPlain, strategyShort, strategyTitle, strategyWho, verdictMark, verdictWords } from "../src/lib/format/lab.ts";
 import { resolveFolder, resolvePython } from "../src/lib/lab/paths.ts";
 import { autoBriefFor, labEnabledFor } from "../src/lib/lab/enabled.ts";
 import { readFileSync } from "node:fs";
@@ -957,7 +957,12 @@ ok("shell: the sidebar stays put from 1024px, the document still scrolls, and th
 ok("shell: the current screen is marked by aria-current, weight and tint together — never colour alone", () => {
   const nav = codeOnly("../src/components/NavLink.tsx");
   assert.ok(nav.includes('aria-current={current ? "page" : undefined}'), "현재 화면에 aria-current 가 없다");
-  assert.ok(nav.includes("usePathname() === href"), "현재 화면 판정이 주소의 정확한 일치가 아니다");
+  // 정확한 일치가 기본이다. 하위 화면을 가진 메뉴만 `nested` 를 명시해 그 아래 주소에서도 켠다(실험실 하나).
+  assert.ok(nav.includes("path === href") && nav.includes("nested &&") && nav.includes("path.startsWith(`${href}/`)"), "현재 화면 판정이 정확한 일치(또는 명시한 하위 화면)가 아니다");
+  assert.ok(nav.includes("nested = false"), "하위 화면 일치가 기본값으로 켜져 있다");
+  const side = codeOnly("../src/components/Sidebar.tsx");
+  assert.equal((side.match(/ nested/g) ?? []).length, 1, "하위 화면 일치를 쓰는 메뉴가 실험실 하나가 아니다");
+  assert.ok(side.includes('<NavLink href="/lab" label="자동 실험 · 결정" nested />'), "실험실 메뉴가 하위 화면에서 꺼진다");
   const on = /current \? "([^"]*)" : "([^"]*)"/.exec(nav);
   assert.ok(on !== null, "현재 화면과 나머지의 모양을 한 식에서 가르지 않는다");
   assert.ok(on[1].includes("font-semibold") && on[1].includes("bg-surface-selected"), "현재 화면 표시가 굵기 + 면이 아니다");
@@ -1205,9 +1210,37 @@ ok("auto screens: every number is the engine's — no ranking, no arithmetic, no
   }
   const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
   assert.ok(page.includes("pendingDecision(steps, world.timeline?.now)"), "결정 대기를 세계의 시각과 견주지 않는다");
-  assert.ok(page.includes("<DecisionHero") && page.indexOf("<DecisionHero") < page.indexOf("<StrategyBoard"), "결론이 근거보다 뒤에 있다");
+  assert.ok(page.includes("<DecisionHero") && page.indexOf("<DecisionHero") < page.indexOf("<BudgetScenarios"), "결론이 세부보다 뒤에 있다");
   const home = codeOnly("../src/app/(lab)/lab/page.tsx");
   assert.ok(home.includes("<AutoStartForm") && home.indexOf("<AutoStartForm") < home.indexOf("<CreateWorldForm"), "직접 만들기가 자동 실험보다 앞에 있다");
+});
+ok("auto decision card: answer, the seven ways, the four checks, one button and the cautions sit in one card", () => {
+  const auto = codeOnly("../src/components/lab/auto.tsx");
+  const hero = auto.slice(auto.indexOf("export function DecisionHero"), auto.indexOf("export function BudgetScenarios"));
+  const order = ["{headline}", "<LabeledBars", "<CheckCell", "<DecideButton", "decision?.cautions", "다른 방법으로 진행하기"].map((mark) => hero.indexOf(mark));
+  assert.ok(order.every((at) => at >= 0), "결정 카드에 결론 · 일곱 방법 · 확인 · 버튼 · 주의 · 다른 방법 중 빠진 것이 있다");
+  assert.deepEqual(order, [...order].sort((x, y) => x - y), "결정 카드의 순서가 결론 → 비교 → 근거 → 버튼 → 주의가 아니다");
+  // 주의 문장은 접지 않는다 — 버튼 바로 아래에 늘 보인다(접는 것은 「다른 방법」과 「규칙 전문」뿐)
+  const noteAt = hero.indexOf('role="note"');
+  const cautions = hero.slice(noteAt, hero.indexOf("</ul>", noteAt));
+  assert.ok(cautions.includes("decision?.cautions"), "주의 문장을 기록에서 읽어 버튼 아래에 두지 않는다");
+  assert.ok(hero.lastIndexOf("<details", noteAt) < hero.lastIndexOf("</details>", noteAt) || hero.lastIndexOf("<details", noteAt) === -1, "주의 문장을 접어 두었다");
+  assert.ok(hero.includes("strategyWho(pick)") && hero.includes("fmtInt(row?.n_targeted)"), "머리 문장이 「누구에게」에 답하지 않는다");
+  assert.ok(hero.includes("mark: r.id === pick ? verdictMark(decision) : null") && hero.includes("highlight: r.id === pick"), "고른 줄을 판정의 말로 표시하지 않는다");
+  assert.ok(!/권장|추천|권고/.test(auto), "화면이 한 번 돌린 결과를 권장 · 권고로 부른다");
+  // 결손을 접지 않는다(DG-11): 예산 세부 표는 값이 빠진 칸이 있으면 열려 있다
+  assert.ok(auto.includes("open={rows.some(lacking)}"), "예산 세부 표가 빠진 값을 접어 둔 채로 숨길 수 있다");
+});
+ok("auto words: the picked row carries the verdict's word, and the headline's who-phrase comes from a fixed table", () => {
+  assert.equal(verdictMark({ verdict: "candidate" }), "적용 후보");
+  assert.equal(verdictMark({ verdict: "review" }), "검토 필요");
+  assert.equal(verdictMark({ verdict: "keep_rule" }), "기존 규칙 유지");
+  for (const odd of [null, undefined, {}, { verdict: "recommended" }]) assert.equal(verdictMark(odd), "판정하지 못함");
+  for (const id of ["S1", "S2", "S3", "S4", "S5", "S6"]) assert.ok((strategyWho(id) ?? "").endsWith("고객"), `${id} 의 「누구에게」 문구가 없다`);
+  for (const odd of ["S0", "S9", "RULE", "toString", null]) assert.equal(strategyWho(odd), null);
+  assert.equal(autoEstimate(20000), "이 규모는 보통 약 25분 걸립니다");
+  for (const odd of [1000, 20001, "20000", null]) assert.equal(autoEstimate(odd), null, "재지 않은 규모의 시간을 적는다");
+  assert.deepEqual(AUTO_SIZES.map((x) => x.customers), [2000, 5000, 20000]);
 });
 ok("auto ledger: the running total is the engine's — the screen shows it with the engine's own caveat and adds nothing", () => {
   const auto = codeOnly("../src/components/lab/auto.tsx");
@@ -1216,6 +1249,7 @@ ok("auto ledger: the running total is the engine's — the screen shows it with 
   assert.ok(strip.includes("ledger.basis"), "합계가 무엇인지(무엇이 아닌지) 적은 엔진의 문장을 보이지 않는다");
   assert.ok(!/\+\s*okValue|\.reduce\(/.test(strip), "화면이 결정들의 값을 스스로 더한다");
   assert.ok(auto.includes("realized?.matches_experiment === true") && auto.includes("realized?.matches_experiment === false"), "적용 뒤 값이 실험과 같았는지 · 달랐는지를 가려 보이지 않는다");
+  assert.ok(auto.includes('<StateChip state="violation" label="적용 결과가 실험에서 잰 값과 다름" />'), "적용 결과가 실험과 다를 때 눈에 띄게 표시하지 않는다");
   const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
   assert.ok(page.includes("<LedgerStrip ledger={world.ledger}"), "세계 화면이 장부를 보이지 않는다");
 });

@@ -49,15 +49,14 @@ DECISION_RULE = (
     "한 세계에서 한 번 돌린 결과이므로 「적용 권장」은 내지 않는다 — 사람이 고른다."
 )
 CAUTIONS = (
-    "한 세계에서 한 번 돌린 결과입니다. 구간 추정이 없어 차이가 우연인지 가를 수 없습니다.",
-    "가장 높게 나온 전략을 고른 것이라, 그 값은 실제보다 크게 보이는 쪽으로 치우칩니다(고르고 나서 재는 값의 한계).",
-    "가상 고객 시뮬레이션입니다. 봉인한 최종 평가(스프린트 결과)와 별개의 탐색 실행입니다.",
+    "가상 고객으로 한 번 돌려 본 결과입니다. 차이가 우연일 수 있고, 가장 높게 나온 방법을 고른 값이라 실제보다 크게 보일 수 있습니다.",
+    "봉인한 최종 평가(스프린트 결과)와는 별개의 탐색 실행입니다.",
 )
 
 #: 결정 장부의 합계가 무엇인지 — 화면 · 기록에 그대로 실린다. 합계를 「기존 규칙만 쓴 세계와의 차이」로 읽으면 안 된다.
 LEDGER_BASIS = (
-    "결정마다, 그 시점의 자동 실험이 같은 고객 · 같은 기간으로 잰 「고른 방법 − 기존 규칙」 이익 차이를 더한 값입니다. "
-    "결정 뒤에는 세계가 그 선택대로 흘러가므로, 처음부터 끝까지 기존 규칙만 쓴 세계와의 차이와는 다를 수 있습니다."
+    "결정 시점마다 실험에서 잰 「고른 방법 − 기존 규칙」 이익 차이를 더한 값입니다. "
+    "처음부터 끝까지 기존 규칙만 쓴 세계와의 차이와는 다를 수 있습니다."
 )
 REALIZED_NOTE = (
     "본선은 실험 분기와 같은 시점 · 같은 난수에서 출발하므로, 같은 방법을 적용하면 실험에서 본 값이 그대로 나와야 합니다. "
@@ -65,7 +64,7 @@ REALIZED_NOTE = (
 )
 
 PHASES_AUTO = (("create", "가상 고객 만들기"), ("history", "과거 생활 시뮬레이션"), ("predict", "예측 — 떠날 고객 · 쿠폰 효과 · 고객 가치"),
-               ("branches", "평행 세계에서 전략 실험"), ("budget", "예산을 바꿔 다시 실험"), ("decide", "결과 정리 · 권고"))
+               ("branches", "평행 세계에서 전략 실험"), ("budget", "예산을 바꿔 다시 실험"), ("decide", "결과 정리 · 적용 후보 판정"))
 PHASES_EXPLORE = PHASES_AUTO[2:]
 PHASES_CYCLE = (("apply", "고른 전략 적용 · 시간 진행"),) + PHASES_EXPLORE
 
@@ -159,12 +158,12 @@ def derive(row: dict[str, Any], no_action: Mapping[str, Any] | None) -> None:
     churn, base_churn = _value(row.get("churn_rate")), _value((no_action or {}).get("churn_rate"))
     n = (row.get("churn_rate") or {}).get("n")
     gain = None if profit is None or base_profit is None else profit - base_profit
-    row["vs_no_action"] = _measure(gain, "이 전략 또는 무처치(S0)의 이익을 재지 못했다")
+    row["vs_no_action"] = _measure(gain, "이 전략 또는 아무것도 하지 않은 세계(S0)의 이익을 재지 못했다")
     row["conversion_rate"] = _measure(None if churn is None else 1.0 - churn, "이탈률을 재지 못했다")
     saved = None if churn is None or base_churn is None or type(n) is not int else round((base_churn - churn) * n)
-    row["saved_customers"] = _measure(saved, "이 전략 또는 무처치(S0)의 이탈률을 재지 못했다")
+    row["saved_customers"] = _measure(saved, "이 전략 또는 아무것도 하지 않은 세계(S0)의 떠난 비율을 재지 못했다")
     if gain is None or cost is None:
-        row["return_per_won"] = _measure(None, "무처치 대비 이익 또는 마케팅비를 재지 못했다")
+        row["return_per_won"] = _measure(None, "아무것도 하지 않은 세계 대비 이익 또는 마케팅비를 재지 못했다")
     elif cost <= 0:
         row["return_per_won"] = _measure(None, "쓴 마케팅비가 0 이라 1원당 값을 정의할 수 없다")
     else:
@@ -194,14 +193,14 @@ def decide(rows: list[dict[str, Any]], check: Mapping[str, Any], budget: Mapping
         {"key": "beats_rule", "label": "기존 규칙보다 더 남겼나", "pass": gain > 0, "value": gain, "unit": "krw",
          "detail": "기존 규칙(S1) 대비 이익 차이"},
         {"key": "beats_nothing", "label": "아무것도 하지 않은 것보다 나은가", "pass": None if vs_nothing is None else vs_nothing > 0,
-         "value": vs_nothing, "unit": "krw", "detail": "무처치(S0) 대비 이익 차이" if nothing else "무처치(S0)를 돌리지 못했다"},
+         "value": vs_nothing, "unit": "krw", "detail": "아무것도 하지 않은 세계(S0) 대비 이익 차이" if nothing else "아무것도 하지 않은 세계(S0)를 돌리지 못했다"},
         {"key": "within_budget", "label": "계획 비용이 예산 상한 안인가",
          "pass": None if planned is None or limit is None else float(planned) <= float(limit) + 0.5,
          "value": planned, "limit": limit, "unit": "krw", "detail": "계획 비용 대 예산 상한"},
         {"key": "prediction_sound", "label": "예측이 실제와 맞았나",
          "pass": None if check.get("status") != "ok" or hit is None or base_rate is None else float(hit) > float(base_rate),
          "value": hit, "limit": base_rate, "unit": "rate",
-         "detail": "무처치 세계에서 떠날 확률 상위 10% 의 실제 이탈 비율 대 전체" if check.get("status") == "ok"
+         "detail": "아무것도 하지 않은 세계에서, 떠날 확률 상위 10% 의 실제 이탈 비율 대 전체" if check.get("status") == "ok"
                    else f"대조하지 못했다 — {check.get('reason') or '사유 없음'}"},
     ]
     if gain <= 0:
@@ -354,7 +353,7 @@ def explore(world_id: str, job: lab.Job, board: Board, days: int) -> dict[str, A
         board.plan_branches(len(PORTFOLIO) + len([s for s in BUDGET_SHARES if s != 1.0]))
         rows: list[dict[str, Any]] = []
         plans: dict[str, dict[str, str]] = {}
-        check: dict[str, Any] = {"status": "not_run", "reason": "무처치(S0) 세계의 결과가 없다"}
+        check: dict[str, Any] = {"status": "not_run", "reason": "아무것도 하지 않은 세계(S0)의 결과가 없다"}
         for strategy in PORTFOLIO:
             job.stage(f"{strategy} — 같은 시점에서 갈라 {days}일 진행")
             board.branch(strategy)
@@ -403,7 +402,7 @@ def explore(world_id: str, job: lab.Job, board: Board, days: int) -> dict[str, A
         sim.discard_snapshot(snapshot)
 
         board.start("decide")
-        targets: dict[str, Any] = {"status": "not_run", "reason": "권고할 전략이 없다"}
+        targets: dict[str, Any] = {"status": "not_run", "reason": "고른 전략이 없다"}
         pick = decision.get("pick")
         if pick and plans.get(pick):
             listed, missing = target_list(plans[pick], point["scores"])
@@ -419,9 +418,9 @@ def explore(world_id: str, job: lab.Job, board: Board, days: int) -> dict[str, A
             "budget_scenarios": {"status": "ok" if scenarios else "not_run", "strategy": subject, "c_rule_krw": c_rule,
                                  "reason": None if scenarios else "예산을 쓰는 AI 전략의 결과가 없거나 기준 예산을 정하지 못했다",
                                  "rows": scenarios,
-                                 "definitions": {"conversion_rate": "Eligible 고객 중 창 안에 구매한 비율(1 − 이탈률)",
-                                                 "saved_customers": "(무처치의 이탈률 − 이 전략의 이탈률) × 라벨이 있는 Eligible 고객 수",
-                                                 "return_per_won": "(이 전략의 이익 − 무처치의 이익) ÷ 쓴 마케팅비"}},
+                                 "definitions": {"conversion_rate": "쿠폰을 보낼 수 있는 고객 가운데 그 기간에 구매한 비율(1 − 떠난 비율)",
+                                                 "saved_customers": "(아무것도 하지 않았을 때 떠난 비율 − 이 방법에서 떠난 비율) × 쿠폰을 보낼 수 있는 고객 수",
+                                                 "return_per_won": "(이 방법의 이익 − 아무것도 하지 않았을 때의 이익) ÷ 쓴 마케팅비"}},
             "decision": decision, "targets": targets, "attempt": attempt, "models": point["models"], "portfolio": "standard-v1",
             "world_advanced": False, "measure": lab.MEASURE_NOTE, "created_at": lab.now_iso(), "seconds": round(time.time() - t0, 1),
         }

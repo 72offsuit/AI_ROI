@@ -12,13 +12,13 @@ import { notFound } from "next/navigation";
 
 import { isWorldId, loadJob, loadLatestAgent, loadWorld } from "@/lib/artifacts/lab";
 import type { LabStep } from "@/lib/artifacts/lab-types";
-import { LAB_ARMS, LAB_STRATEGIES, jobActive, pendingDecision, restoreConditions, type RestoredConditions } from "@/lib/format/lab";
+import { LAB_ARMS, LAB_STRATEGIES, autoEstimate, jobActive, pendingDecision, restoreConditions, type RestoredConditions } from "@/lib/format/lab";
 import { agentKeyPresent, autoBrief, labEnabled } from "@/lib/lab/run";
 import { fmtId, fmtInt, fmtStamp, isNum } from "@/lib/format/sprint";
 import { StateChip } from "@/components/StateChip";
-import { AutoProgress, BudgetScenarios, DecisionHero, DecisionLogLine, LedgerStrip, StrategyBoard, TargetList } from "@/components/lab/auto";
+import { AutoProgress, BudgetScenarios, DecisionHero, DecisionLogLine, LedgerStrip, TargetList } from "@/components/lab/auto";
 import { AgentButton, AutoBrief, ExploreButton, JobWatcher, StepForm, type StepDefaults } from "@/components/lab/controls";
-import { AgentNote, JobBanner, LabHeader, Prediction, StepCard, Timeline } from "@/components/lab/views";
+import { AgentNote, JobBanner, LabHeader, LabNotice, StepCard, Timeline } from "@/components/lab/views";
 import { Fact, Section } from "@/components/sprint/SprintFrame";
 import { Txt, Val } from "@/components/sprint/Value";
 
@@ -119,14 +119,14 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
   const formKey = JSON.stringify([defaults, restored?.stepIndex ?? null, steps.length]);
   // 결정을 기다리는 자동 실험 — 세계의 지금 시각에서 돌린 가장 최근 것. 그 뒤로 세계가 진행됐으면 없다.
   const pending = running ? null : pendingDecision(steps, world.timeline?.now);
-  const autoRunning = jobActive(job) && job?.progress?.kind === "auto";
+  // 자동 실험 계열 명령(auto · explore · cycle)은 엔진이 단계 판을 쓰기 전(접수 직후)에도 같은 진행 화면으로 보인다.
+  const autoRunning = jobActive(job) && (job?.progress?.kind === "auto" || job?.command === "auto" || job?.command === "explore" || job?.command === "cycle");
   const explores = steps.filter((s) => s.kind === "explore");
   const manualOpen = one(query.do) !== null || one(query.from) !== null || one(query.strategies) !== null;
   // 브리핑 — 지금 단계 수를 읽고 쓴 것이 최신이다. 키가 있으면 결정이 나올 때 누르지 않아도 한 번 요청한다.
   const briefCurrent = agent !== null && agent.based_on_steps === steps.length;
   const briefAuto = pending !== null && !briefCurrent && ready && enabled && autoBrief();
   const keyless = enabled && !autoBrief() && !agentKeyPresent();
-  const briefLow = agent === null && keyless;
   const briefing = (
     <Section
       title="AI 브리핑 — 이 결정을 풀어 읽기"
@@ -138,35 +138,36 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
           <StateChip state="planned" label="이전 단계 기준" /> 아래 브리핑은 단계 <Val text={fmtInt(agent.based_on_steps)} />개일 때 쓴 것입니다. 지금은 <Val text={fmtInt(steps.length)} />개입니다.
         </p>
       ) : null}
-      {agent === null && (briefAuto || keyless) ? null : <AgentNote record={agent} worldId={worldId} />}
-      {agent === null && keyless ? (
-        <p className="text-body-sm text-text-secondary">
-          <StateChip state="planned" label="키 없음" /> 이 서버에 API 키(<code className="font-mono">ANTHROPIC_API_KEY</code>)를 두면, 자동 실험이 끝날 때마다 브리핑이 누르지 않아도 여기 붙습니다.
-        </p>
-      ) : null}
-      {enabled && !(agent === null && keyless) ? <AgentButton worldId={worldId} latestIndex={isNum(agent?.index) ? agent.index : null} disabled={!ready || steps.length < 2} /> : null}
+      {agent === null && briefAuto ? null : <AgentNote record={agent} worldId={worldId} />}
+      {enabled ? <AgentButton worldId={worldId} latestIndex={isNum(agent?.index) ? agent.index : null} disabled={!ready || steps.length < 2} /> : null}
     </Section>
   );
-
+  // 키가 없고 브리핑 기록도 없으면 이 절을 그리지 않는다 — 누를 수 없는 상자와 환경 변수 이름을 결정 화면에 두지 않는다.
+  const briefShown = !(agent === null && keyless);
+  // 이 규모가 보통 얼마나 걸리는지 — 시작 화면의 표(같은 값)에서 읽는다. 표에 없는 규모는 적지 않는다.
+  const estimate = job?.command === "auto" ? autoEstimate(world.config?.num_customers) : null;
   return (
     <div className="flex flex-col gap-lg">
       <JobWatcher running={running} />
-      <LabHeader
-        title={typeof world.name === "string" && world.name.length > 0 ? world.name : worldId}
-        description={
-          world.status === "running" && typeof world.timeline?.now !== "string"
-            ? `가상 고객 ${fmtInt(world.config?.num_customers) ?? "?"}명의 세계를 만드는 중입니다.`
-            : `가상 고객 ${fmtInt(world.config?.num_customers) ?? "?"}명 · ${fmtStamp(world.timeline?.start) ?? "시작 미표기"} ~ ${fmtStamp(world.timeline?.now) ?? "지금 미표기"} · 결정은 한 번 누르면 적용 · 진행 · 다음 실험까지 이어집니다.`
-        }
-      >
-        <Link href="/lab" className="obs-transition inline-flex h-control-md shrink-0 items-center rounded-md border border-primary bg-surface px-base text-label-md text-primary hover:bg-surface-selected">
-          실험실 처음으로
-        </Link>
-      </LabHeader>
+      <header className="flex flex-col gap-sm">
+        <div className="flex flex-wrap items-center justify-between gap-md">
+          <p className="min-w-0 text-body-md text-text-secondary">
+            <Link href="/lab" className="text-primary underline">실험실</Link> ·{" "}
+            <span className="text-label-md text-text">{typeof world.name === "string" && world.name.length > 0 ? world.name : worldId}</span>
+            {world.status === "running" && typeof world.timeline?.now !== "string" ? null : (
+              <> · <Txt text={fmtStamp(world.timeline?.start)} /> ~ <Txt text={fmtStamp(world.timeline?.now)} /></>
+            )}
+          </p>
+          <Link href="/lab" className="obs-transition inline-flex h-control-sm shrink-0 items-center rounded-md border border-border-control bg-surface px-md text-body-sm text-text hover:bg-surface-muted">
+            실험실 처음으로
+          </Link>
+        </div>
+        <LabNotice />
+      </header>
 
       <LedgerStrip ledger={world.ledger} />
 
-      {autoRunning && job !== null ? <AutoProgress job={job} /> : <JobBanner job={job} />}
+      {autoRunning && job !== null ? <AutoProgress job={job} estimate={estimate} /> : <JobBanner job={job} />}
       {world.status === "failed" ? (
         <section className="rounded-lg border border-(--obs-notrun-border) bg-surface px-base py-md" role="alert">
           <StateChip state="violation" label="세계를 만들지 못했습니다" /> <Txt text={world.error} />
@@ -176,21 +177,16 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
       {pending !== null ? (
         <>
           <DecisionHero step={pending} worldId={worldId} canAct={ready && enabled} />
-          {/* 브리핑이 있거나 곧 올 때만 결론 바로 아래에 둔다 — 키가 없을 때의 안내 한 줄은 맨 아래로 내린다 */}
-          {briefLow ? null : briefing}
-          <StrategyBoard step={pending} worldId={worldId} canAct={ready && enabled} />
+          {briefShown ? briefing : null}
           <BudgetScenarios step={pending} />
           <TargetList step={pending} />
-          <Section title="예측은 어땠나" note="이 결정에 쓴 예측입니다. 세계를 가르기 전에 AI 가 본 것이고, 「예측이 실제와 맞았나」 확인의 재료입니다.">
-            <Prediction step={pending} />
-          </Section>
         </>
       ) : running || world.status !== "ready" ? null : (
         <section className="flex flex-col gap-md rounded-lg border border-primary bg-surface p-lg">
           <div>
             <h2 className="text-headline-sm text-text">지금 시점의 자동 실험이 없습니다</h2>
             <p className="mt-xs text-body-md text-text-secondary">
-              세계의 시각은 <Txt text={fmtStamp(world.timeline?.now)} /> 입니다. 이 시점에서 일곱 가지 방법을 한꺼번에 실험하면 무엇을 고를지 정리해 드립니다.
+              이 가상 고객들의 지금은 <Txt text={fmtStamp(world.timeline?.now)} /> 입니다. 이 시점에서 일곱 가지 방법을 한꺼번에 실험하면 무엇을 고를지 정리해 드립니다.
             </p>
           </div>
           {enabled ? <ExploreButton worldId={worldId} disabled={!ready} /> : <StateChip state="env_blocked" label="이 배치에서는 실험 제어가 꺼져 있습니다" />}
@@ -198,7 +194,7 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
       )}
 
       {explores.length === 0 ? null : (
-        <Section title="지금까지의 결정" note="자동 실험마다 엔진이 고른 것과, 그 뒤 실제로 진행한 것입니다. 최근 것이 위입니다.">
+        <Section title="지금까지의 결정" note="자동 실험마다 한 줄입니다. 최근 것이 위입니다.">
           <ul className="flex flex-col">
             {[...explores].reverse().map((step) => (
               <DecisionLogLine key={step.index} step={step} applied={steps.find((s) => s.kind === "advance" && s.at === step.at && s.index > step.index) ?? null} />
@@ -207,44 +203,48 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
         </Section>
       )}
 
-      {(pending === null && !running && steps.length >= 2) || (pending !== null && briefLow) ? briefing : null}
+      {pending === null && !running && steps.length >= 2 && briefShown ? briefing : null}
 
-      <details id="next" className="scroll-mt-lg rounded-lg border border-border bg-surface p-lg" open={manualOpen}>
-        <summary className="cursor-pointer text-headline-sm text-text">직접 실험 — 전략 · 예산 · 처치 · 규칙 · 모델을 손으로 정하기</summary>
-        <p className="mt-sm text-body-sm text-text-secondary">
-          표준 묶음에 없는 조건을 견주고 싶을 때 씁니다(예: 사용자 규칙, 3,000원 쿠폰만, 딥러닝 예측). 지금 세계의 시각은 <Txt text={fmtStamp(world.timeline?.now)} /> 입니다.
-        </p>
-        <div className="mt-md max-w-[34rem]">
-          {enabled ? (
-            <StepForm
-              key={formKey}
-              worldId={worldId}
-              disabled={!ready}
-              defaults={defaults}
-              restored={restored === null ? null : { stepIndex: restored.stepIndex, lines: restored.lines, moved: restored.moved }}
-            />
-          ) : (
-            <StateChip state="env_blocked" label="이 배치에서는 실험 제어가 꺼져 있습니다" />
-          )}
-        </div>
-      </details>
+      {running ? null : (
+        <>
+          <details id="next" className="scroll-mt-lg rounded-lg border border-border bg-surface px-lg py-md" open={manualOpen}>
+            <summary className="cursor-pointer text-label-md text-text-secondary">직접 실험 — 표준 묶음에 없는 조건을 손으로 정하기</summary>
+            <p className="mt-sm text-body-sm text-text-secondary">
+              사용자 규칙, 쿠폰 종류 제한, 다른 예산 · 기간, 딥러닝 예측처럼 자동 실험이 돌리지 않는 조건을 견줄 때 씁니다. 지금은 <Txt text={fmtStamp(world.timeline?.now)} /> 입니다.
+            </p>
+            <div className="mt-md max-w-[34rem]">
+              {enabled ? (
+                <StepForm
+                  key={formKey}
+                  worldId={worldId}
+                  disabled={!ready}
+                  defaults={defaults}
+                  restored={restored === null ? null : { stepIndex: restored.stepIndex, lines: restored.lines, moved: restored.moved }}
+                />
+              ) : (
+                <StateChip state="env_blocked" label="이 배치에서는 실험 제어가 꺼져 있습니다" />
+              )}
+            </div>
+          </details>
 
-      <details className="rounded-lg border border-border bg-surface p-lg">
-        <summary className="cursor-pointer text-headline-sm text-text">모든 단계 기록 — 타임라인과 단계별 상세</summary>
-        <div className="mt-md flex flex-col gap-lg">
-          <dl className="grid grid-cols-2 gap-md md:grid-cols-4">
-            <Fact label="세계 ID"><code className="font-mono text-body-sm">{worldId}</code></Fact>
-            <Fact label="seed"><Val text={fmtId(world.config?.seed)} /></Fact>
-            <Fact label="과거 기간(일)"><Val text={fmtInt(world.config?.warmup_days)} /></Fact>
-            <Fact label="예측 모델(학습한 실행)"><Txt text={world.models?.trained_run ?? null} /></Fact>
-          </dl>
-          {steps.length === 0 ? null : <Timeline world={world} />}
-          {/* Newest first — the step that was just run is the one being read. The timeline above keeps time order. */}
-          {[...steps].reverse().map((step) => (
-            <StepCard key={step.index} step={step} worldId={worldId} canAct={ready && enabled} />
-          ))}
-        </div>
-      </details>
+          <details className="rounded-lg border border-border bg-surface px-lg py-md">
+            <summary className="cursor-pointer text-label-md text-text-secondary">모든 단계 기록 — 타임라인과 단계별 상세</summary>
+            <div className="mt-md flex flex-col gap-lg">
+              <dl className="grid grid-cols-2 gap-md md:grid-cols-4">
+                <Fact label="세계 ID"><code className="font-mono text-body-sm">{worldId}</code></Fact>
+                <Fact label="seed"><Val text={fmtId(world.config?.seed)} /></Fact>
+                <Fact label="과거 기간(일)"><Val text={fmtInt(world.config?.warmup_days)} /></Fact>
+                <Fact label="예측 모델(학습한 실행)"><Txt text={world.models?.trained_run ?? null} /></Fact>
+              </dl>
+              {steps.length === 0 ? null : <Timeline world={world} />}
+              {/* Newest first — the step that was just run is the one being read. The timeline above keeps time order. */}
+              {[...steps].reverse().map((step) => (
+                <StepCard key={step.index} step={step} worldId={worldId} canAct={ready && enabled} />
+              ))}
+            </div>
+          </details>
+        </>
+      )}
     </div>
   );
 }

@@ -15,7 +15,7 @@ import { listWorlds } from "@/lib/artifacts/lab";
 import type { LabStep, LabWorld } from "@/lib/artifacts/lab-types";
 import { pendingDecision, strategyTitle, verdictWords } from "@/lib/format/lab";
 import { labEnabled } from "@/lib/lab/run";
-import { fmtId, fmtInt, fmtKrw, fmtStamp, isNum } from "@/lib/format/sprint";
+import { fmtInt, fmtKrw, fmtStamp, isNum } from "@/lib/format/sprint";
 import { StateChip } from "@/components/StateChip";
 import { AutoStartForm, CreateWorldForm } from "@/components/lab/controls";
 import { LabHeader } from "@/components/lab/views";
@@ -26,8 +26,8 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "실험실" };
 
 const HOW = [
-  { n: "1", title: "가상 고객을 만듭니다", body: "고른 인원의 고객이 장보기몰에서 열두 달 생활한 기록이 생깁니다." },
-  { n: "2", title: "일곱 가지 방법을 한꺼번에 실험합니다", body: "같은 고객 · 같은 시점에서 세계를 갈라, 보내는 방법마다 따로 6주를 돌립니다." },
+  { n: "1", title: "가상 고객을 만듭니다", body: "고른 인원의 고객이 장보기몰에서 12개월 생활한 기록이 생깁니다." },
+  { n: "2", title: "일곱 가지 방법을 한꺼번에 실험합니다", body: "같은 고객 · 같은 시점에서 세계를 갈라, 보내는 방법마다 따로 42일을 돌립니다." },
   { n: "3", title: "무엇을 고를지 정리해 드립니다", body: "가장 많이 남긴 방법, 그 근거 네 가지, 보낼 고객 목록. 고르는 것은 사람입니다." },
 ] as const;
 
@@ -53,7 +53,7 @@ function WorldCard({ worldId, world }: { worldId: string; world: LabWorld }) {
             {typeof world.name === "string" && world.name.length > 0 ? world.name : worldId}
           </Link>
           <p className="text-body-sm text-text-secondary">
-            가상 고객 <Val text={fmtInt(world.config?.num_customers)} />명 · <Txt text={fmtStamp(world.timeline?.start)} /> ~ <Txt text={fmtStamp(world.timeline?.now)} /> · seed <Val text={fmtId(world.config?.seed)} />
+            가상 고객 <Val text={fmtInt(world.config?.num_customers)} />명 · <Txt text={fmtStamp(world.timeline?.start)} /> ~ <Txt text={fmtStamp(world.timeline?.now)} />
           </p>
         </div>
         {world.status === "ready" ? (
@@ -73,6 +73,12 @@ function WorldCard({ worldId, world }: { worldId: string; world: LabWorld }) {
           <span className="block text-text-secondary">{words.title}</span>
         </p>
       )}
+      {isNum(world.ledger?.n_decisions) && world.ledger.n_decisions > 0 ? (
+        <p className="text-body-sm text-text">
+          내린 결정 <Val text={fmtInt(world.ledger.n_decisions)} />번 · 기존 규칙보다 더 남긴 이익{" "}
+          <Val text={fmtKrw(world.ledger.totals?.vs_rule?.status === "ok" && isNum(world.ledger.totals.vs_rule.value) ? world.ledger.totals.vs_rule.value : null, true)} />
+        </p>
+      ) : null}
       <Link href={`/lab/${worldId}`} className="text-label-md text-primary underline">
         {pending !== null ? "결정하러 가기" : "열어 보기"}
       </Link>
@@ -85,14 +91,9 @@ export default async function LabPage() {
   const enabled = labEnabled();
   return (
     <div className="flex flex-col gap-lg">
-      <LabHeader title="쿠폰, 누구에게 보내야 남을까요?" description="버튼 한 번이면 가상 고객을 만들고, 보내는 방법 일곱 가지를 평행 세계에서 한꺼번에 실험해, 무엇을 고를지까지 정리합니다. 실험을 직접 짤 필요가 없습니다." />
+      <LabHeader title="쿠폰, 누구에게 보내야 남을까요?" description="버튼 한 번이면 가상 고객을 만들고, 보내는 방법 일곱 가지를 한꺼번에 실험해, 무엇을 고를지까지 정리합니다." />
 
       <section className="flex flex-col gap-lg rounded-lg border border-primary bg-surface p-lg">
-        <div>
-          <h2 className="text-headline-sm text-text">자동 실험</h2>
-          <p className="mt-xs text-body-md text-text-secondary">고객 수만 고르면 됩니다. 나머지는 엔진이 정해 둔 표준 묶음으로 돌립니다.</p>
-        </div>
-        {enabled ? <AutoStartForm disabled={false} /> : <StateChip state="env_blocked" label="이 배치에서는 실험 제어가 꺼져 있습니다 — 기록은 아래에서 볼 수 있습니다" />}
         <ol className="grid grid-cols-1 gap-sm md:grid-cols-3" aria-label="자동 실험이 하는 일">
           {HOW.map((step) => (
             <li key={step.n} className="flex gap-md rounded-lg border border-border bg-surface-muted px-base py-md">
@@ -104,11 +105,12 @@ export default async function LabPage() {
             </li>
           ))}
         </ol>
+        {enabled ? <AutoStartForm disabled={false} /> : <StateChip state="env_blocked" label="이 배치에서는 실험 제어가 꺼져 있습니다 — 기록은 아래에서 볼 수 있습니다" />}
       </section>
 
-      <Section title="세계와 결정" note="만든 순서의 역순입니다. 결정을 기다리는 세계는 열어서 한 번 누르면 다음 달로 넘어갑니다.">
+      <Section title="만들어 둔 가상 고객" note="최근 것이 위입니다. 결정을 기다리는 것은 열어서 한 번 누르면 42일 뒤로 넘어갑니다.">
         {worlds.length === 0 ? (
-          <p className="text-body-md text-text">아직 만든 세계가 없습니다. 위의 「자동 실험 시작」으로 첫 세계를 만듭니다.</p>
+          <p className="text-body-md text-text">아직 없습니다. 위의 버튼으로 처음 만듭니다.</p>
         ) : (
           <ul className="grid grid-cols-1 gap-md lg:grid-cols-2">
             {worlds.map(({ worldId, load }) =>
@@ -122,15 +124,15 @@ export default async function LabPage() {
             )}
           </ul>
         )}
-        <p className="text-body-sm text-text">
-          <Link href="/lab/compare" className="text-primary underline">두 실험 나란히 보기</Link>
-        </p>
       </Section>
 
-      <details className="rounded-lg border border-border bg-surface p-lg">
-        <summary className="cursor-pointer text-headline-sm text-text">직접 실험하기 — 세계만 만들고 조건을 손으로 정하기</summary>
-        <p className="mt-sm text-body-sm text-text-secondary">전략 · 예산 · 처치 · 사용자 규칙 · 예측 모델을 직접 골라 실험하려면 세계만 만든 뒤, 그 세계의 「직접 실험」에서 조건을 정합니다.</p>
+      <details className="rounded-lg border border-border bg-surface px-lg py-md">
+        <summary className="cursor-pointer text-label-md text-text-secondary">직접 실험하기 — 고객만 만들고 조건을 손으로 정하기 · 두 실험 나란히 보기</summary>
+        <p className="mt-sm text-body-sm text-text-secondary">방법 · 예산 · 쿠폰 종류 · 사용자 규칙 · 예측 모델을 직접 골라 실험하려면 고객만 만든 뒤, 그 화면의 「직접 실험」에서 조건을 정합니다.</p>
         <div className="mt-md">{enabled ? <CreateWorldForm disabled={false} /> : <StateChip state="env_blocked" label="이 배치에서는 실험 제어가 꺼져 있습니다" />}</div>
+        <p className="mt-md text-body-sm text-text">
+          <Link href="/lab/compare" className="text-primary underline">두 실험 나란히 보기</Link>
+        </p>
       </details>
     </div>
   );

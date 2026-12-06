@@ -11,7 +11,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
-import { LAB_ARMS, LAB_STRATEGIES, armTitle, strategyTitle } from "@/lib/format/lab";
+import { AUTO_SIZES, LAB_ARMS, LAB_STRATEGIES, armTitle, strategyTitle } from "@/lib/format/lab";
 
 const FIELD = "h-control-md rounded-md border border-border-control bg-surface px-md text-body-md text-text";
 const LABEL = "text-label-md text-text";
@@ -132,19 +132,9 @@ export function CreateWorldForm({ disabled }: { disabled: boolean }) {
 }
 
 /**
- * Sizes offered for a one-click start. The last one is the assignment's own scale (20,000 customers, 12 months).
- * The minutes are what one laptop took on 2026-12-06 with a 12-month history; they are a guide, not a promise.
- */
-const AUTO_SIZES = [
-  { customers: 2000, label: "빠르게", people: "2,000명", time: "약 2분" },
-  { customers: 5000, label: "보통", people: "5,000명", time: "약 5분" },
-  { customers: 20000, label: "과제 규모", people: "20,000명", time: "약 25분" },
-] as const;
-
-/**
- * One-click start: pick a size (a default is already picked) and press the button. The engine makes the customers,
- * lets them live through the past months, runs the seven strategies in parallel worlds and writes its recommendation.
- * Name, seed and the length of the past are there for whoever wants them, one step down — not in the way.
+ * One-click start: the button is the screen. A size is already picked; the engine makes the customers, lets them
+ * live through twelve months, runs the seven strategies in parallel worlds and writes what it would pick.
+ * Name, seed and the length of the past are one small step down for whoever wants them — not in the way.
  */
 export function AutoStartForm({ disabled }: { disabled: boolean }) {
   const router = useRouter();
@@ -154,6 +144,7 @@ export function AutoStartForm({ disabled }: { disabled: boolean }) {
   const [seed, setSeed] = useState("7");
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
+  const size = AUTO_SIZES.find((item) => item.customers === customers);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -161,9 +152,8 @@ export function AutoStartForm({ disabled }: { disabled: boolean }) {
     if (d === null || s === null) return setRefusal("과거 기간 · seed 는 숫자로 적습니다");
     setBusy(true);
     setRefusal(null);
-    // 이름을 비워 두면 ID 대신 읽을 수 있는 이름을 붙인다 — 고른 인원과 seed 를 그대로 적은 것이다.
-    const size = AUTO_SIZES.find((item) => item.customers === customers);
-    const label = name.trim().length > 0 ? name.trim() : `가상 고객 ${size?.people ?? `${customers}명`} · seed ${s}`;
+    // 이름을 비워 두면 ID 대신 읽을 수 있는 이름을 붙인다 — 고른 인원과 기간을 그대로 적은 것이다.
+    const label = name.trim().length > 0 ? name.trim() : `가상 고객 ${size?.people ?? `${customers}명`} · ${d === 365 ? "12개월" : `${d}일`}`;
     const result = await post("/api/lab/worlds", { auto: true, name: label, customers, warmup_days: d, seed: s });
     if (!result.ok) {
       setBusy(false);
@@ -173,40 +163,32 @@ export function AutoStartForm({ disabled }: { disabled: boolean }) {
   }
 
   return (
-    <form onSubmit={submit} className="flex flex-col gap-lg">
-      <fieldset>
-        <legend className={LABEL}>가상 고객 수 — 모두 12개월의 생활 기록을 만듭니다</legend>
-        <div className="mt-sm grid grid-cols-1 gap-sm sm:grid-cols-3">
-          {AUTO_SIZES.map((size) => {
-            const on = customers === size.customers;
-            return (
-              <label
-                key={size.customers}
-                className={`obs-transition flex cursor-pointer flex-col gap-xs rounded-lg border px-base py-md ${
-                  on ? "border-primary bg-surface-selected" : "border-border-control bg-surface hover:bg-surface-muted"
-                }`}
-              >
-                <input type="radio" name="size" className="sr-only" checked={on} onChange={() => setCustomers(size.customers)} />
-                <span className={`text-label-md ${on ? "text-primary" : "text-text-secondary"}`}>{size.label}</span>
-                <span className="text-headline-sm text-text">{size.people}</span>
-                <span className={HELP}>{size.time}</span>
-              </label>
-            );
-          })}
-        </div>
+    <form onSubmit={submit} className="flex flex-col gap-md">
+      {/* `max-w-xl` 은 이 토큰 체계에서 간격 값(xl)이라 쓰지 않는다 — 폭은 rem 으로 적는다 */}
+      <button type="submit" className={`${PRIMARY} h-16 w-full max-w-[36rem] px-xl text-headline-sm`} disabled={busy || disabled}>
+        {busy ? "시작하는 중…" : `자동 실험 시작 — ${size?.people ?? `${customers}명`} · ${size?.time ?? "시간 미측정"}`}
+      </button>
+      <fieldset className="flex flex-wrap items-center gap-sm">
+        <legend className="sr-only">가상 고객 수</legend>
+        <span className={LABEL}>고객 수</span>
+        {AUTO_SIZES.map((item) => {
+          const on = customers === item.customers;
+          return (
+            <label key={item.customers} className={chip(on)}>
+              <input type="radio" name="size" className="sr-only" checked={on} onChange={() => setCustomers(item.customers)} />
+              {item.people}
+              {item.customers === 20000 ? <span className="ml-xs text-body-sm">과제 규모</span> : null}
+            </label>
+          );
+        })}
+        <span className={HELP}>모두 12개월의 생활 기록을 만듭니다.</span>
       </fieldset>
-      <div className="flex flex-wrap items-center gap-md">
-        <button type="submit" className={`${PRIMARY} h-control-lg px-xl text-body-md font-semibold`} disabled={busy || disabled}>
-          {busy ? "시작하는 중…" : "자동 실험 시작"}
-        </button>
-        <p className={HELP}>고객을 만들고, 일곱 가지 방법을 한꺼번에 실험해, 무엇을 고를지까지 정리합니다.</p>
-      </div>
-      <details className="rounded-md border border-border bg-surface-muted px-base py-sm">
-        <summary className="cursor-pointer text-label-md text-text">직접 정하기 — 이름 · 과거 기간 · seed</summary>
-        <div className="mt-md grid grid-cols-1 gap-md md:grid-cols-3">
+      <details className="text-body-sm text-text-secondary">
+        <summary className="cursor-pointer">직접 정하기</summary>
+        <div className="mt-sm grid max-w-[48rem] grid-cols-1 gap-md md:grid-cols-3">
           <label className="flex flex-col gap-xs">
             <span className={LABEL}>이름</span>
-            <input className={FIELD} value={name} onChange={(e) => setName(e.target.value)} placeholder="예: 12월 2천 명" maxLength={60} />
+            <input className={FIELD} value={name} onChange={(e) => setName(e.target.value)} placeholder="예: 12월 발표용" maxLength={60} />
           </label>
           <label className="flex flex-col gap-xs">
             <span className={LABEL}>과거 기간(일)</span>
@@ -217,7 +199,7 @@ export function AutoStartForm({ disabled }: { disabled: boolean }) {
             <input className={FIELD} inputMode="numeric" value={seed} onChange={(e) => setSeed(e.target.value)} />
           </label>
         </div>
-        <p className={`${HELP} mt-sm`}>같은 seed · 인원 · 기간이면 같은 세계가 다시 만들어집니다. 이름을 비워 두면 인원과 seed 로 붙입니다.</p>
+        <p className={`${HELP} mt-sm`}>seed 는 가상 고객을 만드는 난수의 시작값입니다. 같은 seed · 인원 · 기간이면 같은 고객들이 다시 만들어집니다.</p>
       </details>
       <Refusal message={refusal} />
     </form>

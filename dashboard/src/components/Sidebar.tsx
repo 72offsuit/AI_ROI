@@ -67,7 +67,7 @@ export function Sidebar() {
         <p className={GROUP_CAPTION}>자동 실험 · 결정 · 기록</p>
         <ul className={GROUP_LIST}>
           <li>
-            <NavLink href="/lab" label="자동 실험 · 결정" />
+            <NavLink href="/lab" label="자동 실험 · 결정" nested />
           </li>
         </ul>
       </div>
