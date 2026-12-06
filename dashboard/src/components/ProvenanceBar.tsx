@@ -32,7 +32,7 @@ export function ProvenanceBar({ envelope }: { envelope: Envelope }) {
   return (
     <section
       aria-label="게시물 신원"
-      className="flex flex-col gap-xs rounded-lg border border-border bg-surface-muted px-base py-md"
+      className="flex flex-col gap-xs rounded-lg border border-border bg-surface px-base py-md"
     >
       <div className="flex flex-wrap items-center gap-sm">
         <span className="text-label-md text-text">게시물 신원</span>
@@ -74,7 +74,7 @@ export function RefreshLink({ route }: { route: string }) {
       // following it re-reads the artifacts from disk — no client JS, and it works
       // with keyboard, middle-click and "open in new tab" like any other link.
       href={route}
-      className="obs-transition inline-flex h-control-md items-center rounded-md border border-border px-base text-label-md text-primary hover:bg-surface-selected"
+      className="obs-transition inline-flex h-control-md shrink-0 items-center rounded-md border border-primary bg-surface px-base text-label-md text-primary hover:bg-surface-selected"
     >
       새로고침
     </a>

@@ -122,11 +122,11 @@ export default async function CohortPage() {
             <dl className="flex flex-wrap gap-x-xl gap-y-sm">
               {ana001Cells(retention).map((c) => (
                 <div key={c.key}>
-                  <dt className="text-caption text-text-secondary">{offsetName(c.key)} 잔존(코호트 크기 가중)</dt>
+                  <dt className="text-label-md text-text-secondary">{offsetName(c.key)} 잔존(코호트 크기 가중)</dt>
                   <dd className="text-headline-sm text-text">
                     <Observed value={c.value} />
                   </dd>
-                  <dd className="text-caption text-text-secondary">
+                  <dd className="text-body-sm text-text-secondary">
                     코호트 <Val text={fmtInt(c.nCohorts)} />개 · 고객 <Val text={fmtInt(c.nCustomers)} />명
                   </dd>
                 </div>
@@ -176,12 +176,12 @@ export default async function CohortPage() {
               </tbody>
             </TableWrap>
             {flagged.size === 0 ? null : (
-              <p className="text-caption text-text-secondary">
+              <p className="text-body-sm text-text-secondary">
                 {[...flagged].join(" · ")} 는 탐색 실험 기간과 겹칩니다 — 일부 고객이 쿠폰 · 메시지를 받았습니다.
               </p>
             )}
             {curve === null ? (
-              <p className="text-caption text-text-secondary">결과 폴더에 저장된 잔존 곡선 그림이 없습니다(ANA-003).</p>
+              <p className="text-body-sm text-text-secondary">결과 폴더에 저장된 잔존 곡선 그림이 없습니다(ANA-003).</p>
             ) : curve.kind === "ok" ? (
               <figure className="flex flex-col gap-xs">
                 {/* 명령이 결과 폴더에 쓴 그림을 그대로 싣는다(data URI) — 코호트별 곡선은 이 그림에 있다. */}
@@ -191,17 +191,17 @@ export default async function CohortPage() {
                   alt="가입월 코호트별 잔존 곡선 — 같은 명령이 결과 폴더에 쓴 그림 파일입니다. 같은 수치가 위 표에 있습니다."
                   className="h-auto w-full max-w-[760px] rounded-lg border border-border"
                 />
-                <figcaption className="text-caption text-text-secondary">
+                <figcaption className="text-body-sm text-text-secondary">
                   코호트별 잔존 곡선 · 결과 폴더에 저장된 그림(ANA-003) · 파일 <code className="font-mono">{curve.path}</code>
                 </figcaption>
               </figure>
             ) : (
-              <p className="text-caption text-text-secondary">
+              <p className="text-body-sm text-text-secondary">
                 저장된 그림 <code className="font-mono">{curve.path}</code> —{" "}
                 {curve.kind === "missing" ? "파일이 없습니다" : curve.message}
               </p>
             )}
-            <p className="text-caption text-text-secondary">
+            <p className="text-body-sm text-text-secondary">
               <Txt text={retention?.definition} />
             </p>
           </>
@@ -258,7 +258,7 @@ export default async function CohortPage() {
                 </tr>
               </tbody>
             </TableWrap>
-            <p className="text-caption text-text-secondary">
+            <p className="text-body-sm text-text-secondary">
               뺀 고객 <Val text={fmtInt(churn?.n_excluded)} />명 · <Txt text={churn?.definition} />
             </p>
           </>
@@ -302,7 +302,7 @@ export default async function CohortPage() {
                 ))}
               </tbody>
             </TableWrap>
-            <p className="text-caption text-text-secondary">
+            <p className="text-body-sm text-text-secondary">
               떠난 고객 <Val text={fmtInt(patterns?.n_churned)} />명 · 남은 고객 <Val text={fmtInt(patterns?.n_retained)} />명 · 남은
               고객에게 없는 패턴은 배수를 계산하지 않습니다.
             </p>
@@ -430,7 +430,7 @@ export default async function CohortPage() {
                 ))}
               </tbody>
             </TableWrap>
-            <p className="text-caption text-text-secondary">
+            <p className="text-body-sm text-text-secondary">
               <Txt text={funnel?.censoring_note} /> · 충성 기준의 근거: <Txt text={funnel?.loyal_rule?.basis} />
             </p>
           </>

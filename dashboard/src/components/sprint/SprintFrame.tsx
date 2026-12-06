@@ -10,8 +10,10 @@ import Link from "next/link";
 
 import type { SprintLoad, SprintSource } from "@/lib/artifacts/sprint";
 import type { SprintFileName, SprintHeader as Header } from "@/lib/artifacts/sprint-types";
+import { fmtStamp } from "@/lib/format/sprint";
 import { sealNotice } from "@/lib/format/sprint-seal";
 import { MockBadge, StateChip } from "@/components/StateChip";
+import { Txt } from "@/components/sprint/Value";
 
 export function SprintHeader({
   title,
@@ -26,29 +28,51 @@ export function SprintHeader({
 }) {
   const seal = header === null ? null : sealNotice(header.sealed, source).chip;
   return (
-    <header className="flex flex-col gap-sm">
-      <div className="flex flex-wrap items-center justify-between gap-sm">
-        <h1 className="text-headline-lg text-text">{title}</h1>
-        <Link href="?" className="text-label-md text-primary underline" prefetch={false}>
+    <header className="flex flex-col gap-md">
+      <div className="flex flex-wrap items-end justify-between gap-md">
+        <div className="min-w-0">
+          <p className="text-label-md text-text-secondary">스프린트 결과</p>
+          <h1 className="mt-xs text-headline-lg text-text">{title}</h1>
+        </div>
+        <Link
+          href="?"
+          prefetch={false}
+          className="obs-transition inline-flex h-control-md shrink-0 items-center rounded-md border border-primary bg-surface px-base text-label-md text-primary hover:bg-surface-selected"
+        >
           새로고침
         </Link>
       </div>
-      <p className="text-body-sm text-text-secondary">{description}</p>
-      <div className="flex flex-wrap items-center gap-xs">
-        {source === "mock" ? (
-          <MockBadge />
-        ) : (
-          <span className="text-caption text-text-secondary">출처 · results/sprint-v0/latest/</span>
-        )}
-        {header === null || seal === null ? null : (
-          <>
-            <StateChip state={seal.state} label={seal.label} />
-            <span className="text-caption text-text-secondary">
-              {header.sprint} · run_id <code className="font-mono">{header.run_id}</code> · 생성{" "}
-              {header.generated_at}
-            </span>
-          </>
-        )}
+      <p className="max-w-[80ch] text-body-md text-text-secondary">{description}</p>
+      {/* Run identity as label/value pairs. One mono line of ids read as noise; nothing was removed. */}
+      <div className="flex flex-wrap items-center gap-x-lg gap-y-sm rounded-lg border border-border bg-surface px-base py-md">
+        {source === "mock" ? <MockBadge /> : null}
+        {header === null || seal === null ? null : <StateChip state={seal.state} label={seal.label} />}
+        <dl className="flex flex-wrap gap-x-lg gap-y-sm">
+          {source === "mock" ? null : (
+            <div className="min-w-0">
+              <dt className="text-caption text-text-secondary">출처</dt>
+              <dd className="font-mono text-body-sm text-text">results/sprint-v0/latest/</dd>
+            </div>
+          )}
+          {header === null || seal === null ? null : (
+            <>
+              <div className="min-w-0">
+                <dt className="text-caption text-text-secondary">스프린트</dt>
+                <dd className="font-mono text-body-sm text-text">{header.sprint}</dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-caption text-text-secondary">run_id</dt>
+                <dd className="font-mono text-body-sm break-all text-text">{header.run_id}</dd>
+              </div>
+              <div className="min-w-0">
+                <dt className="text-caption text-text-secondary">생성</dt>
+                <dd className="text-body-sm text-text">
+                  <Txt text={fmtStamp(header.generated_at)} />
+                </dd>
+              </div>
+            </>
+          )}
+        </dl>
       </div>
     </header>
   );
@@ -100,24 +124,40 @@ export function Section({
   children: React.ReactNode;
 }) {
   return (
-    <section className="flex flex-col gap-sm rounded-lg border border-border bg-surface p-base">
-      <h2 className="text-headline-sm text-text">{title}</h2>
-      {note === undefined ? null : <p className="text-caption text-text-secondary">{note}</p>}
+    <section className="flex flex-col gap-md rounded-lg border border-border bg-surface p-base lg:p-lg">
+      <div>
+        <h2 className="text-headline-sm text-text">{title}</h2>
+        {note === undefined ? null : <p className="mt-xs max-w-[88ch] text-body-sm text-text-secondary">{note}</p>}
+      </div>
       {children}
     </section>
+  );
+}
+
+/**
+ * One labelled value in a `<dl>` — the label above, the value below at reading size.
+ * `strong` is for the two or three figures a section is about; the rest stay body size so a
+ * run id or a model name does not shout as loudly as a number.
+ */
+export function Fact({ label, strong = false, children }: { label: string; strong?: boolean; children: React.ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-xs">
+      <dt className="text-label-md text-text-secondary">{label}</dt>
+      <dd className={`${strong ? "text-headline-sm" : "text-body-md"} text-text`}>{children}</dd>
+    </div>
   );
 }
 
 /** Horizontal scroll for wide tables, never hidden columns (dashboard/AGENTS.md §8). */
 export function TableWrap({ children, label }: { children: React.ReactNode; label: string }) {
   return (
-    <div className="overflow-x-auto" role="region" aria-label={label} tabIndex={0}>
-      <table className="w-full min-w-max border-collapse text-body-sm">{children}</table>
+    <div className="overflow-x-auto rounded-md border border-border" role="region" aria-label={label} tabIndex={0}>
+      <table className="obs-table w-full min-w-max border-collapse text-body-sm">{children}</table>
     </div>
   );
 }
 
-export const TH = "border-b border-border px-sm py-sm text-left text-label-md text-text-secondary";
-export const THR = "border-b border-border px-sm py-sm text-right text-label-md text-text-secondary";
-export const TD = "border-b border-border px-sm py-sm text-left align-top text-text";
-export const TDR = "border-b border-border px-sm py-sm text-right align-top";
+export const TH = "px-md py-sm text-left align-bottom text-label-md text-text-secondary";
+export const THR = "px-md py-sm text-right align-bottom text-label-md text-text-secondary";
+export const TD = "border-t border-border px-md py-md text-left align-top text-text";
+export const TDR = "border-t border-border px-md py-md text-right align-top";

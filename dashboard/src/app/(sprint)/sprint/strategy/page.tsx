@@ -1,14 +1,20 @@
 /**
- * Strategy & ROI (issue 147 · S6 = issue 305): S0~S6 comparison table, incremental profit vs S1 and ROI
- * bars. Strategy order is the file's order (S0 … S6); nothing is ranked by profit.
+ * Strategy & ROI (issue 147 · S6 = issue 305): incremental profit vs S1 as bars, the S0~S6 comparison
+ * table, and ROI. Strategy order is the file's order (S0 … S6); nothing is ranked by profit.
+ *
+ * Reading order (2026-12-06): conditions → the incremental-profit chart → the full table → ROI. The
+ * chart is the one comparison the screen exists for and used to sit below a nine-column table. The
+ * same values are in the table directly under it; no value moved, and no row is reordered or hidden.
  */
 import type { Metadata } from "next";
 
 import { loadSprint, sprintSource } from "@/lib/artifacts/sprint";
-import { fmtDec, fmtInt, fmtKrw, fmtPct, isNum } from "@/lib/format/sprint";
+import { fmtDec, fmtInt, fmtKrw, fmtPct, fmtStamp, isNum } from "@/lib/format/sprint";
+import { armGloss, CATE_ARMS } from "@/lib/format/sprint-customers";
 import { roiReason } from "@/lib/format/sprint-run";
-import { BarChart } from "@/components/sprint/charts";
-import { Section, SprintGate, SprintHeader, TableWrap, TD, TDR, TH, THR } from "@/components/sprint/SprintFrame";
+import { strategyGloss } from "@/lib/format/sprint-strategy";
+import { BarChart, LabeledBars } from "@/components/sprint/charts";
+import { Fact, Section, SprintGate, SprintHeader, TableWrap, TD, TDR, TH, THR } from "@/components/sprint/SprintFrame";
 import { Txt, Val } from "@/components/sprint/Value";
 
 export const dynamic = "force-dynamic";
@@ -62,23 +68,38 @@ export default async function StrategyPage() {
       ) : (
         <>
           <Section title="비교 조건">
-            <dl className="flex flex-wrap gap-x-xl gap-y-sm">
-              <div>
-                <dt className="text-caption text-text-secondary">평가 기간</dt>
-                <dd className="text-headline-sm text-text">
-                  <Txt text={st.artifact.window?.start} /> ~ <Txt text={st.artifact.window?.end} />
-                </dd>
-              </div>
-              <div>
-                <dt className="text-caption text-text-secondary">예산</dt>
-                <dd className="text-headline-sm text-text">
-                  <Val text={fmtKrw(st.artifact.budget_krw)} />
-                </dd>
-              </div>
+            <dl className="flex flex-wrap gap-x-2xl gap-y-md">
+              <Fact label="평가 기간" strong>
+                <Txt text={fmtStamp(st.artifact.window?.start)} /> ~ <Txt text={fmtStamp(st.artifact.window?.end)} />
+              </Fact>
+              <Fact label="예산" strong>
+                <Val text={fmtKrw(st.artifact.budget_krw)} />
+              </Fact>
             </dl>
           </Section>
 
-          <Section title="전략 비교표" note="매출은 순매출(할인 후, 배송비 제외), 공헌이익은 원가·마케팅 비용 차감 후 값입니다 (DR-101).">
+          <Section
+            title="증분이익 (vs S1)"
+            note={
+              (anyFallback
+                ? "0 선 왼쪽은 S1 보다 손해입니다. ⚠ 실측 공헌이익이 없는 전략은 증분이익이 계산 불가입니다. 표의 '방향 확인용' 값은 Δ(매출 − 마케팅 비용)으로 원가(COGS)를 빼지 않아 증분이익이 아니며 막대에 그리지 않습니다 (이슈 #169)."
+                : "0 선 왼쪽은 S1 보다 손해입니다.") +
+                " 전략 이름 아래 문장은 src/decision/strategies.py 의 정의를 풀어 쓴 설명입니다(결과 파일의 값이 아닙니다)." +
+                legacyNote
+            }
+          >
+            <LabeledBars
+              ariaLabel="전략별 S1 대비 증분이익"
+              rows={rows.map((s) => {
+                const v = profitShown(s);
+                return { key: s.id, title: label(s), sub: strategyGloss(s.id), value: isNum(v) ? v : null, display: fmtKrw(v, true) };
+              })}
+            />
+          </Section>
+          <Section
+            title="전략 비교표"
+            note={`매출은 순매출(할인 후, 배송비 제외), 공헌이익은 원가·마케팅 비용 차감 후 값입니다 (DR-101). 처치 코드 · ${CATE_ARMS.map((t) => `${t} ${armGloss(t)}`).join(" · ")} (config/economic_config.yaml 기준 — 결과 파일에는 코드만 있습니다).`}
+          >
             <TableWrap label="전략 비교표">
               <thead>
                 <tr>
@@ -98,7 +119,7 @@ export default async function StrategyPage() {
                   const mix = Object.entries(s.treatment_mix ?? {});
                   return (
                     <tr key={s.id}>
-                      <td className={TD}>
+                      <td className={`${TD} whitespace-nowrap`}>
                         <code className="font-mono">{s.id}</code> <Txt text={s.name} />
                       </td>
                       <td className={TDR}>
@@ -109,8 +130,9 @@ export default async function StrategyPage() {
                           <span className="text-text-secondary">처치 없음</span>
                         ) : (
                           mix.map(([t, n]) => (
-                            <span key={t} className="block whitespace-nowrap">
-                              {t} <Val text={fmtInt(n)} />
+                            <span key={t} className="flex justify-between gap-md whitespace-nowrap">
+                              <span>{t}</span>
+                              <Val text={fmtInt(n)} />
                             </span>
                           ))
                         )}
@@ -145,7 +167,7 @@ export default async function StrategyPage() {
                         <Val text={fmtDec(roiShown(s), 2)} />
                         {roiWhy(s) === null ? null : (
                           // 사유 문장은 길어서 표를 밀어낸다 — 칸에는 안내만 두고 전문은 아래 「ROI」 절의 사유 표에 싣는다.
-                          <span className="block text-caption text-text-secondary">사유는 아래 ROI 절</span>
+                          <span className="block text-body-sm text-text-secondary">사유는 아래 ROI 절</span>
                         )}
                       </td>
                     </tr>
@@ -155,64 +177,46 @@ export default async function StrategyPage() {
             </TableWrap>
           </Section>
 
-          <div className="flex flex-col gap-base">
-            <Section
-              title="증분이익 (vs S1)"
-              note={
-                (anyFallback
-                  ? "0 선 왼쪽은 S1 보다 손해입니다. ⚠ 실측 공헌이익이 없는 전략은 증분이익이 계산 불가입니다. 표의 '방향 확인용' 값은 Δ(매출 − 마케팅 비용)으로 원가(COGS)를 빼지 않아 증분이익이 아니며 막대에 그리지 않습니다 (이슈 #169)."
-                  : "0 선 왼쪽은 S1 보다 손해입니다.") + legacyNote
-              }
-            >
-              <BarChart
-                ariaLabel="전략별 S1 대비 증분이익"
-                rows={rows.map((s) => {
-                  const v = profitShown(s);
-                  return { key: s.id, label: label(s), emphasis: true, value: isNum(v) ? v : null, display: fmtKrw(v, true) };
-                })}
-              />
-            </Section>
-            <Section
-              title="ROI"
-              note={
-                "파일에 ROI 값이 없는 전략(예: 마케팅 비용이 0 이라 분모가 없는 경우)과 정식 증분이익이 계산 불가인 전략은 0 이 아니라 계산 불가로 표시합니다." +
-                (roiDefinitions.length > 0 ? ` 파일의 ROI 정의 · ${roiDefinitions.join(" / ")}.` : "") +
-                legacyNote
-              }
-            >
-              <BarChart
-                ariaLabel="전략별 ROI"
-                rows={rows.map((s) => {
-                  const v = roiShown(s);
-                  return { key: s.id, label: label(s), emphasis: true, value: isNum(v) ? v : null, display: fmtDec(v, 2) };
-                })}
-              />
-              {anyRoiWhy ? (
-                <TableWrap label="전략별 ROI 계산 불가 사유 표">
-                  <thead>
-                    <tr>
-                      <th className={TH}>전략</th>
-                      <th className={TH}>ROI 를 그리지 않는 사유 (파일의 roi_status · roi_case_note)</th>
+          <Section
+            title="ROI"
+            note={
+              "파일에 ROI 값이 없는 전략(예: 마케팅 비용이 0 이라 분모가 없는 경우)과 정식 증분이익이 계산 불가인 전략은 0 이 아니라 계산 불가로 표시합니다." +
+              (roiDefinitions.length > 0 ? ` 파일의 ROI 정의 · ${roiDefinitions.join(" / ")}.` : "") +
+              legacyNote
+            }
+          >
+            <BarChart
+              ariaLabel="전략별 ROI"
+              rows={rows.map((s) => {
+                const v = roiShown(s);
+                return { key: s.id, label: label(s), emphasis: true, value: isNum(v) ? v : null, display: fmtDec(v, 2) };
+              })}
+            />
+            {anyRoiWhy ? (
+              <TableWrap label="전략별 ROI 계산 불가 사유 표">
+                <thead>
+                  <tr>
+                    <th className={TH}>전략</th>
+                    <th className={TH}>ROI 를 그리지 않는 사유 (파일의 roi_status · roi_case_note)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((s) => (
+                    <tr key={s.id}>
+                      <td className={TD}>{label(s)}</td>
+                      <td className={TD}>
+                        {isNum(roiShown(s)) ? (
+                          <span className="text-text-secondary">해당 없음 — ROI 값이 있습니다</span>
+                        ) : (
+                          <Txt text={roiWhy(s)} />
+                        )}
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {rows.map((s) => (
-                      <tr key={s.id}>
-                        <td className={TD}>{label(s)}</td>
-                        <td className={TD}>
-                          {isNum(roiShown(s)) ? (
-                            <span className="text-text-secondary">해당 없음 — ROI 값이 있습니다</span>
-                          ) : (
-                            <Txt text={roiWhy(s)} />
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </TableWrap>
-              ) : null}
-            </Section>
-          </div>
+                  ))}
+                </tbody>
+              </TableWrap>
+            ) : null}
+          </Section>
         </>
       )}
     </div>

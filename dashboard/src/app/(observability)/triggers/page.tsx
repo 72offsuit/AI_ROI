@@ -112,7 +112,7 @@ export default async function TriggersPage() {
         <ArtifactGate result={result} />
       )}
 
-      <section aria-label="트리거 요약" className="rounded-lg border border-border px-base py-lg">
+      <section aria-label="트리거 요약" className="rounded-lg border border-border bg-surface px-base py-lg">
         <StateChip state="planned" label="PRD §71 트리거 5종 · C1 작동 0종" />
         <p className="mt-sm text-body-sm text-text">
           5종 전부가 <strong>변화</strong>(↑ / ↓)를 전제합니다. 변화에는 비교 기준이 필요하고 C1

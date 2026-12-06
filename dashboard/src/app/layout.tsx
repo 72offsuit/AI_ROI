@@ -1,7 +1,7 @@
 /**
- * Root shell: sidebar + header + provenance bar.
+ * Root shell: sidebar + main column.
  *
- * Every observability route renders inside this. Two things are set here on purpose:
+ * Every route renders inside this. Three things are set here on purpose:
  *
  *   - Pretendard is loaded as a local variable font exposed through
  *     `--font-pretendard`, which is the variable the generated tokens reference.
@@ -11,6 +11,12 @@
  *   - `adjustFontFallback: false` because Next's metric-adjusted fallback shifts the
  *     layout between fallback and Pretendard, and a dashboard whose job is comparing
  *     numbers must not move under the reader (CLS).
+ *   - ★ The sidebar stays put (2026-12-06). From 1024px up it is `position: sticky` at the
+ *     viewport height with its own scroll, and the document itself scrolls the main column —
+ *     no nested scroll container, so keyboard scrolling, in-page anchors and the skip link
+ *     behave exactly as before. Below 1024px the sidebar is an ordinary block above the content.
+ *     The page ground is `surface-muted` and every content block is a `surface` card: the
+ *     white-on-white version gave sections no edge to read against.
  */
 import type { Metadata } from "next";
 import Image from "next/image";
@@ -45,14 +51,14 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         >
           본문으로 건너뛰기
         </a>
-        <div className="flex min-h-full">
+        <div className="flex min-h-dvh flex-col lg:flex-row">
           <Sidebar />
-          <div className="min-w-0 flex-1">
-            <main id="main" className="mx-auto max-w-(--container-dashboard-max) px-base py-lg lg:px-page-gutter">
+          <div className="flex min-w-0 flex-1 flex-col">
+            <main id="main" className="mx-auto w-full max-w-(--obs-content-max) flex-1 px-base pb-2xl pt-lg lg:px-page-gutter lg:pt-xl">
               {children}
             </main>
             {/* Team logo slot. Swap public/brand/team-logo.svg for the Figma export. */}
-            <footer className="mx-auto flex max-w-(--container-dashboard-max) items-center gap-sm border-t border-border px-base py-md lg:px-page-gutter">
+            <footer className="mx-auto flex w-full max-w-(--obs-content-max) items-center gap-sm border-t border-border px-base py-md lg:px-page-gutter">
               <Image src="/brand/team-logo.svg" alt="팀 로고" width={95} height={24} unoptimized className="h-6 w-auto" />
               <span className="text-caption text-text-secondary">72offsuit · AI 리텐션 ROI</span>
             </footer>

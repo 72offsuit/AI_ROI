@@ -50,13 +50,13 @@ export default async function IngestionPage() {
           {/* Commerce is always the left/first column, even when it is empty (S-1, S-6).
               Each source is its own landmark region so a screen reader user can jump
               between them and always knows which source they are inside. */}
-          <section aria-label="커머스 실측" className="rounded-lg border border-border p-base">
+          <section aria-label="커머스 실측" className="rounded-lg border border-border bg-surface p-base">
             <SourceBadge source="commerce" />
             <div className="mt-sm">
               <ConnectionState link={report.sources.commerce} />
             </div>
           </section>
-          <section aria-label="시뮬레이터 생성" className="rounded-lg border border-border p-base">
+          <section aria-label="시뮬레이터 생성" className="rounded-lg border border-border bg-surface p-base">
             <SourceBadge source="simulator" />
             <div className="mt-sm">
               <ConnectionState link={report.sources.simulator} />
@@ -153,7 +153,7 @@ export default async function IngestionPage() {
 
 function Card({ name, metric }: { name: string; metric: Parameters<typeof MetricCell>[0]["metric"] }) {
   return (
-    <div className="rounded-lg border border-border p-base">
+    <div className="rounded-lg border border-border bg-surface p-base">
       <MetricCell name={name} metric={metric} />
     </div>
   );
@@ -162,7 +162,7 @@ function Card({ name, metric }: { name: string; metric: Parameters<typeof Metric
 /** Collection health is the one layer where a `combined` value is contract-legal. */
 function SplitCard({ name, split }: { name: string; split: SourceSplit }) {
   return (
-    <div className="rounded-lg border border-border p-base">
+    <div className="rounded-lg border border-border bg-surface p-base">
       <p className="text-label-md text-text">{name}</p>
       <div className="mt-sm flex flex-col gap-sm">
         <div>

@@ -16,7 +16,7 @@
  * is ever printed.
  */
 import { isNum } from "@/lib/format/sprint";
-import { UNCOMPUTABLE_TEXT } from "./Value";
+import { UNCOMPUTABLE_TEXT, Val } from "./Value";
 
 const INK = "var(--ds-colors-text)";
 const INK_2 = "var(--ds-colors-text-secondary)";
@@ -24,12 +24,12 @@ const GRID = "var(--ds-colors-border)";
 const PRIMARY = "var(--ds-colors-primary)";
 const ABSENT = "var(--obs-absent-ink)";
 
-const W = 760;
-const LABEL_W = 230;
-const VALUE_W = 120;
+const W = 840;
+const LABEL_W = 250;
+const VALUE_W = 140;
 const PAD = 12;
-const ROW_H = 30;
-const BAR_H = 14;
+const ROW_H = 38;
+const BAR_H = 18;
 
 export interface BarRow {
   key: string;
@@ -83,10 +83,10 @@ export function BarChart({
   const H = rows.length * ROW_H + 24;
 
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="w-full max-w-[760px]" role="img" aria-label={ariaLabel}>
+    <svg viewBox={`0 0 ${W} ${H}`} className="w-full max-w-[840px]" role="img" aria-label={ariaLabel}>
       {/* recessive axis: zero line + domain ends */}
       <line x1={zero} x2={zero} y1={0} y2={rows.length * ROW_H} stroke={GRID} strokeWidth={1} />
-      <text x={plotX} y={H - 6} fontSize={11} fill={INK_2}>
+      <text x={plotX} y={H - 6} fontSize={12} fill={INK_2}>
         {d0 === 0 ? "0" : ""}
       </text>
       {rows.map((r, i) => {
@@ -95,7 +95,7 @@ export function BarChart({
         return (
           <g key={r.key}>
             <title>{`${r.label}: ${r.display === null ? UNCOMPUTABLE_TEXT : r.display}`}</title>
-            <text x={LABEL_W} y={cy + 4} fontSize={13} textAnchor="end" fill={INK}>
+            <text x={LABEL_W} y={cy + 5} fontSize={14} textAnchor="end" fill={INK}>
               {r.label}
             </text>
             {has ? (
@@ -117,14 +117,14 @@ export function BarChart({
                 ) : null}
               </>
             ) : (
-              <text x={plotX + 4} y={cy + 4} fontSize={13} fill={ABSENT}>
+              <text x={plotX + 4} y={cy + 5} fontSize={14} fill={ABSENT}>
                 {UNCOMPUTABLE_TEXT}
               </text>
             )}
             <text
               x={W - PAD}
-              y={cy + 4}
-              fontSize={13}
+              y={cy + 5}
+              fontSize={14}
               textAnchor="end"
               style={{ fill: r.display === null ? ABSENT : INK, fontVariantNumeric: "tabular-nums" }}
             >
@@ -134,6 +134,68 @@ export function BarChart({
         );
       })}
     </svg>
+  );
+}
+
+export interface LabeledBarRow {
+  key: string;
+  /** The row's name as the file wrote it, e.g. "S3 Churn + Uplift". */
+  title: string;
+  /** One plain sentence under the name, or null. */
+  sub: string | null;
+  value: number | null;
+  /** Already formatted text for the value column; `null` → "계산 불가". */
+  display: string | null;
+}
+
+/**
+ * Zero-anchored bars whose rows carry a name AND a sentence — the lead chart of a screen, where
+ * the reader has to learn what each row is before the bar means anything.
+ *
+ * Same rules as `BarChart` (DG-19): a `null` is the words "계산 불가" in the bar's place, never a
+ * zero-length bar; the scale always includes zero; a measured 0 is a 2px mark on the zero line.
+ * Written as HTML rows rather than SVG so the sentence wraps and the value is real text at
+ * reading size. The bar is decoration (`aria-hidden`) — the number next to it is the value.
+ */
+export function LabeledBars({ rows, ariaLabel }: { rows: LabeledBarRow[]; ariaLabel: string }) {
+  const present: number[] = [];
+  for (const r of rows) {
+    if (!isNum(r.value)) continue;
+    present.push(r.value);
+  }
+  const [d0, d1] = extent(present.length > 0 ? present : [0, 1], [0]);
+  const pct = (v: number) => ((Math.min(Math.max(v, d0), d1) - d0) / (d1 - d0)) * 100;
+  const zero = pct(0);
+  return (
+    <ul aria-label={ariaLabel} className="flex flex-col">
+      {rows.map((r) => {
+        const has = isNum(r.value);
+        const at = has ? pct(r.value as number) : zero;
+        return (
+          <li
+            key={r.key}
+            className="grid grid-cols-1 items-center gap-x-lg gap-y-sm border-t border-border py-md first:border-t-0 md:grid-cols-[minmax(0,24rem)_minmax(8rem,1fr)_10rem]"
+          >
+            <div className="min-w-0">
+              <p className="text-label-md text-text">{r.title}</p>
+              {r.sub === null ? null : <p className="mt-xs text-body-sm text-text-secondary">{r.sub}</p>}
+            </div>
+            <div className="relative h-8" aria-hidden="true">
+              <span className="absolute inset-y-0 w-px bg-border-control" style={{ left: `${zero}%` }} />
+              {has ? (
+                <span
+                  className="absolute inset-y-1 rounded-sm bg-primary"
+                  style={{ left: `${Math.min(zero, at)}%`, width: `max(2px, ${Math.abs(at - zero)}%)` }}
+                />
+              ) : null}
+            </div>
+            <p className="text-headline-sm md:text-right">
+              <Val text={r.display} />
+            </p>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -160,9 +222,9 @@ export function IntervalChart({ rows, ariaLabel }: { rows: IntervalRow[]; ariaLa
   const H = rows.length * ROW_H + 24;
 
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="w-full max-w-[760px]" role="img" aria-label={ariaLabel}>
+    <svg viewBox={`0 0 ${W} ${H}`} className="w-full max-w-[840px]" role="img" aria-label={ariaLabel}>
       <line x1={zero} x2={zero} y1={0} y2={rows.length * ROW_H} stroke={INK_2} strokeWidth={1} strokeDasharray="3 3" />
-      <text x={zero} y={H - 6} fontSize={11} textAnchor="middle" fill={INK_2}>
+      <text x={zero} y={H - 6} fontSize={12} textAnchor="middle" fill={INK_2}>
         0 (효과 없음)
       </text>
       {rows.map((r, i) => {
@@ -172,7 +234,7 @@ export function IntervalChart({ rows, ariaLabel }: { rows: IntervalRow[]; ariaLa
         return (
           <g key={r.key}>
             <title>{`${r.label}: ${r.display === null ? UNCOMPUTABLE_TEXT : r.display}`}</title>
-            <text x={LABEL_W} y={cy + 4} fontSize={13} textAnchor="end" fill={INK}>
+            <text x={LABEL_W} y={cy + 5} fontSize={14} textAnchor="end" fill={INK}>
               {r.label}
             </text>
             {ci ? (
@@ -185,14 +247,14 @@ export function IntervalChart({ rows, ariaLabel }: { rows: IntervalRow[]; ariaLa
             {ok ? (
               <circle cx={x(r.value as number)} cy={cy} r={5} style={{ fill: PRIMARY, stroke: "var(--ds-colors-surface)", strokeWidth: 2 }} />
             ) : (
-              <text x={plotX + 4} y={cy + 4} fontSize={13} fill={ABSENT}>
+              <text x={plotX + 4} y={cy + 5} fontSize={14} fill={ABSENT}>
                 {UNCOMPUTABLE_TEXT}
               </text>
             )}
             <text
               x={W - PAD}
-              y={cy + 4}
-              fontSize={13}
+              y={cy + 5}
+              fontSize={14}
               textAnchor="end"
               style={{ fill: r.display === null ? ABSENT : INK, fontVariantNumeric: "tabular-nums" }}
             >

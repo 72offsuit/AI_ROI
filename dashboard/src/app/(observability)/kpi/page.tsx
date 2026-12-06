@@ -83,7 +83,7 @@ export default async function KpiPage() {
             ) : (
               <ul className="mt-md flex flex-col gap-base">
                 {metrics.map((metric) => (
-                  <li key={metric.name} className="rounded-lg border border-border p-base">
+                  <li key={metric.name} className="rounded-lg border border-border bg-surface p-base">
                     <MetricRow metric={metric} />
                   </li>
                 ))}
@@ -110,7 +110,7 @@ function HeadlineScene({ report }: { report: KpiReport }) {
   const profit = report.metrics.find((metric) => metric.name === "contribution_profit");
   if (revenue === undefined || profit === undefined) {
     return (
-      <section className="rounded-lg border border-border px-base py-lg">
+      <section className="rounded-lg border border-border bg-surface px-base py-lg">
         <StateChip state="planned" label="대표 장면을 그릴 수 없습니다" />
         <p className="mt-sm text-body-sm text-text">
           이 게시물에는 <code>revenue</code> 또는 <code>contribution_profit</code> 가 없습니다.
@@ -192,7 +192,7 @@ function Summary({ report }: { report: KpiReport }) {
   const mismatch = s.total !== breakdown;
 
   return (
-    <section aria-label="지표 집계" className="rounded-lg border border-border px-base py-md">
+    <section aria-label="지표 집계" className="rounded-lg border border-border bg-surface px-base py-md">
       <dl className="grid grid-cols-3 gap-sm md:grid-cols-6">
         {cells.map(([label, count]) => (
           <div key={label}>

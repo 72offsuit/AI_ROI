@@ -65,7 +65,7 @@ export default async function IndexPage() {
       <NoticeBar notices={index.notices} />
 
       {index.publish_result === "ok" ? null : (
-        <section className="rounded-lg border border-border px-base py-md">
+        <section className="rounded-lg border border-border bg-surface px-base py-md">
           <StateChip
             state={index.publish_result === "partial" ? "gap" : "violation"}
             label={`게시 결과 · ${index.publish_result}`}
@@ -83,7 +83,7 @@ export default async function IndexPage() {
             const entry = statusOf(view.artifact);
             const published = entry !== undefined && entry.status === "published";
             return (
-              <li key={key} className="rounded-lg border border-border p-base">
+              <li key={key} className="rounded-lg border border-border bg-surface p-base">
                 {IMPLEMENTED.has(view.route) ? (
                   <Link href={view.route} className="text-headline-sm text-primary underline">
                     {view.title}
@@ -128,7 +128,7 @@ export default async function IndexPage() {
           {/* Screens drawn without an artifact. Listed from index.static_views so the
               exception to the 1:1 view/artifact rule is explicit, not implicit. */}
           {(index.static_views === undefined ? [] : index.static_views).map((view) => (
-            <li key={view.route} className="rounded-lg border border-border p-base">
+            <li key={view.route} className="rounded-lg border border-border bg-surface p-base">
               <Link href={view.route} className="text-headline-sm text-primary underline">
                 {view.title}
               </Link>
