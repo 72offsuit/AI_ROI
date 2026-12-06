@@ -239,6 +239,174 @@ class TestHeadlinePriority(unittest.TestCase):
             with self.subTest(code=code):
                 self.assertTrue(pub._headline_detail(code, self.EMPTY).strip())
 
+    # ── #352 — 봉인 대조 미실행은 ALL_CLEAR 가 아니다 ─────────────────────────
+
+    def test_freeze_not_run_is_checks_not_run_not_all_clear(self) -> None:
+        code = pub.choose_headline_code(
+            self.EMPTY, events_ingested={"status": "ok", "value": 10}, freeze_not_run=True,
+        )
+        self.assertEqual("CHECKS_NOT_RUN", code)
+        self.assertEqual("attention", pub.headline_level(code))
+
+    def test_higher_codes_outrank_freeze_not_run(self) -> None:
+        """순위는 기존 CHECKS_NOT_RUN 자리 그대로다 — 위 코드가 겹치면 위가 이긴다."""
+        cases = {
+            "CONTRACT_VIOLATION": (dict(self.EMPTY), {"contract_violation": True}),
+            "FREEZE_MISMATCH": (dict(self.EMPTY, freeze_mismatch=1), {}),
+            "QUALITY_VIOLATION": (dict(self.EMPTY, quality_violations=1), {}),
+            "REJECTED_EVENTS": (dict(self.EMPTY, rejected_events=1), {}),
+            "SINK_EMPTY": (
+                dict(self.EMPTY), {"events_ingested": {"status": "ok", "value": 0}}),
+        }
+        for expected, (counts, extra) in cases.items():
+            with self.subTest(code=expected):
+                self.assertEqual(
+                    expected,
+                    pub.choose_headline_code(counts, freeze_not_run=True, **extra),
+                )
+
+    def test_freeze_not_run_outranks_metrics_unavailable(self) -> None:
+        self.assertEqual(
+            "CHECKS_NOT_RUN",
+            pub.choose_headline_code(
+                dict(self.EMPTY, metrics_unavailable=3),
+                events_ingested={"status": "ok", "value": 10}, freeze_not_run=True,
+            ),
+        )
+
+    def test_detail_names_the_freeze_comparison(self) -> None:
+        detail = pub._headline_detail("CHECKS_NOT_RUN", self.EMPTY, freeze_not_run=True)
+        self.assertIn("봉인 대조를 실행하지 못했다", detail)
+        self.assertIn("verification=not_run", detail)
+        self.assertNotIn("품질 검사", detail, "품질 검사는 0건이다 — 없는 원인을 적지 않는다")
+
+    def test_detail_names_both_causes_when_both_apply(self) -> None:
+        detail = pub._headline_detail(
+            "CHECKS_NOT_RUN", dict(self.EMPTY, checks_not_run=2, checks_blocked=1),
+            freeze_not_run=True,
+        )
+        self.assertIn("품질 검사 2건이 미실행이고 1건이 차단됐다", detail)
+        self.assertIn("봉인 대조를 실행하지 못했다", detail)
+
+    def test_detail_without_freeze_not_run_is_unchanged(self) -> None:
+        self.assertEqual(
+            "품질 검사 2건이 미실행이고 0건이 차단됐다",
+            pub._headline_detail("CHECKS_NOT_RUN", dict(self.EMPTY, checks_not_run=2)),
+        )
+
+
+class TestFreezeNotRunReachesTheIndex(unittest.TestCase):
+    """#352 소비 회귀 — 실제 `fz.verify` · `to_artifact` 가 낸 not_run 이 index 를 ALL_CLEAR 로 두지 않는다.
+
+    봉인 대조만 미실행이고 품질 · 수집 · 지표는 정상인 조합을 만든다. 그래야 다른
+    원인이 아니라 봉인 대조 미실행 때문에 headline 이 바뀌었는지 가를 수 있다.
+    """
+
+    SIM_COMMIT = "0123456789abcdef0123456789abcdef01234567"
+    CONFIG = "config/simulator_config.yaml"
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        # .git 이 없는 배포 복사본을 흉내 낸다 — 시뮬레이터 코드는 대조하지 못한다.
+        self.root = Path(self._tmp.name)
+        (self.root / "config").mkdir()
+        (self.root / self.CONFIG).write_text("k: 1\n", encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def freeze(self, *, simulator_locked: bool) -> dict[str, object]:
+        from src.measurement import freeze as fz
+
+        commit = self.SIM_COMMIT if simulator_locked else None
+        return fz.to_artifact(fz.verify(
+            preconditions=fz.GATE1_PRECONDITIONS,
+            items=fz.lock_items_at_signing(simulator_commit=commit),
+            lock_record={
+                "canonical_files": {self.CONFIG: fz.file_sha256(self.root / self.CONFIG)},
+                "simulator_commit": commit,
+            },
+            repo_root=self.root,
+            lock_record_path=self.root / "gate1_lock.yaml",
+        ))
+
+    def index(self, freeze: dict[str, object]) -> dict[str, object]:
+        """정상인 품질 · 수집 · 지표 본문에 freeze 만 바꿔 끼운 index (봉투 포함)."""
+        from src.measurement import contracts as ct
+
+        body = pub.build_index(
+            artifacts=[{
+                "artifact": "freeze_status",
+                "path": "results/measurement/freeze_status.json",
+                "status": "published", "sha256": "0" * 64, "bytes": 1,
+            }],
+            quality={"checks": [{"status": "pass"}]},
+            kpi_report={"summary": {"unavailable": 0, "not_run": 0}},
+            ingestion={"totals": {
+                "events_ingested": {"combined": {"status": "ok", "value": 10}},
+                "events_rejected": {"status": "ok", "value": 0},
+            }},
+            freeze=freeze,
+            publish_result="ok",
+        )
+        payload = {
+            **ct.envelope(
+                "index", run_id=ct.new_run_id(),
+                provenance=ct.build_provenance(source_root=self.root), notices=[],
+            ),
+            **body,
+        }
+        ct.dump(payload)  # 자기검증 — 계약을 어기면 ContractViolation 이다
+        return payload
+
+    def test_real_not_run_freeze_is_not_all_clear(self) -> None:
+        freeze = self.freeze(simulator_locked=True)
+        self.assertEqual("not_run", freeze["verification"], "전제: 봉인 대조 미실행")
+        self.assertEqual([], freeze["mismatches"])
+        verdict = self.index(freeze)["verdict"]
+        self.assertNotEqual("ALL_CLEAR", verdict["headline_code"])
+        self.assertEqual("CHECKS_NOT_RUN", verdict["headline_code"])
+        self.assertNotEqual("ok", verdict["level"])
+        self.assertIn("봉인 대조를 실행하지 못했다", verdict["headline_detail"])
+        self.assertEqual(0, verdict["counts"]["freeze_mismatch"])
+
+    def test_matching_freeze_stays_all_clear(self) -> None:
+        freeze = self.freeze(simulator_locked=False)
+        self.assertEqual("match", freeze["verification"], "전제: 봉인 대조 일치")
+        verdict = self.index(freeze)["verdict"]
+        self.assertEqual("ALL_CLEAR", verdict["headline_code"])
+        self.assertEqual("ok", verdict["level"])
+
+    def test_not_run_index_passes_the_contract(self) -> None:
+        try:
+            from jsonschema import Draft202012Validator
+            from referencing import Registry, Resource
+        except ImportError:
+            self.skipTest(
+                "BLOCKED: jsonschema 미설치 — 봉인 대조 미실행 index 의 계약 적합성을 "
+                "검증하지 않았다"
+            )
+        contracts = REPO_ROOT / "docs/contracts/measurement-publish/v1"
+        registry = Registry().with_resources(
+            (schema["$id"], Resource.from_contents(schema))
+            for schema in (
+                json.loads(path.read_text(encoding="utf-8"))
+                for path in sorted(contracts.glob("*.schema.json"))
+            )
+        )
+        validator = Draft202012Validator(
+            {"$ref": "https://72offsuit.local/ai-roi/measurement-publish/v1/index.schema.json"},
+            registry=registry,
+        )
+        for name, locked in (("not_run", True), ("match", False)):
+            payload = json.loads(json.dumps(self.index(self.freeze(simulator_locked=locked))))
+            errors = [
+                f"{'/'.join(str(p) for p in e.absolute_path)}: {e.message}"
+                for e in validator.iter_errors(payload)
+            ]
+            with self.subTest(freeze=name):
+                self.assertEqual([], errors, "\n".join(errors[:5]))
+
 
 # ── 수집 리포트 합계 — 두 출처를 합친 입력으로 센다 (#267) ───────────────────
 

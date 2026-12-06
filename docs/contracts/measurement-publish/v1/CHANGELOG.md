@@ -220,10 +220,12 @@ python3 -m unittest discover -s tests
 `verify_core_invariants()` 가 이 객체를 지표로 보고 `value_formatted`·`reason_code`
 를 요구한다. `freeze_status` 가 같은 이유로 같은 이름을 쓴다.
 
-## freeze_status — 시뮬레이터 코드 대조 결과를 싣는다 (이슈 #339, 2026-12-03)
+## freeze_status · index — 시뮬레이터 코드 대조 결과를 싣고 미대조를 통과로 세지 않는다 (이슈 #339 · #352, 2026-12-03 · 12-06)
 
 **스키마 구조 변경 없음.** 필드 · enum · required 는 그대로이고 기존 `verification` 어휘(`match`·`mismatch`·`not_run`)를 쓰는 **의미 변경**이다. `freeze_status.schema.json` 은 **설명 문구만 갱신**했다 — `properties.verification.description`(not_run 이 시뮬레이터 코드를 대조하지 못한 경우도 뜻한다) · `properties.mismatches.description`(`src/simulator: …` 줄이 들어온다). 두 경로는 이미 위 등재 목록에 있어 등재를 늘리지 않았다. 최상위 `description` 은 옛 문구("해시를 대조한 결과") 그대로다.
 
 - 대조 범위는 `src/simulator` 아래 코드다. **Markdown 운영 문서(`AGENTS.md` · `CLAUDE.md` 등, 하위 폴더 포함)는 대조하지 않는다.**
 - LOCKED 시뮬레이터 4종(`CUSTOMER_PERSONA_v1` · `HIDDEN_TRAIT_RULE_v1` · `BEHAVIOR_RULE_v1` · `TREATMENT_RESPONSE_v1`)의 `canonical_files[]` 에 `{"path": "src/simulator", "verification": …}` 칸이 붙는다. 해시 필드는 없다 — 코드는 파일 해시가 아니라 Lock 기록의 `simulator_commit` 과 git 으로 대조한다. LOCKED 시뮬레이터 항목이 없으면 칸이 없다.
 - 최상위 `verification` 이 이 결과를 합친다. 코드가 바뀌었거나, LOCKED 시뮬레이터 항목이 있는데 기록에 `simulator_commit` 이 없으면 `mismatches[]` 에 `src/simulator: …` 한 줄이 붙고 `mismatch` · `overall: violated` 다(`freeze_mismatch` 경보가 이 줄도 센다). 정본 파일은 일치해도 코드를 대조하지 못했으면(git 없음 · 기록 커밋이 저장소에 없음 등) `not_run` 이고 `overall` 은 `partial` 에 머문다 — **통과가 아니다.**
+- `scope_note` 의 "simulator_commit 은 대조하지 않는다"는 서명 시점 문장이고, 이 변경부터 `verify()` 가 대조한다.
+- `index`: 봉인 대조가 미실행(`freeze_status.verification = not_run`)이면 `verdict.headline_code` 는 `ALL_CLEAR` 가 아니라 `CHECKS_NOT_RUN`(level `attention`)이고, `headline_detail` 에 그 사실이 적힌다. 품질 검사 미실행 · 차단이 함께 있으면 둘 다 적는다. 순위 · enum · `counts` 구조 변경 없음 — `index.schema.json` 은 `headline_code` 설명 문구만 갱신했다(#352).
