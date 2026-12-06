@@ -250,19 +250,19 @@ export default async function ChurnPage() {
           <Section title="평가 조건">
             <dl className="grid grid-cols-1 gap-sm md:grid-cols-3">
               <div>
-                <dt className="text-caption text-text-secondary">라벨 정의</dt>
+                <dt className="text-label-md text-text-secondary">라벨 정의</dt>
                 <dd className="text-body-md text-text">
                   <Txt text={churn.artifact.label_def ?? churn.artifact.label} />
                 </dd>
               </div>
               <div>
-                <dt className="text-caption text-text-secondary">표본 수</dt>
+                <dt className="text-label-md text-text-secondary">표본 수</dt>
                 <dd className="text-headline-sm text-text">
                   <Val text={fmtInt(churn.artifact.n)} />
                 </dd>
               </div>
               <div>
-                <dt className="text-caption text-text-secondary">이탈(양성) 비율</dt>
+                <dt className="text-label-md text-text-secondary">이탈(양성) 비율</dt>
                 <dd className="text-headline-sm text-text">
                   <Val
                     text={fmtPct(isNum(churn.artifact.pos_rate) ? churn.artifact.pos_rate : churn.artifact.positive_rate)}
@@ -286,19 +286,19 @@ export default async function ChurnPage() {
             {loaded && !selection ? (
               <dl className="grid grid-cols-1 gap-sm md:grid-cols-2 xl:grid-cols-4">
                 <div>
-                  <dt className="text-caption text-text-secondary">확정 모델</dt>
+                  <dt className="text-label-md text-text-secondary">확정 모델</dt>
                   <dd className="text-headline-sm text-text">
                     <Txt text={churn.artifact.best_proposed ?? fitted?.name} />
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-caption text-text-secondary">모델 출처</dt>
+                  <dt className="text-label-md text-text-secondary">모델 출처</dt>
                   <dd className="text-body-md text-text">
                     <Txt text={churn.artifact.model_source} />
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-caption text-text-secondary">학습 실행</dt>
+                  <dt className="text-label-md text-text-secondary">학습 실행</dt>
                   <dd className="text-body-md text-text">
                     <code className="font-mono">
                       <Txt text={churn.artifact.trained_run} />
@@ -306,7 +306,7 @@ export default async function ChurnPage() {
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-caption text-text-secondary">모델 버전</dt>
+                  <dt className="text-label-md text-text-secondary">모델 버전</dt>
                   <dd className="text-body-md text-text">
                     <code className="font-mono">
                       <Txt text={churn.artifact.model_version} />
@@ -318,19 +318,19 @@ export default async function ChurnPage() {
               <>
                 <dl className="grid grid-cols-1 gap-sm md:grid-cols-3">
                   <div>
-                    <dt className="text-caption text-text-secondary">선택 기준</dt>
+                    <dt className="text-label-md text-text-secondary">선택 기준</dt>
                     <dd className="text-body-md text-text">
                       <Txt text={selection.basis_label} />
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-caption text-text-secondary">확정 모델</dt>
+                    <dt className="text-label-md text-text-secondary">확정 모델</dt>
                     <dd className="text-headline-sm text-text">
                       <Txt text={selection.chosen} />
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-caption text-text-secondary">선택 점수</dt>
+                    <dt className="text-label-md text-text-secondary">선택 점수</dt>
                     <dd className="text-headline-sm text-text">
                       <Val text={fmtDec(selection.chosen_score)} />
                     </dd>
@@ -604,7 +604,7 @@ export default async function ChurnPage() {
                   alt="SHAP 요약 그림 — Feature 별 SHAP 값 분포. 같은 실행이 결과 폴더에 쓴 그림 파일입니다."
                   className="h-auto w-full max-w-[760px] rounded-lg border border-border"
                 />
-                <figcaption className="text-caption text-text-secondary">
+                <figcaption className="text-body-sm text-text-secondary">
                   SHAP 요약 그림 · 파일 <code className="font-mono">{shapImage.path}</code> · 모델 <Txt text={shap?.model} /> ·
                   표본 <Val text={fmtInt(shap?.n_sample)} />
                 </figcaption>
@@ -675,7 +675,7 @@ export default async function ChurnPage() {
             </TableWrap>
             ) : clvFittedState.kind === "ok" ? (
               <>
-                <p className="text-caption text-text-secondary">
+                <p className="text-body-sm text-text-secondary">
                   불러온 모델을 이 실행의 데이터에 그대로 적용한 지표입니다(결과 파일의 fitted_evaluation). 기준선과의
                   비교는 학습 실행(
                   {typeof clv.artifact.trained_run === "string" ? clv.artifact.trained_run : "미표기"})의 결과 파일에

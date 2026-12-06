@@ -122,7 +122,7 @@ export default async function CustomersPage({
         <section className="rounded-lg border border-border bg-surface px-base py-md" aria-live="polite">
           <StateChip state="not_run" label="미생성 · 고객별 파일을 알 수 없습니다" />
           <p className="mt-sm text-body-sm text-text">{segProblem}</p>
-          <p className="mt-xs text-caption text-text-secondary">
+          <p className="mt-xs text-body-sm text-text-secondary">
             이 화면은 segments.json 이 이름을 적은 고객별 파일만 읽습니다. 값을 0 으로 채우지 않고 화면을 비워 둡니다.
           </p>
         </section>
@@ -337,13 +337,13 @@ export default async function CustomersPage({
       <Section title="파일의 설명">
         <dl className="flex flex-col gap-sm text-body-sm text-text">
           <div>
-            <dt className="text-caption text-text-secondary">segments.json · segments_file.note</dt>
+            <dt className="text-label-md text-text-secondary">segments.json · segments_file.note</dt>
             <dd>
               <Txt text={segRef?.note} />
             </dd>
           </div>
           <div>
-            <dt className="text-caption text-text-secondary">uplift_eval.json · cate_file.note</dt>
+            <dt className="text-label-md text-text-secondary">uplift_eval.json · cate_file.note</dt>
             <dd>
               {uplift.kind === "refused" ? (
                 <span className="text-(--obs-absent-ink)">싣지 않음 — {uplift.why}</span>
@@ -373,7 +373,7 @@ function SummaryRow({
     <tr>
       <td className={TD}>
         {label}
-        {column === null ? null : <code className="block font-mono text-caption text-text-secondary">{column}</code>}
+        {column === null ? null : <code className="block font-mono text-body-sm text-text-secondary">{column}</code>}
       </td>
       <td className={TDR}>{children}</td>
     </tr>
@@ -450,7 +450,7 @@ function CustomerCard({
         <p className="text-body-sm text-text">
           고객 ID <code className="font-mono">{row.customer_id}</code> · 4분면 <Txt text={quadrant} className="font-mono" />
         </p>
-        <p className="text-caption text-text-secondary">{pickRuleSentence(pick.rule, card.wanted, listSearched)}</p>
+        <p className="text-body-sm text-text-secondary">{pickRuleSentence(pick.rule, card.wanted, listSearched)}</p>
       </div>
 
       <TableWrap label={`${heading} 예측 요약`}>
@@ -493,7 +493,7 @@ function CustomerCard({
           </SummaryRow>
         </tbody>
       </TableWrap>
-      <p className="text-caption text-text-secondary">
+      <p className="text-body-sm text-text-secondary">
         실제 배정: 이 결과 폴더에는 고객별 배정 파일이 없습니다. 위 「후보 처치」는 배정이 아닙니다 — 값이 비어 「계산 불가」인 칸은
         파일에서 빈 칸(결손)이고 0 이 아닙니다.
       </p>
@@ -526,10 +526,10 @@ function CustomerCard({
                 <td className={TD}>
                   {armCell(arm)}
                   {row.uplift_arm === arm ? (
-                    <span className="block text-caption text-text-secondary">예상 효과 최대(uplift_arm)</span>
+                    <span className="block text-body-sm text-text-secondary">예상 효과 최대(uplift_arm)</span>
                   ) : null}
                   {row.net_arm === arm ? (
-                    <span className="block text-caption text-text-secondary">순가치 최대 후보(net_arm)</span>
+                    <span className="block text-body-sm text-text-secondary">순가치 최대 후보(net_arm)</span>
                   ) : null}
                 </td>
                 <td className={TDR}>
@@ -597,7 +597,7 @@ function CustomerCard({
               ))}
             </tbody>
           </TableWrap>
-          <p className="text-caption text-text-secondary">
+          <p className="text-body-sm text-text-secondary">
             출처 churn_eval.json · shap_local — 모델 <Txt text={local?.model} className="font-mono" /> · 단위{" "}
             <Txt text={local?.shap_unit} className="font-mono" /> · 이 목록이 적은 떠날 확률 <Val text={fmtPct(explained.churn_proba)} /> ·
             고객마다 상위 <Val text={fmtInt(local?.top_features)} />개만 남겼습니다.

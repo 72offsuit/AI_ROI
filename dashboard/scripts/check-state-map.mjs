@@ -22,7 +22,8 @@ import {
   actionFor,
   formatMetricValue,
 } from "../src/lib/format/metric.ts";
-import { fmtId, fmtPp, fmtSigned, outcomeName } from "../src/lib/format/sprint.ts";
+import { fmtId, fmtPp, fmtSigned, fmtStamp, outcomeName } from "../src/lib/format/sprint.ts";
+import { strategyGloss } from "../src/lib/format/sprint-strategy.ts";
 import { readFileSync } from "node:fs";
 
 import {
@@ -867,6 +868,100 @@ ok("later cycle: overview notice, verdict banner, triggers and action lines say 
     assert.match(line, /^조치: /); // V-8 — 빈칸이 아니다
     assert.match(line, /스프린트 결과/, `${code} 조치 줄이 결과가 있는 화면을 가리키지 않는다: ${line}`);
   }
+});
+
+/* ── Readability pass (2026-12-06) ──────────────────────────────────────────
+ * The shell, the timestamps and the strategy sentences changed how the screens read, not what they
+ * say. These pin the parts that could quietly start saying something: a formatted time must still be
+ * the file's own digits, a gloss must never stand in for a file value, and the fixed sidebar must not
+ * trap the page's scroll. */
+ok("fmtStamp: the digits are the file's own — no timezone conversion; a midnight boundary shows the day", () => {
+  assert.equal(fmtStamp("2026-12-03T16:08:53.079+09:00"), "2026-12-03 16:08 KST");
+  assert.equal(fmtStamp("2025-12-21T00:00:00+09:00"), "2025-12-21");
+  assert.equal(fmtStamp("2026-02-01T00:00:00"), "2026-02-01");
+  assert.equal(fmtStamp("2026-02-01T00:00:00Z"), "2026-02-01 UTC"); // 다른 시간대의 자정은 시간대를 남긴다
+  assert.equal(fmtStamp("2026-12-03T07:08:53Z"), "2026-12-03 07:08 UTC");
+  assert.equal(fmtStamp("2026-12-03T16:08:53-05:00"), "2026-12-03 16:08 UTC-05:00");
+  assert.equal(fmtStamp("2026-12-03T16:08"), "2026-12-03 16:08");
+  assert.equal(fmtStamp("2026-12-03T00:00:01+09:00"), "2026-12-03 00:00 KST"); // 자정 1초 뒤는 자정이 아니다
+});
+ok("fmtStamp: anything that is not a timestamp is shown as written; an absence stays an absence", () => {
+  assert.equal(fmtStamp("2026-12-03"), "2026-12-03");
+  assert.equal(fmtStamp("어제"), "어제");
+  assert.equal(fmtStamp("2026-13-45T99:99:99+09:00"), "2026-13-45 99:99 KST"); // 값을 고치거나 판정하지 않는다 — 적힌 숫자 그대로
+  for (const v of [null, undefined, "", "   ", 20261203, {}, []]) assert.equal(fmtStamp(v), null, String(v));
+});
+ok("fmtStamp: the header, the overview and the comparison period use it (wiring)", () => {
+  const frame = readFileSync(new URL("../src/components/sprint/SprintFrame.tsx", import.meta.url), "utf8");
+  assert.ok(frame.includes("fmtStamp(header.generated_at)"), "화면 머리의 생성 시각이 fmtStamp 를 쓰지 않는다");
+  const overview = readFileSync(new URL("../src/app/(sprint)/sprint/page.tsx", import.meta.url), "utf8");
+  assert.ok(overview.includes("fmtStamp(meta.artifact.generated_at)"), "개요의 생성 시각이 fmtStamp 를 쓰지 않는다");
+  const strategy = readFileSync(new URL("../src/app/(sprint)/sprint/strategy/page.tsx", import.meta.url), "utf8");
+  assert.ok(strategy.includes("fmtStamp(st.artifact.window?.start)") && strategy.includes("fmtStamp(st.artifact.window?.end)"));
+});
+ok("strategy gloss: the seven listed ids have a sentence; nothing else does, inherited keys included", () => {
+  for (const id of ["S0", "S1", "S2", "S3", "S4", "S5", "S6"]) {
+    const line = strategyGloss(id);
+    assert.equal(typeof line, "string", id);
+    assert.ok(line.length > 0 && !/\d{2,}\s*원|%/.test(line.replace("28~90일", "")), `${id} 설명에 결과처럼 읽히는 수치가 있다: ${line}`);
+  }
+  for (const v of ["S7", "s1", "", " S1", null, undefined, 1, "constructor", "__proto__", "toString"]) {
+    assert.equal(strategyGloss(v), null, String(v));
+  }
+});
+ok("strategy gloss: a sentence promises no more than the code does — approximation, the two costs, who is left out", () => {
+  const s5 = strategyGloss("S5");
+  // 탐욕 근사다(optimize.py) — 「합이 가장 커지도록」처럼 최적을 약속하지 않는다
+  assert.ok(s5.includes("근사") && s5.includes("보장하지 않습니다"), "S5 설명에 근사라는 단서가 없다");
+  assert.ok(!s5.includes("가장 커지도록"), "S5 설명이 최적 배정을 약속한다");
+  // 고를 때 빼는 비용(1판 계획 단가 · 2판 예상 비용)과 예산에서 차감하는 비용(늘 계획 단가)을 갈라 적는다(DR-274)
+  assert.ok(s5.includes("고를 때 빼는 비용") && s5.includes("예상 비용") && s5.includes("예산에서 차감하는 비용"), "S5 설명이 두 비용을 가르지 않는다");
+  assert.ok(!s5.includes("S4 와 같은"), "S5 설명이 S4 의 비용 기준에 기대어 있다");
+  assert.ok(strategyGloss("S3").includes("0 이하인 고객은 뺍니다"), "S3 설명에 제외 조건이 없다");
+  const s6 = strategyGloss("S6");
+  assert.ok(s6.includes("점수가 없는 고객") && s6.includes("T3"), "S6 설명에 점수 결손 고객의 처치가 없다");
+  assert.ok(s6.includes("모두 손해로 예측돼도 보냅니다"), "S6 설명에 「보낼지는 규칙이 정한다」가 없다");
+});
+ok("strategy screen: the sentence sits next to the file's id and name, and says it is not a file value", () => {
+  const page = readFileSync(new URL("../src/app/(sprint)/sprint/strategy/page.tsx", import.meta.url), "utf8");
+  assert.ok(page.includes("title: label(s), sub: strategyGloss(s.id)"), "막대 줄이 파일의 이름 없이 설명만 싣는다");
+  assert.ok(page.includes('<code className="font-mono">{s.id}</code> <Txt text={s.name} />'), "비교표가 파일의 id · 이름을 그리지 않는다");
+  assert.ok(page.includes("결과 파일의 값이 아닙니다"), "설명 문장의 출처 고지가 없다");
+  const chart = page.indexOf('title="증분이익 (vs S1)"');
+  const table = page.indexOf('title="전략 비교표"');
+  const roi = page.indexOf('title="ROI"');
+  assert.ok(chart > 0 && chart < table && table < roi, "읽는 순서가 비교 조건 → 증분이익 → 비교표 → ROI 가 아니다");
+});
+ok("LabeledBars: a missing value is never a zero-length bar, and every row is drawn", () => {
+  const src = readFileSync(new URL("../src/components/sprint/charts.tsx", import.meta.url), "utf8");
+  const body = src.slice(src.indexOf("export function LabeledBars("), src.indexOf("export interface IntervalRow"));
+  assert.ok(body.includes("if (!isNum(r.value)) continue;"), "눈금 범위에 결손이 섞인다");
+  assert.ok(/\{has \? \(\s*<span[\s\S]*?bg-primary[\s\S]*?\) : null\}/.test(body), "값이 없는 줄에도 막대를 그린다");
+  assert.ok(body.includes("<Val text={r.display} />"), "값 칸이 Val 을 거치지 않는다 — null 이 「계산 불가」로 보이지 않는다");
+  assert.ok(body.includes("rows.map((r) =>") && !/rows\s*\.filter\(/.test(body), "줄을 걸러서 그린다");
+});
+ok("shell: the sidebar stays put from 1024px, the document still scrolls, and the width token exists", () => {
+  const sidebar = codeOnly("../src/components/Sidebar.tsx");
+  for (const cls of ["lg:sticky", "lg:top-0", "lg:h-dvh", "lg:overflow-y-auto", "lg:w-(--spacing-dashboard-sidebar)"]) {
+    assert.ok(sidebar.includes(cls), `사이드바에 ${cls} 가 없다`);
+  }
+  const tokens = readFileSync(new URL("../src/styles/tokens.generated.css", import.meta.url), "utf8");
+  assert.ok(tokens.includes("--spacing-dashboard-sidebar:"), "사이드바 폭 토큰이 생성물에 없다 — 없는 변수는 폭을 조용히 auto 로 만든다");
+  const layout = codeOnly("../src/app/layout.tsx");
+  assert.ok(!/overflow-(?:y-)?(?:auto|scroll|hidden)/.test(layout), "본문 열이 따로 스크롤한다 — 문서 스크롤 · 건너뛰기 링크 · 앵커가 달라진다");
+  assert.ok(layout.includes('href="#main"') && layout.includes('id="main"'), "본문으로 건너뛰기 링크가 끊겼다");
+});
+ok("shell: the current screen is marked by aria-current, weight and tint together — never colour alone", () => {
+  const nav = codeOnly("../src/components/NavLink.tsx");
+  assert.ok(nav.includes('aria-current={current ? "page" : undefined}'), "현재 화면에 aria-current 가 없다");
+  assert.ok(nav.includes("usePathname() === href"), "현재 화면 판정이 주소의 정확한 일치가 아니다");
+  const on = /current \? "([^"]*)" : "([^"]*)"/.exec(nav);
+  assert.ok(on !== null, "현재 화면과 나머지의 모양을 한 식에서 가르지 않는다");
+  assert.ok(on[1].includes("font-semibold") && on[1].includes("bg-surface-selected"), "현재 화면 표시가 굵기 + 면이 아니다");
+  assert.ok(!on[2].includes("font-semibold") && !on[2].includes("bg-surface-selected"), "현재 화면이 아닌 줄이 같은 표시를 쓴다");
+  const sidebar = codeOnly("../src/components/Sidebar.tsx");
+  assert.ok(sidebar.includes("OBSERVABILITY.map(") && sidebar.includes("SPRINT_ROUTES.map("), "사이드바가 두 화면군을 모두 그리지 않는다");
+  assert.equal((sidebar.match(/<NavLink /g) ?? []).length, 2, "사이드바 줄이 NavLink 를 거치지 않는다");
 });
 
 console.log(`\n${passed} assertions passed.`);

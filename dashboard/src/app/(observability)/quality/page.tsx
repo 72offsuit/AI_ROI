@@ -107,7 +107,7 @@ export default async function QualityPage() {
       <ProvenanceBar envelope={report} />
       <NoticeBar notices={report.notices} />
 
-      <section aria-label="게이트 결과" className="rounded-lg border border-border px-base py-lg">
+      <section aria-label="게이트 결과" className="rounded-lg border border-border bg-surface px-base py-lg">
         <StateChip state={gateState} label={gateLabel} />
         <p className="mt-sm text-caption text-text-secondary">
           실린 검사 {String(report.checks.length)}건. 화면은 정본 목록을 상수로 들지 않고 게시물이

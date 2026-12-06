@@ -20,20 +20,53 @@
     color-scheme: light;
   }
 
+  :root {
+    /* Widest the main column's content gets. Past this, lines of explanation run too long to
+       read and a nine-column table gains nothing. A layout length, not a palette entry. */
+    --obs-content-max: 79rem;
+  }
+
   body {
     @apply text-body-md;
     min-height: 100vh;
-    background: var(--ds-colors-background);
+    /* The page ground is the muted surface; every content block sits on it as a `surface`
+       card. Text placed directly on the ground uses `text` or `text-secondary` only —
+       `text-muted` on this ground is 4.89:1 and is reserved for the `planned` state. */
+    background: var(--ds-colors-surface-muted);
     color: var(--ds-colors-text);
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    /* Korean wraps at word boundaries; a syllable left alone on a line reads as a typo. */
+    word-break: keep-all;
+    overflow-wrap: anywhere;
   }
 
   /* Tabular figures everywhere numbers are compared vertically. Without this the
      value column jitters between rows and the em dash stops aligning with digits. */
-  table {
+  table,
+  dd {
     font-variant-numeric: tabular-nums;
   }
+}
+
+/*
+ * Data tables (TableWrap). The header is a band so the eye finds the column names without
+ * reading every row, and the hovered row is tinted so a wide row can be followed across.
+ * Hover only tints — nothing is revealed by it (DG-14).
+ */
+/* A table drawn straight on the page ground (the observability screens) gets the card surface,
+   so its rows read against white like every other block. Tables inside a card are unaffected. */
+main table {
+  background: var(--ds-colors-surface);
+}
+.obs-table thead th {
+  background: var(--ds-colors-surface-muted);
+}
+.obs-table tbody tr:first-child > * {
+  border-top-width: 0;
+}
+.obs-table tbody tr:hover > * {
+  background: var(--ds-colors-surface-muted);
 }
 
 @utility obs-focusable {

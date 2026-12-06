@@ -151,14 +151,14 @@ export default async function UpliftPage() {
       <Section title="배정 규모">
         <dl className="flex flex-wrap gap-x-xl gap-y-sm">
           <div>
-            <dt className="text-caption text-text-secondary">전체 n</dt>
+            <dt className="text-label-md text-text-secondary">전체 n</dt>
             <dd className="text-headline-sm text-text">
               <Val text={fmtInt(a.n)} />
             </dd>
           </div>
           {armCounts.map(([arm, n]) => (
             <div key={arm}>
-              <dt className="text-caption text-text-secondary">{arm}</dt>
+              <dt className="text-label-md text-text-secondary">{arm}</dt>
               <dd className="text-headline-sm text-text">
                 <Val text={fmtInt(n)} />
               </dd>
@@ -317,7 +317,7 @@ export default async function UpliftPage() {
           </TableWrap>
         ) : null}
         {state === "selected" ? (
-          <p className="text-caption text-text-secondary">
+          <p className="text-body-sm text-text-secondary">
             기준 · <Txt text={basisText(a)} />
           </p>
         ) : null}
