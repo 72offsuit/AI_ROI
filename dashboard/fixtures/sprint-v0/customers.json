@@ -1,0 +1,125 @@
+{
+  "mock": true,
+  "note": "손으로 만든 고객 행 — 실제 실행에서 복사한 값이 없다. segments_6plus 는 segments_6plus.csv 의 줄을, cate 는 cate.jsonl 의 줄을 흉내 낸다(파일 순서 = 배열 순서).",
+  "segments_6plus": {
+    "columns": [
+      "customer_id",
+      "segment",
+      "segment_prd_id",
+      "quadrant",
+      "churn_probability",
+      "uplift_score",
+      "uplift_arm",
+      "predicted_clv_12m",
+      "priority_score",
+      "expected_net_value_krw",
+      "net_arm",
+      "signup_tier",
+      "signup_tier_source"
+    ],
+    "rows": [
+      {
+        "customer_id": "M0000002",
+        "segment": "HV_SURE_THING",
+        "segment_prd_id": "S2",
+        "quadrant": "Sure Things",
+        "churn_probability": "0.05",
+        "uplift_score": "-0.02",
+        "uplift_arm": "T4",
+        "predicted_clv_12m": "",
+        "priority_score": "",
+        "expected_net_value_krw": "",
+        "net_arm": "",
+        "signup_tier": "EXISTING",
+        "signup_tier_source": "roster"
+      },
+      {
+        "customer_id": "M0000003",
+        "segment": "LV_PERSUADABLE",
+        "segment_prd_id": "S4",
+        "quadrant": "Persuadables",
+        "churn_probability": "0.81",
+        "uplift_score": "0.19",
+        "uplift_arm": "T2",
+        "predicted_clv_12m": "120000",
+        "priority_score": "22800",
+        "expected_net_value_krw": "2600",
+        "net_arm": "T4",
+        "signup_tier": "EXISTING",
+        "signup_tier_source": "roster"
+      },
+      {
+        "customer_id": "M0000005",
+        "segment": "SLEEPING_DOG",
+        "segment_prd_id": "SD",
+        "quadrant": "Sleeping Dogs",
+        "churn_probability": "0.06",
+        "uplift_score": "-0.11",
+        "uplift_arm": "T4",
+        "predicted_clv_12m": "480000",
+        "priority_score": "-52800",
+        "expected_net_value_krw": "-14000",
+        "net_arm": "T4",
+        "signup_tier": "EXISTING",
+        "signup_tier_source": "roster"
+      },
+      {
+        "customer_id": "M0000007",
+        "segment": "LV_LOST_CAUSE",
+        "segment_prd_id": "S5",
+        "quadrant": "Lost Causes",
+        "churn_probability": "0.84",
+        "uplift_score": "0.01",
+        "uplift_arm": "T1",
+        "predicted_clv_12m": "90000",
+        "priority_score": "900",
+        "expected_net_value_krw": "-2100",
+        "net_arm": "T4",
+        "signup_tier": "EXISTING",
+        "signup_tier_source": "roster"
+      }
+    ]
+  },
+  "cate": [
+    {
+      "customer_id": "M0000003",
+      "t0": "2026-08-20T00:00:00+09:00",
+      "cate_T1": 0.09,
+      "cate_T2": 0.1,
+      "cate_T3": 0.08,
+      "cate_T4": 0.05
+    },
+    {
+      "customer_id": "M0000002",
+      "t0": "2026-10-01T00:00:00+09:00",
+      "cate_T1": -0.03,
+      "cate_T2": -0.02,
+      "cate_T3": -0.04,
+      "cate_T4": -0.02
+    },
+    {
+      "customer_id": "M0000003",
+      "t0": "2026-10-01T00:00:00+09:00",
+      "cate_T1": 0.14,
+      "cate_T2": 0.19,
+      "cate_T3": 0.16,
+      "cate_T4": 0.12
+    },
+    {
+      "customer_id": "M0000005",
+      "t0": "2026-10-01T00:00:00+09:00",
+      "cate_T1": -0.13,
+      "cate_T2": -0.12,
+      "cate_T3": null,
+      "cate_T4": -0.11
+    },
+    {
+      "customer_id": "M0000007",
+      "t0": "2026-10-01T00:00:00+09:00",
+      "cate_T1": 0.01,
+      "cate_T2": 0.0,
+      "cate_T3": 0.01,
+      "cate_T4": 0.0
+    }
+  ]
+}

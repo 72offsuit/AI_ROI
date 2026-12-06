@@ -1252,6 +1252,200 @@ def measured_value(record: Mapping[str, Any] | None, key: str) -> Any:
     return metric.get("value") if metric.get("status") == "ok" else None
 
 
+# ── S5 2판 — 목적식용 예상 비용 (DR-274-s5-expected-cost) ────────────────────────
+
+#: ``--s5-objective-cost`` 의 값. ``planned`` = 1판(목적식 · 예산 모두 계획 단가), ``expected`` = 2판.
+S5_OBJECTIVE_COSTS: tuple[str, ...] = ("planned", "expected")
+#: 예상 비용의 구성요소 — 측정 계층 ``economics`` 의 같은 이름 함수. 캠페인 고정비는 고객 단위가 아니라 뺀다
+#: (계획 단가와 같은 범위). ``shipping_subsidy`` 는 ``marketing_cost`` 에는 없지만 기여이익에서 빠지는 T1 의 비용이다.
+S5_EXPECTED_COST_COMPONENTS: tuple[str, ...] = ("message_cost", "coupon_cost", "shipping_subsidy")
+S5_EXPECTED_COST_DEFINITION = (
+    "예상 비용_t = 이 실행의 t1 탐색 RCT 팔 t 고객의 [t1, t2) 이벤트에서 측정 계층이 계산한 "
+    "(message_cost + coupon_cost + shipping_subsidy) ÷ 팔 t 배정 고객 수. 교환 묶음 없이 계산한다 — "
+    "쿠폰은 coupon_use 가 있는 주문의 처치 단가(D-16), 배송 보조는 T1 이 적용된 무료배송 기준 미달 주문(D-3). "
+    "캠페인 고정비 제외. 추정할 수 없는 팔은 계획 단가를 쓴다(0 으로 채우지 않는다)"
+)
+#: "비용이 0 이었다" 와 "셀 근거가 없었다" 를 가르는 규칙 — 결과 파일에 그대로 싣는다(PR #365 리뷰 1차, DR-274 「규칙 변경 이력」).
+#: 결손 판정은 측정 계층의 공개 계약(스키마의 이벤트 유형 · ``publish.assemble_orders`` 의 주문 조립)까지만 쓴다.
+S5_EXPECTED_COST_FALLBACK_RULES: tuple[str, ...] = (
+    "창 전체 — [t1, t2) 에 읽은 시뮬레이터 경제 이벤트가 0건(이벤트 폴더 · 파일 없음 포함)이면 예상 비용을 만들지 않는다: "
+    "not_run (1판 배정으로 대신하지 않는다)",
+    "팔 — 배정 고객이 0명이면 계획 단가",
+    "팔 — 배정 고객은 있는데 그 고객들의 창 이벤트가 0건이면 계획 단가(비용 0 과 기록 없음을 구분할 수 없다)",
+    "팔 — 같은 창 · 같은 팔에 짝 purchase(조립된 주문)가 없는 coupon_use 가 한 건이라도 있으면 계획 단가"
+    "(주문 조립에서 빠져 쿠폰 비용이 0 으로 계산된다)",
+    "팔 — 구성요소가 계산 불가이거나 값이 음수면 계획 단가",
+    "팔 — 계획 단가로 되돌려야 하는데 계획 단가도 없으면 not_run",
+    "그 밖 — 창에 그 팔의 기록이 있고 비용 이벤트가 없으면 0 원 그대로다(관측된 0)",
+)
+
+
+def economic_events_between(raw_root: Path, start: datetime, end: datetime) -> list[dict[str, object]]:
+    """``raw_root`` 의 경제 이벤트(``economic_events`` 와 같은 조건) 중 ``start ≤ timestamp < end`` 인 것만.
+
+    본선 루트는 t2 까지의 이벤트가 전부 있다(5만 명 실행에서 3천만 행대) — ``sink.read_events`` 로 전량을 dict 로
+    들면 느리다. 날짜 파티션(``events/date=YYYY-MM-DD/``)이 창에 걸치는 parquet 만 읽고, 행을 dict 로 바꾸기 전에
+    유형으로 거른다. 그 배치가 아니면(날짜 폴더가 아니거나 parquet 이 아니면) ``sink.read_events`` 전량 읽기로
+    되돌아간다 — 결과는 같고 느릴 뿐이다. 시각 판정은 이벤트의 ``timestamp`` 로 한다(폴더 이름은 좁히기에만 쓴다).
+    """
+    from src.measurement import sink, timeparse
+
+    def moment(value: object) -> datetime | None:
+        if isinstance(value, datetime):
+            return value
+        if isinstance(value, str) and value:
+            return timeparse.parse_datetime(value)
+        return None
+
+    def keep(event: Mapping[str, object]) -> bool:
+        if not (event.get("event_type") in ECONOMIC_EVENT_TYPES or isinstance(event.get("campaign_id"), str)):
+            return False
+        at = moment(event.get("timestamp"))
+        return at is not None and start <= at < end
+
+    events_dir = Path(raw_root) / "events"
+    files = sorted(events_dir.rglob("part-*"))
+    partitioned = bool(files) and all(
+        path.suffix == ".parquet" and path.parent.parent == events_dir and path.parent.name.startswith("date=")
+        for path in files)
+    if not partitioned:
+        return [event for event in sink.read_events(raw_root) if keep(event)]
+
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    # 폴더 날짜가 어느 시간대 기준이든 놓치지 않게 앞뒤로 하루씩 넓힌다.
+    first = (start.astimezone(KST).date() - timedelta(days=1)).isoformat()
+    last = (end.astimezone(KST).date() + timedelta(days=1)).isoformat()
+    types = pa.array(sorted(ECONOMIC_EVENT_TYPES))
+    out: list[dict[str, object]] = []
+    for path in files:
+        day = path.parent.name[len("date="):]
+        if not first <= day <= last:
+            continue
+        table = pq.read_table(path)
+        mask = pc.is_in(table["event_type"], value_set=types)
+        if "campaign_id" in table.column_names:
+            mask = pc.or_(mask, pc.is_valid(table["campaign_id"]))
+        out.extend(event for event in table.filter(mask).to_pylist() if keep(event))
+    return out
+
+
+def s5_expected_costs(raw_root: Path, t1: datetime, t2: datetime, rct_assignment: Mapping[str, str],
+                      planned: Mapping[str, float]) -> dict[str, Any]:
+    """S5 2판의 목적식용 처치별 예상 비용 — 정의는 ``S5_EXPECTED_COST_DEFINITION`` (DR-274).
+
+    배정 시점(t2)에 이미 관측된 탐색 RCT 창 [t1, t2) 만 쓴다. 측정 계층의 비용 함수를 그대로 부른다 — 비용 정의가
+    두 벌이 되지 않는다. 조정 계수는 없다.
+
+    "비용이 0 이었다" 와 "셀 근거가 없었다" 를 가른다(``S5_EXPECTED_COST_FALLBACK_RULES``, PR #365 리뷰 1차):
+    창 전체에 입력 근거가 없으면 ``NotRun``, 팔 하나의 근거가 없거나(배정 0명 · 그 팔 고객의 이벤트 0건 · 짝 purchase
+    없는 coupon_use · 구성요소 계산 불가) 값이 음수면 그 팔만 계획 단가로 두고 ``fallback`` 에 사유를 남긴다.
+    그 팔의 기록이 있는데 비용 이벤트가 없으면 0 원 그대로다.
+    """
+    from src.measurement import config_loader
+    from src.measurement import economics as ec
+    from src.measurement import publish as mp
+    from src.measurement import schema as sc
+
+    config = config_loader.load_economic_config(ECONOMIC_CONFIG).cost_accounting
+    events_dir = Path(raw_root) / "events"
+    n_part_files = sum(1 for _ in events_dir.rglob("part-*")) if events_dir.is_dir() else 0
+    events = economic_events_between(raw_root, t1, t2)
+    simulator_events = mp.partition_by_source(events).simulator
+    input_evidence = {"events_dir_exists": events_dir.is_dir(), "n_part_files": n_part_files,
+                      "n_events_read": len(events), "n_simulator_events": len(simulator_events)}
+    if not simulator_events:
+        # 창 전체의 입력 근거가 없다 — 모든 팔의 비용이 0 으로 계산되지만 그것은 관측된 0 이 아니다.
+        why = ("이벤트 폴더가 없다" if not events_dir.is_dir() else "이벤트 파일이 없다" if n_part_files == 0
+               else "창 안의 시뮬레이터 경제 이벤트가 0건이다")
+        raise NotRun(f"탐색 RCT 창 [t1, t2) 의 입력 근거가 없다 — {why}({events_dir}). 비용 0 과 기록 없음을 구분할 수 "
+                     "없어 예상 비용을 만들지 않는다(1판 배정으로 대신하지 않는다)")
+    arms_treated = [arm for arm in RCT_ARMS if arm != "T0"]
+    by_arm: dict[str, list[Mapping[str, object]]] = {arm: [] for arm in arms_treated}
+    for event in simulator_events:
+        arm = rct_assignment.get(event.get("customer_id"))  # type: ignore[arg-type]
+        if arm in by_arm:
+            by_arm[arm].append(event)
+    counts = Counter(rct_assignment.values())
+    costs: dict[str, float] = {}
+    arms: dict[str, Any] = {}
+    for arm in arms_treated:
+        n_assigned = int(counts.get(arm, 0))
+        planned_cost = planned.get(arm)
+        record: dict[str, Any] = {"n_assigned": n_assigned, "n_events": len(by_arm[arm]),
+                                  "planned_cost_krw": planned_cost}
+        fallback: str | None = None
+        if n_assigned == 0:
+            fallback = "탐색 RCT 에 이 팔의 배정 고객이 없다"
+        elif not by_arm[arm]:
+            fallback = ("이 팔 고객의 창 이벤트가 0건이다 — 비용이 0 인지 기록이 없는지 구분할 수 없다"
+                        "(0 원으로 보지 않는다)")
+        else:
+            orders = mp.assemble_orders(by_arm[arm], None)
+            campaign = mp.assemble_campaign(by_arm[arm], None)
+            # 짝 purchase 가 없는 coupon_use — 주문 조립(assemble_orders)은 purchase 만 주문으로 만들기 때문에 그런
+            # 쿠폰 사용은 조용히 빠지고 coupon_cost 가 ok/0 이 된다. 쓴 쿠폰을 0 원으로 세지 않는다(PR #365 리뷰 P2).
+            assembled_ids = {order.order_id for order in orders}
+            coupon_uses = [event for event in by_arm[arm]
+                           if event.get("event_type") == sc.EventType.COUPON_USE.value]
+            unmatched = [event for event in coupon_uses
+                         if not (isinstance(event.get("order_id"), str) and event["order_id"] in assembled_ids)]
+            record["n_coupon_use_events"] = len(coupon_uses)
+            record["n_coupon_use_unmatched"] = len(unmatched)
+            parts = {
+                "message_cost": mc.metric_to_json(ec.message_cost(campaign, config=config)),
+                "coupon_cost": mc.metric_to_json(ec.coupon_cost(campaign, config=config)),
+                "shipping_subsidy": mc.metric_to_json(ec.shipping_subsidy(orders, config=config)),
+            }
+            record["components"] = parts
+            record["n_purchase_orders"] = len(orders)
+            record["n_coupon_use_orders"] = sum(1 for order in orders if order.has_coupon_use)
+            bad = [name for name in S5_EXPECTED_COST_COMPONENTS
+                   if parts[name].get("status") != "ok" or not isinstance(parts[name].get("value"), (int, float))
+                   or not math.isfinite(float(parts[name]["value"]))]
+            if unmatched:
+                fallback = (f"같은 창 · 같은 팔에 짝 purchase 가 없는 coupon_use {len(unmatched)}건 — 쿠폰 비용을 셀 수 "
+                            "없다(0 원으로 보지 않는다)")
+            elif bad:
+                fallback = "구성요소 계산 불가: " + " · ".join(
+                    f"{name}({parts[name].get('reason_code') or parts[name].get('status')})" for name in bad)
+            else:
+                total = float(sum(float(parts[name]["value"]) for name in S5_EXPECTED_COST_COMPONENTS))
+                record["total_cost_krw"] = total
+                record["expected_cost_krw"] = total / n_assigned
+                if record["expected_cost_krw"] < 0:
+                    fallback = f"예상 비용이 음수다({record['expected_cost_krw']})"
+        if fallback is not None:
+            if planned_cost is None:
+                raise NotRun(f"{arm}: 예상 비용도 계획 단가도 없다 — {fallback}")
+            record["fallback"] = fallback
+            record["objective_cost_krw"] = float(planned_cost)
+            record["objective_cost_source"] = "planned"
+        else:
+            record["fallback"] = None
+            record["objective_cost_krw"] = record["expected_cost_krw"]
+            record["objective_cost_source"] = "expected"
+        costs[arm] = float(record["objective_cost_krw"])
+        arms[arm] = record
+    return {
+        "basis": "expected", "decision": "docs/decisions/DR-274-s5-expected-cost.md",
+        "definition": S5_EXPECTED_COST_DEFINITION,
+        "components": list(S5_EXPECTED_COST_COMPONENTS),
+        "window": {"start": t1, "end": t2, "note": "t1 탐색 RCT 의 효과 창 — t2 배정 시점에 이미 관측된 기록만"},
+        "n_events_read": len(events), "n_simulator_events": len(simulator_events),
+        "input_evidence": input_evidence,
+        "fallback_rules": list(S5_EXPECTED_COST_FALLBACK_RULES),
+        "objective_costs_krw": costs,
+        "budget_costs_krw": {arm: planned.get(arm) for arm in arms_treated},
+        "budget_constraint": "예산 제약 · 효율의 분모 · 업그레이드의 Δcost 는 계획 단가(전원 사용 가정) 그대로다",
+        "arms": arms,
+        "n_arms_fallback_to_planned": sum(1 for record in arms.values() if record["fallback"] is not None),
+        "scope": "S5 만 — S0~S4 · S6 · 세그먼트 · What-if 는 계획 단가 기준 그대로다",
+    }
+
+
 # ── JSON ────────────────────────────────────────────────────────────────────
 
 
@@ -1376,6 +1570,8 @@ class SprintConfig:
     models_root: Path | None = None        # 학습한 모델을 <models_root>/<run_id>/ 에 저장(ML-008)
     feature_store_root: Path | None = None  # Feature · 라벨을 <root>/<run_id>/ 에 저장(FS-001/002)
     load_models: Path | None = None        # 저장된 모델 폴더 — 주면 다시 학습하지 않고 불러와 평가만 한다
+    # DR-274 — S5 목적식 비용 기준. "planned" 면 이전과 같다(1판), "expected" 면 탐색 RCT 의 예상 비용(2판).
+    s5_objective_cost: str = "planned"
 
 
 def new_run_id(now: datetime | None = None) -> str:
@@ -1395,10 +1591,15 @@ def _pick_method(evaluation: Any) -> Any:
     return None
 
 
-def call_plan(strategy: str, scores: Mapping[str, Any], budget: Any, costs: Any) -> Mapping[str, str]:
-    """`strategies.plan` — 필요한 점수가 없어 `NotComputable` 이면 not_run 으로 바꾼다(빈 배정으로 대신하지 않는다)."""
+def call_plan(strategy: str, scores: Mapping[str, Any], budget: Any, costs: Any,
+              objective_costs: Mapping[str, Any] | None = None) -> Mapping[str, str]:
+    """`strategies.plan` — 필요한 점수가 없어 `NotComputable` 이면 not_run 으로 바꾼다(빈 배정으로 대신하지 않는다).
+
+    ``objective_costs`` 는 S5 2판에만 넘긴다(DR-274). 없으면 이전과 같은 호출이다."""
     plan = decision_fn("plan")
     try:
+        if objective_costs is not None:
+            return plan(strategy, scores, budget, costs, objective_costs=objective_costs)
         return plan(strategy, scores, budget, costs)
     except Exception as error:
         if type(error).__name__ == "NotComputable":
@@ -2412,6 +2613,9 @@ def run(config: SprintConfig) -> Path:
         loaded_models, loaded_manifest = load_saved_models(config.load_models)
         _log(f"모델 불러옴 {config.load_models} ({' · '.join(sorted(loaded_models))}) — 다시 학습하지 않는다")
 
+    if config.s5_objective_cost not in S5_OBJECTIVE_COSTS:
+        raise ValueError(f"s5_objective_cost 는 {S5_OBJECTIVE_COSTS} 중 하나여야 한다: {config.s5_objective_cost!r}")
+    s5_expected = config.s5_objective_cost == "expected"
     log = StageLog(config.stages, config.scope)
     out = Path(config.out)
     main_root = out / "raw" / "main"
@@ -2839,6 +3043,18 @@ def run(config: SprintConfig) -> Path:
             skip_if_not_run(log, "snapshot_t2")
             ctx["snapshot"] = reader.snapshot(ctx["events_t2"], ctx["t2"])
 
+        # DR-274 — S5 2판의 목적식용 예상 비용. 스냅샷을 받은 뒤, 첫 분기 restore 전에 계산한다(파일만 읽는다 —
+        # 시뮬레이터를 부르지 않는다). 1판 실행에서는 이 단계가 없다.
+        if s5_expected:
+            with log.stage("s5_expected_cost", requires=("simulate_rct",)):
+                skip_if_not_run(log, "s5_expected_cost")
+                if costs is None:
+                    raise NotRun(basis_reason or "처치 비용을 읽을 수 없다")
+                ctx["s5_objective"] = s5_expected_costs(main_root, ctx["t1"], ctx["t2"], ctx["rct_assignment"], costs)
+                _log("  S5 목적식 예상 비용 " + " · ".join(
+                    f"{arm} {value:,.0f}원(계획 {costs[arm]:,.0f})"
+                    for arm, value in ctx["s5_objective"]["objective_costs_krw"].items()))
+
         # 분기 결과 집계의 모집단 = Eligible(t2) — 전략이 배정할 수 있는 고객과 같다(DR-234).
         population = ctx.get("eligible_t2")
         strategy_results: dict[str, dict[str, Any]] = comparison["strategy_details"]
@@ -2873,7 +3089,19 @@ def run(config: SprintConfig) -> Path:
                         # 같은 예산이 아니면 S1 대비 비교가 성립하지 않는다 — 추정치로 메우지 않는다(#170 D2).
                         raise NotRun(budget_record.get("reason") or "S2~S6 예산(C_rule)을 정하지 않았다")
                     entry["budget_krw"] = budget
-                    assignments = dict(call_plan(strategy, scores, budget, costs))
+                    if strategy == "S5" and s5_expected:
+                        objective = ctx.get("s5_objective")
+                        if objective is None:
+                            # 2판을 요청했는데 예상 비용을 못 만들었다 — 1판 배정으로 조용히 대신하지 않는다(DR-274).
+                            raise NotRun("S5 목적식 예상 비용이 없다(s5_expected_cost 단계) — 1판으로 대신하지 않는다")
+                        entry["objective_cost"] = objective
+                        assignments = dict(call_plan(strategy, scores, budget, costs,
+                                                     objective_costs=objective["objective_costs_krw"]))
+                    else:
+                        if strategy == "S5":
+                            entry["objective_cost"] = {"basis": "planned",
+                                                       "note": "목적식 · 예산 모두 계획 단가(1판, DR-145)"}
+                        assignments = dict(call_plan(strategy, scores, budget, costs))
                 branch_root = branch_raw_root(out, strategy)
                 reader.restore(ctx["snapshot"], output_root=branch_root)
                 if assignments:
@@ -3229,6 +3457,10 @@ def run(config: SprintConfig) -> Path:
             "cost_basis_reason": basis_reason,
             "planning_costs_krw": costs,
             "planning_costs_source": costs_source,
+            # DR-274 — S5 목적식 비용 기준. planned = 1판. expected 면 팔별 예상 비용과 근거를 함께 싣는다.
+            "s5_objective_cost": (ctx.get("s5_objective") or {"basis": "expected", "status": "not_run",
+                                  "reason": "s5_expected_cost 단계가 ok 가 아니다"}) if s5_expected
+                                 else {"basis": "planned"},
             "purchase_generated": {"value": ctx.get("purchase_generated"), "detail": ctx.get("purchase_detail")},
             "label_observation": ctx.get("label_observation"),
             "main_metric_windows": ctx.get("main_metric_windows"),
@@ -3279,7 +3511,8 @@ def run(config: SprintConfig) -> Path:
                 "budget_krw": (ctx.get("budget") or {}).get("planning_budget_krw"),
                 "window": {"start": ctx["timeline"].get("t2"), "end": ctx["timeline"].get("end"),
                            "days": LABEL_WINDOW_DAYS},
-                **status_of("roi_summary", "snapshot_t2", "what_if", *(f"strategy_{s}" for s in STRATEGIES)),
+                **status_of("roi_summary", "snapshot_t2", "what_if", *(f"strategy_{s}" for s in STRATEGIES),
+                            *(("s5_expected_cost",) if s5_expected else ())),
                 **header,
             },
             "ab_test": {**ab_test, "rct": rct_meta, **status_of("ab_test"), **header},
@@ -3287,7 +3520,7 @@ def run(config: SprintConfig) -> Path:
         run_dir = write_results(Path(config.results_root), run_id, payloads, extra_files)
         _log(f"결과: {run_dir}")
         if config.capture is not None:  # src/main.py --mode 산출물용 (#206)
-            config.capture.update(ctx, costs=costs, run_dir=run_dir)
+            config.capture.update(ctx, costs=costs, run_dir=run_dir, s5_objective_cost_basis=config.s5_objective_cost)
     return run_dir
 
 
@@ -3326,6 +3559,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--load-models", type=Path, default=None,
                         help="저장된 모델 폴더(<models-root>/<run_id>) — 다시 학습하지 않고 불러와 이 실행의 데이터로 "
                              "평가만 한다(GATE 4 전제). 못 쓰면 시뮬레이션 전에 멈춘다(종료 코드 6)")
+    parser.add_argument("--s5-objective-cost", choices=list(S5_OBJECTIVE_COSTS), default="planned",
+                        help="S5 가 고객을 고를 때 빼는 비용. planned(기본, 1판) = 계획 단가(쿠폰 전량 사용 가정). "
+                             "expected(2판, DR-274) = 이 실행의 탐색 RCT 에서 본 팔별 예상 비용. 예산 제약은 둘 다 계획 단가다")
     return parser
 
 
@@ -3337,6 +3573,7 @@ def main(argv: list[str] | None = None) -> int:
         run_id=args.run_id, realism_report=args.realism_report,
         cv_folds=args.cv_folds, max_train_rows=args.max_train_rows, require_clean=args.require_clean,
         models_root=args.models_root, feature_store_root=args.feature_store_root, load_models=args.load_models,
+        s5_objective_cost=args.s5_objective_cost,
     )
     started = time.perf_counter()
     try:

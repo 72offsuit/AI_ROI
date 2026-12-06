@@ -302,6 +302,21 @@
       "why": "#218 · DR-226 H4. 동결된 hist_gb의 ML-004 단독 평가 진입점"
     },
     {
+      "pattern": "docs/assets/**",
+      "owner": "team",
+      "why": "README · 과제 산출물 문서에 넣는 그림 · 그림 좌표(예: scripts/plot_qini.py 의 출력)"
+    },
+    {
+      "pattern": "scripts/dl_reference_comparison.py",
+      "owner": "team",
+      "why": "#218. 개발 세계 검증 구간의 LSTM 대 ML 참고 비교(비공식) — 한 개발 실행의 명부 · 라벨 · 공개 이벤트만 읽고 불러온 모델 실행은 거부한다"
+    },
+    {
+      "pattern": "scripts/plot_qini.py",
+      "owner": "team",
+      "why": "과제 산출물 Uplift 분석 문서의 Qini 곡선 — 실행 결과 폴더만 읽고, 다시 계산한 Qini 가 기록과 다르면 그리지 않는다"
+    },
+    {
       "pattern": "scripts/ai_vs_rule.py",
       "owner": "team",
       "why": "#220 · DR-226 H3. GATE 4 AI 대 규칙 증분이익 쌍 부트스트랩 구간 · 탐색 RCT Balance Check — 실행 결과만 읽는다"
@@ -370,6 +385,11 @@
       "pattern": "README.md",
       "owner": "timothy",
       "why": "최초 진입점 — 무엇이고 어떻게 돌리고 무엇이 없는지"
+    },
+    {
+      "pattern": "docs/DEVELOPMENT.md",
+      "owner": "timothy",
+      "why": "README 에서 옮긴 개발자 · 에이전트용 절(검사 · 규칙 · 봉인 · 저장소 구조) — README 와 같은 소유"
     },
     {
       "pattern": "docs/TEAM_SETUP.md",

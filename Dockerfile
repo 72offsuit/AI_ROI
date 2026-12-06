@@ -1,8 +1,9 @@
 # AI_ROI 이미지 초안 (#207) — Python 3.12 파이프라인 + 빌드된 대시보드(Node 22).
 #
-# 범위: **빌드까지.** docker-compose(파이프라인 → results/ 볼륨 → 대시보드)는 다음
-# 스프린트(#231)다. 완료 조건은 "서브모듈 없는 클론에서 `docker build` 성공" 이다.
+# 이 이미지 하나를 docker-compose.yml(#231 — 파이프라인 → results 볼륨 → 대시보드)의 두 서비스가
+# 같이 쓴다. 완료 조건은 "서브모듈 없는 클론에서 `docker build` 성공" 이다.
 #
+#   docker compose up --build                                  # 파이프라인(스모크 규모) → 대시보드
 #   docker build -t airoi .
 #   docker run --rm -p 3001:3001 airoi                         # 대시보드 → http://localhost:3001
 #   docker run --rm airoi python -m src.measurement.publish     # 파이프라인 명령 예
@@ -39,6 +40,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# OpenMP 런타임(libgomp.so.1) — LightGBM 휠이 시스템 것을 찾는데 slim 이미지에는 없다(#231).
+# 없으면 `import lightgbm` 이 OSError 로 실패해 Churn 후보에서 LightGBM 이 빠지고
+# churn_eval.models_unavailable 에 사유가 남는다 — 이미지 안의 비교가 로컬(후보 6종)과 달라진다.
+# macOS 의 `brew install libomp`(README)와 같은 자리다. xgboost · scikit-learn 휠은 자기 것을 들고 온다.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libgomp1 \
+ && rm -rf /var/lib/apt/lists/*
+
 # 런타임 의존성만(requirements.txt). 개발 의존성(jsonschema · referencing)은 테스트용이라 넣지 않는다.
 COPY requirements.txt ./
 RUN pip install -r requirements.txt
@@ -64,7 +73,8 @@ COPY --from=dashboard /app/dashboard/node_modules ./dashboard/node_modules
 COPY --from=dashboard --chown=app:app /app/dashboard/.next ./dashboard/.next
 
 # 결과·데이터 디렉터리를 미리 만든다(SYS-001 "필요한 volume/directories 자동 생성").
-# compose 가 볼륨을 붙일 자리다. /app 자체도 app 소유로 둔다 — 게시(publish)가 results/ 옆에
+# compose 가 이름 있는 볼륨을 붙이는 자리다 — 새 볼륨이 여기 소유(app)를 물려받는다
+# (tests/test_docker_context.py 가 compose 의 볼륨 자리와 이 줄을 대조한다). /app 자체도 app 소유로 둔다 — 게시(publish)가 results/ 옆에
 # results.staging/ 을 만들고 바꿔치기하기 때문이다(원자적 게시). 파일은 root 소유 그대로다.
 RUN mkdir -p data results models \
  && chown app:app /app data results models

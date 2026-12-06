@@ -70,7 +70,54 @@ export interface ChurnSelection {
   rule?: Record<string, string> | null;
 }
 
-export interface ChurnEval extends SprintHeader {
+/**
+ * Fields a run writes when it scored models handed to it (`--load-models`) instead of fitting them
+ * (final evaluation run, DR-226). Such a run does not train, tune or choose — its files carry
+ * `fitted_evaluation` in place of `models` · `selection`, and name the run that trained the model.
+ */
+export interface LoadedModelInfo {
+  model_source?: string | null;
+  loaded_from?: string | null;
+  trained_run?: string | null;
+  model_version?: string | null;
+}
+
+/** Scores every churn block of the run loop shares (`evaluate_fitted` · `temporal_holdout`). */
+export interface ChurnScores {
+  roc_auc?: number | null;
+  pr_auc?: number | null;
+  f1?: number | null;
+  lift_at_10?: number | null;
+  lift_at_20?: number | null;
+  lift_at_30?: number | null;
+  brier?: number | null;
+  ece?: number | null;
+}
+
+/** `churn_eval.fitted_evaluation` — the given model scored once on this run's data, nothing refit. */
+export interface ChurnFittedEvaluation extends ChurnScores {
+  status?: string | null;
+  reason?: string | null;
+  name?: string | null;
+  model_source?: string | null;
+  n?: number | null;
+  pos_rate?: number | null;
+  threshold?: number | null;
+  threshold_rule?: string | null;
+}
+
+/** Top-level `churn_eval.temporal_holdout` — the confirmed model on a later period (one model, not a comparison). */
+export interface ChurnHoldoutBlock extends ChurnScores {
+  status?: string | null;
+  reason?: string | null;
+  name?: string | null;
+  model_source?: string | null;
+  n_test?: number | null;
+  pos_rate_test?: number | null;
+  population?: string | null;
+}
+
+export interface ChurnEval extends SprintHeader, LoadedModelInfo {
   label_def?: string | null;
   n?: number | null;
   pos_rate?: number | null;
@@ -82,10 +129,78 @@ export interface ChurnEval extends SprintHeader {
   selection_metric?: string | null;
   /** Absent in result files written before #303 — the screen then says so instead of guessing. */
   selection?: ChurnSelection | null;
+  /** Short label name the run loop always writes, e.g. "churn (t1, 42일)" — shown when `label_def` is absent. */
+  label?: string | null;
+  /** Same quantity as `pos_rate`; the only one of the two a loaded-model run writes. */
+  positive_rate?: number | null;
+  population?: string | null;
+  fitted_evaluation?: ChurnFittedEvaluation | null;
+  temporal_holdout?: ChurnHoldoutBlock | null;
+  temporal_holdout_design?: string | null;
+  /** The SHAP summary picture the run wrote next to this file (`file` is a bare file name). */
+  shap_summary?: {
+    status?: string | null;
+    reason?: string | null;
+    file?: string | null;
+    model?: string | null;
+    method?: string | null;
+    n_sample?: number | null;
+  } | null;
+  /**
+   * Per-customer explanations the run chose to keep (`rows` is in the run's own order). Read by the
+   * customer contrast screen only — which customers are in it is the run's decision, not the screen's.
+   */
+  shap_local?: ShapLocal | null;
 }
 
-export interface ClvEval extends SprintHeader {
+export interface ShapLocalRow {
+  customer_id?: string | null;
+  churn_proba?: number | null;
+  top?: {
+    feature?: string | null;
+    shap?: number | null;
+    value?: number | null;
+    direction?: string | null;
+  }[] | null;
+}
+
+export interface ShapLocal {
+  status?: string | null;
+  reason?: string | null;
+  /** Which customers the rows were drawn from, e.g. "candidates". */
+  population?: string | null;
+  n_pool?: number | null;
+  n?: number | null;
+  top_features?: number | null;
+  model?: string | null;
+  shap_unit?: string | null;
+  rows?: ShapLocalRow[] | null;
+}
+
+/** A data file the run wrote next to a JSON file and named in it (`file` is a bare file name). */
+export interface DataFileRef {
+  status?: string | null;
+  reason?: string | null;
+  file?: string | null;
+  columns?: string[] | null;
+  note?: string | null;
+}
+
+export interface ClvEval extends SprintHeader, LoadedModelInfo {
   horizon_days?: number | null;
+  /** What the regression predicts, in the file's words (e.g. "t1 이후 42일 매출(원)"). */
+  target?: string | null;
+  /** Loaded-model run: the given model scored on this run's data — no `models` comparison. */
+  fitted_evaluation?: {
+    status?: string | null;
+    reason?: string | null;
+    name?: string | null;
+    n?: number | null;
+    mae?: number | null;
+    rmse?: number | null;
+    spearman?: number | null;
+    top20_hit?: number | null;
+  } | null;
   models?: {
     name: string;
     kind: ModelKind;
@@ -97,6 +212,8 @@ export interface ClvEval extends SprintHeader {
 }
 
 export interface UpliftEval extends SprintHeader {
+  /** The per-customer CATE file (`cate.jsonl`) — `customer_id` · `t0` · `cate_T1`~`cate_T4`, null = 계산 불가. */
+  cate_file?: DataFileRef | null;
   /** Outcome the ATE is a difference in, e.g. "retention" (#299). Display name: `outcomeName`. */
   primary_outcome?: string | null;
   /** Label window of that outcome in days (#299). */
@@ -129,6 +246,28 @@ export interface UpliftEval extends SprintHeader {
   loaded_from?: string | null;
   trained_run?: string | null;
   arms?: Record<string, number | null>;
+  /** Same counts as `arms`; the only one of the two a loaded-model run writes. */
+  arm_counts?: Record<string, number | null>;
+  /** Loaded-model run: the given model scored per treatment arm on this run's data — no `models` · `ate`. */
+  fitted_evaluation?: {
+    status?: string | null;
+    reason?: string | null;
+    method?: string | null;
+    model_source?: string | null;
+    n?: number | null;
+    by_arm?: {
+      arm: string;
+      status?: string | null;
+      reason?: string | null;
+      n?: number | null;
+      name?: string | null;
+      qini?: number | null;
+      auuc?: number | null;
+      uplift_at_k?: Record<string, number | null> | null;
+    }[] | null;
+  } | null;
+  /** Train/test split report; a loaded-model run writes `not_run` with the reason. */
+  test_report?: { status?: string | null; reason?: string | null } | null;
   ate?: Record<string, { value?: number | null; ci95?: [number | null, number | null] | null } | null>;
   models?: {
     name: string;
@@ -141,6 +280,10 @@ export interface UpliftEval extends SprintHeader {
 }
 
 export interface Segments extends SprintHeader {
+  /** The moment the customers were scored — the `t0` of the matching rows in `cate.jsonl`. */
+  index_time?: string | null;
+  /** The per-customer file (`segments_6plus.csv`) — one row per scored customer, in customer-id order. */
+  segments_file?: DataFileRef | null;
   segments?: {
     id: string;
     name?: string | null;
@@ -175,10 +318,16 @@ export interface StrategyComparison extends SprintHeader {
     roi?: number | null;
     /** "ok" or "계산 불가 — …". The screen also requires `incremental_profit_status === "ok"` (issue 169). */
     roi_status?: string | null;
+    /** Why the ratio is undefined in the producer's words, e.g. "S1 보다 비용 절감 · 더 큰 이익 — ROI 는 정의상 계산 불가". */
+    roi_case_note?: string | null;
+    /** The ratio the producer computes, e.g. "incremental_profit_vs_S1 / (marketing_cost − marketing_cost_S1)". */
+    roi_definition?: string | null;
   }[];
 }
 
 export interface AbTest extends SprintHeader {
+  /** Name of the control arm, e.g. "T0". */
+  control?: string | null;
   /** Outcome the arms compare, e.g. "retention" = 1 − churn (#154). The screen reads its name from here (#299). */
   primary_outcome?: string | null;
   /** Label window of that outcome in days (#299). */

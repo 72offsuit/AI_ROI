@@ -14,6 +14,7 @@
     "prebuild": "npm run tokens:prebuild",
     "dev": "node scripts/serve.mjs dev",
     "dev:sprint-mock": "AIROI_SPRINT_SOURCE=mock npm run dev",
+    "dev:sprint-mock-loaded": "AIROI_SPRINT_SOURCE=mock AIROI_SPRINT_MOCK_SET=loaded npm run dev",
     "build": "next build",
     "start": "node scripts/serve.mjs start",
     "lint": "eslint",

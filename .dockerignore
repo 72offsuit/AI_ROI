@@ -11,6 +11,10 @@ Plan
 .agent-team/_state/*.audit-key
 .agent-team/_state/*.lock
 
+# ★ compose 로컬 설정 — .gitignore 와 같은 줄(#231). `COPY . .` 가 .env 를 이미지에 굽지 않게 한다.
+.env
+.env.*
+
 # git 메타데이터 · 로컬 도구
 .git
 .claude

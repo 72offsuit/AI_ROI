@@ -50,5 +50,12 @@
       "avg_cate": null,
       "avg_clv": null
     }
-  ]
+  ],
+  "index_time": "2026-10-01T00:00:00+09:00",
+  "segments_file": {
+    "status": "ok",
+    "file": "segments_6plus.csv",
+    "columns": ["customer_id", "segment", "segment_prd_id", "quadrant", "churn_probability", "uplift_score", "uplift_arm", "predicted_clv_12m", "priority_score", "expected_net_value_krw", "net_arm", "signup_tier", "signup_tier_source"],
+    "note": "목업 — 손으로 만든 고객 행(customers.json). 빈 칸 = 계산 불가, 0 으로 채우지 않았다"
+  }
 }

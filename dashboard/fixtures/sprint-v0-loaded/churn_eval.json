@@ -1,0 +1,88 @@
+{
+  "sprint": "sprint-v0",
+  "sealed": false,
+  "run_id": "mock-20261205-loaded",
+  "generated_at": "2026-12-05T10:00:00+09:00",
+  "mock": true,
+  "label": "churn (t1, 42일)",
+  "n": 5000,
+  "positive_rate": 0.3,
+  "population": "목업 — 탐색 실험 무처치 군",
+  "best_proposed": "LightGBM",
+  "model_source": "loaded (재학습 없음)",
+  "loaded_from": "models/mock-20261022-0001",
+  "trained_run": "mock-20261022-0001",
+  "model_version": "churn-lightgbm-mock-20261022-0001",
+  "fitted_evaluation": {
+    "status": "ok",
+    "name": "LightGBM",
+    "scheme": "fitted_model_evaluation",
+    "model_source": "loaded (재학습 없음)",
+    "n": 5000,
+    "pos_rate": 0.3,
+    "threshold": 0.4,
+    "threshold_rule": "학습 데이터 내부 3-fold OOF F1 최대",
+    "roc_auc": 0.79,
+    "pr_auc": 0.6,
+    "f1": 0.58,
+    "lift_at_10": 2.5,
+    "lift_at_20": 2.1,
+    "lift_at_30": 1.8,
+    "brier": 0.17,
+    "ece": 0.03
+  },
+  "temporal_holdout": {
+    "name": "LightGBM",
+    "scheme": "temporal_holdout",
+    "model_source": "given_fitted_model (재학습 없음)",
+    "n_test": 4800,
+    "pos_rate_test": 0.31,
+    "population": "목업 — 같은 정의의 기존 고객, 뒤 시점",
+    "roc_auc": 0.78,
+    "pr_auc": 0.59,
+    "f1": 0.57,
+    "lift_at_10": 2.4,
+    "lift_at_20": 2.0,
+    "lift_at_30": 1.7,
+    "brier": 0.18,
+    "ece": 0.04
+  },
+  "temporal_holdout_design": "불러온 모델(재학습 없음) → 뒤 시점 Feature 로 1회 평가",
+  "shap_summary": {
+    "status": "not_run",
+    "reason": "목업에는 그림 파일이 없다"
+  },
+  "by_tier": {
+    "status": "not_run",
+    "reason": "불러온 모델 — 이 실행에서 시간 순서 검증을 하지 않았다"
+  },
+  "shap_local": {
+    "status": "ok",
+    "population": "candidates",
+    "n_pool": 4800,
+    "top_features": 3,
+    "model": "hist_gb",
+    "shap_unit": "log_odds",
+    "n": 2,
+    "rows": [
+      {
+        "customer_id": "L0000014",
+        "churn_proba": 0.72,
+        "top": [
+          { "feature": "days_since_last_order", "shap": 0.4, "value": 35.0, "direction": "raises_risk" },
+          { "feature": "cart_abandon_rate", "shap": 0.25, "value": 0.6, "direction": "raises_risk" },
+          { "feature": "order_count_90d", "shap": -0.1, "value": 2.0, "direction": "lowers_risk" }
+        ]
+      },
+      {
+        "customer_id": "L0000012",
+        "churn_proba": 0.66,
+        "top": [
+          { "feature": "session_count_30d", "shap": 0.3, "value": 1.0, "direction": "raises_risk" },
+          { "feature": "days_since_last_order", "shap": 0.2, "value": 29.0, "direction": "raises_risk" },
+          { "feature": "category_diversity", "shap": -0.05, "value": 5.0, "direction": "lowers_risk" }
+        ]
+      }
+    ]
+  }
+}

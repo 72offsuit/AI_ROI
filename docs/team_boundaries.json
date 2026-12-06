@@ -64,9 +64,13 @@
         "docs/simulator_generation.md",
         "scripts/research/our_mix.py",
         "scripts/research/simulator_generation_eda.py",
-        "docs/research/computed/research_ourmix_out.txt"
+        "docs/research/computed/research_ourmix_out.txt",
+        "scripts/research/realism_check.py",
+        "tests/test_simulator_realism_check.py",
+        "docs/decisions/DR-321-f17-decomposition.md",
+        "docs/decisions/DR-341-churn-threshold-review.md"
       ],
-      "must_not_read_why": "시뮬레이터가 행동을 어떻게 만드는지 알면 그 구조에 맞춘 Feature 를 만들게 되고, 그것은 실제 데이터에서 통하지 않는다. api.py 도 예외가 아니다. 생성 규칙 · 보정값 · 가드레일 실측값(참 효과 크기)이 든 시뮬레이터 문서도 같다 — 정답 분포를 보고 모델 · 전략을 맞출 수 있다(인성(리드) · 2026-11-13 · #163). 2026-11-13 민정 분류(#163)로 DR-S1 · DR-S3-p6 · DR-183 전부 · DR-143 · DR-194 · DR-198 · realism_report(대시보드 시험 사본 포함)를 더했고, 2026-11-16 시뮬 팀 요청(#163)으로 DR-282(T3 처치 반응 계수의 보정 근거 · 탐색 결과)를 더했고, 2026-11-17 시뮬 팀 요청(#163)으로 DR-163-gate1-churn-discount-criteria(GATE 1 이탈 임계값 · 할인액 판정 기준과 리허설 결과의 방향)를 더했고, data_spec §3 · data_grounding §2 의 생성 규칙은 시뮬 팀 문서 docs/simulator_generation.md 로 옮긴다(리드 결정 2026-11-14). 계약으로 열어 두는 것: DR-S3-sample-size · DR-S3-assignment · docs/decisions/DR-163-gate1-lock-evidence.md · DR-167 · DR-S8 · docs/simulator_api.md."
+      "must_not_read_why": "시뮬레이터가 행동을 어떻게 만드는지 알면 그 구조에 맞춘 Feature 를 만들게 되고, 그것은 실제 데이터에서 통하지 않는다. api.py 도 예외가 아니다. 생성 규칙 · 보정값 · 가드레일 실측값(참 효과 크기)이 든 시뮬레이터 문서도 같다 — 정답 분포를 보고 모델 · 전략을 맞출 수 있다(인성(리드) · 2026-11-13 · #163). 2026-11-13 민정 분류(#163)로 DR-S1 · DR-S3-p6 · DR-183 전부 · DR-143 · DR-194 · DR-198 · realism_report(대시보드 시험 사본 포함)를 더했고, 2026-11-16 시뮬 팀 요청(#163)으로 DR-282(T3 처치 반응 계수의 보정 근거 · 탐색 결과)를 더했고, 2026-11-17 시뮬 팀 요청(#163)으로 DR-163-gate1-churn-discount-criteria(GATE 1 이탈 임계값 · 할인액 판정 기준과 리허설 결과의 방향)를 더했고, data_spec §3 · data_grounding §2 의 생성 규칙은 시뮬 팀 문서 docs/simulator_generation.md 로 옮긴다(리드 결정 2026-11-14). 2026-12-03 시뮬 팀 요청(성환, #163)으로 현실성 점검 도구 scripts/research/realism_check.py 와 그 시험 tests/test_simulator_realism_check.py 를 더했다 — 생성 데이터와 공개 기준 데이터를 대조하는 도구라 시스템 팀이 볼 이유가 없다. 2026-12-04 시뮬 팀 요청(성환, #163 · #341)으로 DR-321-f17-decomposition(GATE 1 기록 검사 F17 no_data 의 원인 경로 — 생성 경로 설명)과 DR-341-churn-threshold-review(GATE 1 이탈 임계값 확인의 내부 분석 값)를 더했다 — DR-208 · DR-163-gate1-churn-discount-criteria 와 같은 이유다. 계약으로 열어 두는 것: DR-S3-sample-size · DR-S3-assignment · docs/decisions/DR-163-gate1-lock-evidence.md · DR-167 · DR-S8 · docs/simulator_api.md."
     }
   },
   "owned": {

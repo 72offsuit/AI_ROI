@@ -6,6 +6,7 @@ import type { Metadata } from "next";
 
 import { loadSprint, sprintSource } from "@/lib/artifacts/sprint";
 import { fmtDec, fmtInt, fmtKrw, fmtPct, isNum } from "@/lib/format/sprint";
+import { roiReason } from "@/lib/format/sprint-run";
 import { BarChart } from "@/components/sprint/charts";
 import { Section, SprintGate, SprintHeader, TableWrap, TD, TDR, TH, THR } from "@/components/sprint/SprintFrame";
 import { Txt, Val } from "@/components/sprint/Value";
@@ -29,6 +30,14 @@ export default async function StrategyPage() {
   const profitOk = (s: Row) => s.incremental_profit_status === "ok";
   const profitShown = (s: Row) => (profitOk(s) ? s.incremental_profit_vs_S1 : null);
   const roiShown = (s: Row) => (profitOk(s) && s.roi_status === "ok" ? s.roi : null);
+  // ROI 가 숫자로 그려지지 않는 전략에는 파일이 적은 사유(roi_status · roi_case_note)를 함께 보인다(DG-14).
+  // 사유 없이 전 전략이 "계산 불가" 면 화면 고장처럼 읽힌다 — 예: S1 보다 비용을 덜 쓰고 이익이 더 큰 전략은
+  // 분모(추가 마케팅비)가 0 이하라 ROI 가 정의되지 않는다(DR-147-loaded-model-run-display).
+  const roiWhy = (s: Row) => (isNum(roiShown(s)) ? null : roiReason(s));
+  const anyRoiWhy = rows.some((s) => roiWhy(s) !== null);
+  const roiDefinitions = Array.from(
+    new Set(rows.map((s) => s.roi_definition).filter((d): d is string => typeof d === "string" && d.length > 0)),
+  );
   const anyLegacy = rows.some(legacy);
   // 증분이익의 계산 근거(DG-13). 실측 기여이익이 없으면 증분이익은 계산 불가이고, roi.py 가 방향 확인용
   // 대체값을 별도 필드(directional_revenue_minus_marketing_vs_S1)에 싣고 이 플래그를 붙인다(#169).
@@ -134,6 +143,10 @@ export default async function StrategyPage() {
                       </td>
                       <td className={TDR}>
                         <Val text={fmtDec(roiShown(s), 2)} />
+                        {roiWhy(s) === null ? null : (
+                          // 사유 문장은 길어서 표를 밀어낸다 — 칸에는 안내만 두고 전문은 아래 「ROI」 절의 사유 표에 싣는다.
+                          <span className="block text-caption text-text-secondary">사유는 아래 ROI 절</span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -163,6 +176,7 @@ export default async function StrategyPage() {
               title="ROI"
               note={
                 "파일에 ROI 값이 없는 전략(예: 마케팅 비용이 0 이라 분모가 없는 경우)과 정식 증분이익이 계산 불가인 전략은 0 이 아니라 계산 불가로 표시합니다." +
+                (roiDefinitions.length > 0 ? ` 파일의 ROI 정의 · ${roiDefinitions.join(" / ")}.` : "") +
                 legacyNote
               }
             >
@@ -173,6 +187,30 @@ export default async function StrategyPage() {
                   return { key: s.id, label: label(s), emphasis: true, value: isNum(v) ? v : null, display: fmtDec(v, 2) };
                 })}
               />
+              {anyRoiWhy ? (
+                <TableWrap label="전략별 ROI 계산 불가 사유 표">
+                  <thead>
+                    <tr>
+                      <th className={TH}>전략</th>
+                      <th className={TH}>ROI 를 그리지 않는 사유 (파일의 roi_status · roi_case_note)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((s) => (
+                      <tr key={s.id}>
+                        <td className={TD}>{label(s)}</td>
+                        <td className={TD}>
+                          {isNum(roiShown(s)) ? (
+                            <span className="text-text-secondary">해당 없음 — ROI 값이 있습니다</span>
+                          ) : (
+                            <Txt text={roiWhy(s)} />
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </TableWrap>
+              ) : null}
             </Section>
           </div>
         </>
