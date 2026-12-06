@@ -68,6 +68,13 @@ NOTICE = ("참고 비교(비공식) — 가상 고객 · 개발 세계 · 시간
 ML_SCORE_SCOPE = ("원래 실행은 고객별 ML 점수를 저장하지 않았다. 여기 쓴 ML 점수는 지문을 대조한 같은 입력에서 기록된 설정 · seed 로 "
                   "다시 적합한 점수다 — ROC-AUC 가 기록과 같다는 것이 점수 배열이 같다는 증명은 아니다")
 _HEX64 = re.compile(r"[0-9a-f]{64}")
+#: 이 스크립트가 읽어 비교 · 보고서에 옮기는 `churn_eval.json` 시간 순서 검증 기록과 그 값이 있을 수 있는 범위.
+#: 값이 있으면(None 이 아니면) 유한한 실수이고 범위 안이어야 한다 — 손상된 기록(예: ROC-AUC 1.5 · NaN)을 입력 단계에서
+#: 거부한다(#364 승인 리뷰의 비차단 사항). 비율 · 확률은 [0, 1], 리프트 · 고객 수는 0 이상.
+RECORDED_RANGES = {
+    **{key: (0.0, 1.0) for key in ("roc_auc", "pr_auc", "f1", "brier", "ece", "pos_rate_train", "pos_rate_valid")},
+    **{key: (0.0, math.inf) for key in ("lift_at_10", "lift_at_20", "lift_at_30", "n_train", "n_valid")},
+}
 
 
 class ReferenceError(ValueError):
@@ -119,6 +126,32 @@ def guard_development_run(run_meta: dict, run_id: str, churn_eval: dict | None =
                                               and isinstance((m.get("temporal_validation") or {}).get("roc_auc"), float)
                                               for m in churn_eval["models"]),
               "churn_eval.json 에 선택 모델(best_proposed)과 그 시간 순서 검증 점수 기록이 없다")
+        check_recorded_values(churn_eval)
+
+
+def _in_range(value, low: float, high: float) -> bool:
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and low <= value <= high)
+
+
+def check_recorded_values(churn_eval: dict) -> None:
+    """기록된 평가 값이 값으로 읽힐 수 있는지 입력 단계에서 본다 — 범위 밖 · NaN · 무한대 · 문자열이면 멈춘다.
+
+    비교 · 중단 검사 · 보고서는 이 값들을 그대로 쓴다. 손상된 기록 AUC 로 점 차이 판정을 저장하거나(예: 1.5), 다 돌고 나서
+    보고서 직렬화에서 실패하지(NaN) 않도록 적합 전에 거부한다. 값이 없는 것(None · 키 없음)은 여기서 막지 않는다 — 그 값을
+    쓰는 자리(모집단 대조 · 재현 판정)가 이미 「기록 없음」으로 따로 다룬다. 선택 모델의 ROC-AUC 는 위에서 필수다.
+    """
+    places = [(f"{m.get('name')!r} 시간 순서 검증", m["temporal_validation"], RECORDED_RANGES)
+              for m in churn_eval.get("models", [])
+              if isinstance(m, dict) and isinstance(m.get("temporal_validation"), dict)]
+    places.append(("머리", churn_eval, {"n": (0.0, math.inf), "pos_rate": (0.0, 1.0)}))
+    for where, record, ranges in places:
+        for key, (low, high) in ranges.items():
+            value = record.get(key)
+            span = f"[{low:g}, {high:g}]" if math.isfinite(high) else f"{low:g} 이상"
+            _need(value is None or _in_range(value, low, high),
+                  f"churn_eval.json {where} 의 {key} 기록({value!r})이 유한한 값이 아니거나 {span} 밖이다 "
+                  "— 손상된 기록으로 보고 받지 않는다")
 
 
 def verify_run_lineage(run_meta: dict, results: Path, feature_root: Path, tables) -> dict:

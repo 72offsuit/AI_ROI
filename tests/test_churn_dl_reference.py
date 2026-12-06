@@ -99,6 +99,40 @@ class Guards(unittest.TestCase):
                 with self.assertRaises(ref.ReferenceError):
                     ref.guard_development_run(_bare_meta(), RUN_ID, bad)
 
+    def test_corrupted_recorded_values_are_refused_before_fitting(self):
+        """#364 승인 리뷰(비차단) — 기록 AUC 1.5 는 점 차이 판정으로 저장됐고, NaN 은 보고서 직렬화에서야 실패했다.
+        기록 값의 유한성 · 범위를 입력 단계(guard_development_run)에서 본다."""
+        good = {"roc_auc": 0.6, "pr_auc": 0.7, "f1": 0.5, "brier": 0.2, "ece": 0.03, "lift_at_10": 1.6,
+                "lift_at_20": 1.5, "lift_at_30": 1.4, "n_train": 10, "n_valid": 8, "pos_rate_train": 0.5, "pos_rate_valid": 0.5}
+        ref.guard_development_run(_bare_meta(), RUN_ID, _churn_eval(models=[{"name": "hist_gb", "temporal_validation": good}],
+                                                                    n=8, pos_rate=0.5))
+        # 경계값은 받는다 — 0 · 1 · 큰 리프트, 그리고 값이 없는 것(None)은 여기서 막지 않는다(쓰는 자리가 따로 다룬다)
+        edge = {**good, "roc_auc": 1.0, "pr_auc": 0.0, "lift_at_10": 9.0, "brier": None, "n_valid": 0}
+        ref.guard_development_run(_bare_meta(), RUN_ID, _churn_eval(models=[{"name": "hist_gb", "temporal_validation": edge}]))
+        bad_values = [("roc_auc", 1.5), ("roc_auc", -0.1), ("roc_auc", float("nan")), ("roc_auc", float("inf")),
+                      ("pr_auc", float("nan")), ("brier", 1.2), ("ece", -0.01), ("lift_at_20", float("nan")),
+                      ("lift_at_10", -1.0), ("n_valid", float("nan")), ("pos_rate_valid", 1.01), ("f1", "0.5"),
+                      ("ece", True)]
+        for key, value in bad_values:
+            with self.subTest(key=key, value=value):
+                models = [{"name": "hist_gb", "temporal_validation": {**good, key: value}}]
+                with self.assertRaises(ref.ReferenceError) as caught:
+                    ref.guard_development_run(_bare_meta(), RUN_ID, _churn_eval(models=models))
+                self.assertIn(key, str(caught.exception))
+                self.assertIn("손상된 기록", str(caught.exception))
+        # 선택 모델이 아닌 후보의 기록도 보고서(ml_recorded)에 옮겨지므로 같이 본다
+        other = {"name": "logreg", "temporal_validation": {**good, "roc_auc": float("nan")}}
+        with self.assertRaises(ref.ReferenceError) as caught:
+            ref.guard_development_run(_bare_meta(), RUN_ID,
+                                      _churn_eval(models=[{"name": "hist_gb", "temporal_validation": good}, other]))
+        self.assertIn("'logreg'", str(caught.exception))
+        # 머리의 n · pos_rate(모집단 대조에 쓴다)
+        for head in ({"n": float("nan")}, {"pos_rate": 1.5}, {"n": -3}):
+            with self.subTest(head=head):
+                with self.assertRaises(ref.ReferenceError):
+                    ref.guard_development_run(_bare_meta(), RUN_ID,
+                                              _churn_eval(models=[{"name": "hist_gb", "temporal_validation": good}], **head))
+
     def test_verdict_uses_interval_when_available(self):
         self.assertEqual(ref.verdict({"ci95": [-0.03, -0.01]}, -0.02)["text"], "ML 이 높다")
         self.assertEqual(ref.verdict({"ci95": [0.01, 0.03]}, 0.02)["text"], "LSTM 이 높다")
