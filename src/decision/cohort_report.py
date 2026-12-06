@@ -7,7 +7,7 @@
 읽는 것 — 모두 그 실행이 남긴 공개 기록이다.
   - 결과 폴더의 ``run_meta.json`` · ``strategy_comparison.json`` · ``split_roster.csv``(탐색 RCT 배정 팔).
   - 본선 관측 이벤트(``run_meta.raw_roots.main``)와 무처치 분기 S0 의 관측 이벤트(``raw_roots.S0``) — 측정 계층 Sink 출력.
-  - 본선 교환 묶음의 고객 명부(가입일) — `exchange.read_exchange`. 실행의 Eligible 판정이 쓰는 그 명부다.
+  - 본선 교환 묶음의 고객 명부(가입일) — `exchange.read_exchange`. 실행의 Eligible 판정이 쓰는 그 명부인지 아래처럼 대조한다.
 **읽지 않는 것** — 숨김 영역 · 정답지 · 시뮬레이터 코드 · 모델 파일. 모델을 학습하거나 평가하지 않는다. 실행 루프(`run_sprint`)를
 바꾸지 않는 별도 명령이다.
 
@@ -19,6 +19,12 @@
     (``run_meta.label_observation`` — status ok)을 그대로 넘긴다. 라벨 모집단 수는 실행이 기록한 t1 관측 고객 수
     (``run_meta.rct.n_population``)와 같아야 쓴다.
   - 배정 팔은 ``split_roster.csv`` 바이트의 sha256 이 ``run_meta.split_roster.file_sha256`` 과 같아야 쓴다.
+  - 가입일 명부는 이벤트와 달리 실행 기록에 묶여 있지 않다(교환 묶음을 다시 쓰면 고객 ID · 행 수가 같은 채 가입일만 달라질 수
+    있다). 그래서 실행이 t2 에 읽은 명부의 지문(``run_meta.signup_rosters.t2``)과 같아야 쓴다. 그 지문을 남기기 전의 실행은
+    ``split_roster.csv`` 의 ``tenure_days``(기준일 − 가입일)로 명부 행의 고객만 대조하고, 대조하지 못한 고객 수를 적은 채
+    ``partial`` 로 낸다(`verify_signups`). 어느 쪽으로도 대조할 수 없으면 ``not_run`` 이다.
+  - 이탈 직전 창 [t1 − 30일, t1) 은 통째로 관측됐을 때만 쓴다 — 관측이 창 도중에 시작했으면 그 앞부분은 「활동 없음」이 아니라
+    「기록 없음」이라 두 절(행동 패턴 · 빈도)을 내지 않는다(`pre_window_observation`).
 
 상태: 본선 대조가 실패하면 ``not_run``(수치 없음, 종료 코드 3). S0 대조만 실패하면 잔존율의 관측 끝이 t2 로 줄고 ``partial``.
 """
@@ -144,6 +150,7 @@ def read_stream(root: Path, fingerprints: Mapping[str, Any], *, t1: pd.Timestamp
     keep_w = ["event_id", "customer_id", "timestamp", "event_type", "session_id", "order_id", "order_amount"]
     purchases, windows, firsts = [], [], []
     rows = 0
+    first_at: pd.Timestamp | None = None
     lo, hi = window
     for name in sorted(fingerprints):
         frame = read_event_part(root / name)
@@ -158,6 +165,9 @@ def read_stream(root: Path, fingerprints: Mapping[str, Any], *, t1: pd.Timestamp
         if naive.any():
             raise Stop(f"{name}: timestamp 에 UTC 오프셋이 없다 — 순간을 특정할 수 없다")
         frame["timestamp"] = pd.to_datetime(raw, utc=True, format="ISO8601").dt.tz_convert("Asia/Seoul")
+        earliest = frame["timestamp"].min()
+        if not pd.isna(earliest) and (first_at is None or earliest < first_at):
+            first_at = earliest
         kinds = frame["event_type"].astype(str)
         purchases.append(frame.loc[kinds.eq("purchase"), keep_p])
         in_window = (frame["timestamp"] >= lo) & (frame["timestamp"] < hi) & kinds.isin(ACTIVITY)
@@ -180,7 +190,7 @@ def read_stream(root: Path, fingerprints: Mapping[str, Any], *, t1: pd.Timestamp
     for frame in (p, w):
         frame["order_amount"] = pd.to_numeric(frame["order_amount"], errors="raise").astype("Int64")
     out = {"purchases": p, "window": w, "raw_rows": rows, "n_files": len(fingerprints),
-           "duplicate_event_ids": {"purchase": p_dup, "window": w_dup}}
+           "duplicate_event_ids": {"purchase": p_dup, "window": w_dup}, "first_event_at": first_at}
     if first_seen:
         f = pd.concat(firsts, ignore_index=True) if firsts else pd.DataFrame(columns=["customer_id", "timestamp"])
         out["first_seen"] = f.sort_values("timestamp", kind="mergesort").drop_duplicates("customer_id").reset_index(drop=True)
@@ -199,8 +209,8 @@ def label_frame(purchases: pd.DataFrame, first_seen: pd.DataFrame) -> pd.DataFra
     return frame.drop_duplicates("event_id", keep="first")
 
 
-def read_roster(results: Path, meta: Mapping[str, Any]) -> dict[str, str]:
-    """탐색 RCT 배정 팔(t1) — 결과 폴더 사본의 sha256 이 실행 기록과 같을 때만."""
+def read_roster_frame(results: Path, meta: Mapping[str, Any]) -> pd.DataFrame:
+    """결과 폴더의 ``split_roster.csv`` — 사본의 sha256 이 실행 기록과 같을 때만. 모든 열이 문자열이다(빈 칸은 빈 문자열)."""
     record = meta.get("split_roster") if isinstance(meta.get("split_roster"), Mapping) else None
     if not (record and record.get("status") == "ok" and record.get("file") == ROSTER_FILE
             and isinstance(record.get("file_sha256"), str)):
@@ -214,10 +224,114 @@ def read_roster(results: Path, meta: Mapping[str, Any]) -> dict[str, str]:
     frame = pd.read_csv(io.BytesIO(data), dtype=str, keep_default_na=False)
     if not {"customer_id", "origin", "rct_arm"} <= set(frame.columns):
         raise Stop(f"{ROSTER_FILE} 에 customer_id · origin · rct_arm 열이 없다")
+    return frame
+
+
+def read_roster(results: Path, meta: Mapping[str, Any]) -> dict[str, str]:
+    """탐색 RCT 배정 팔(t1) — 결과 폴더 사본의 sha256 이 실행 기록과 같을 때만."""
+    frame = read_roster_frame(results, meta)
     t1 = frame[frame["origin"] == "t1"]
     if t1.empty or t1["customer_id"].duplicated().any():
         raise Stop(f"{ROSTER_FILE} 의 t1 행이 없거나 고객이 겹친다")
     return dict(zip(t1["customer_id"], t1["rct_arm"]))
+
+
+def _tenure_check(signups: Mapping[str, Any], frame: pd.DataFrame, index_times: Mapping[str, pd.Timestamp]) -> dict[str, Any]:
+    """명부 행의 ``tenure_days``(기준일 날짜 − 가입일, `observed_tiers`)로 가입일을 되짚어 지금 읽은 명부와 견준다.
+
+    가입일이 기준일보다 늦거나 명부에 없던 고객은 ``tenure_days`` 가 음수 · 빈 칸이다 — 빈 칸은 실행도 가입일을 몰랐던 것이라
+    대조하지 않는다. 같은 고객이 여러 기준일에 있으면 기준일마다 견준다.
+    """
+    if "tenure_days" not in frame.columns:
+        raise Stop(f"{ROSTER_FILE} 에 tenure_days 열이 없다 — 가입일을 되짚을 수 없다")
+    checked: set[str] = set()
+    mismatched: set[str] = set()
+    for origin, at in index_times.items():
+        rows = frame[frame["origin"] == origin]
+        day = at.tz_convert("Asia/Seoul").date()
+        for customer, raw in zip(rows["customer_id"], rows["tenure_days"]):
+            if raw == "":
+                continue
+            try:
+                tenure = float(raw)
+            except ValueError as error:
+                raise Stop(f"{ROSTER_FILE} 의 tenure_days 가 숫자가 아니다: {raw!r}") from error
+            if not tenure.is_integer():
+                raise Stop(f"{ROSTER_FILE} 의 tenure_days 가 정수 일수가 아니다: {raw!r}")
+            checked.add(customer)
+            if signups.get(customer) != day - pd.Timedelta(days=int(tenure)).to_pytimedelta():
+                mismatched.add(customer)
+    return {"checked": checked, "n_checked": len(checked), "n_mismatched": len(mismatched),
+            "sample_mismatched": sorted(mismatched)[:5]}
+
+
+def verify_signups(signups: Mapping[str, Any], generated_at: Any, ctx: Mapping[str, Any], results: Path) -> dict[str, Any]:
+    """지금 읽은 가입일 명부가 **이 실행이 읽은 명부** 인가(리뷰 P2). 아니면 ``Stop`` — 코호트가 조용히 달라진다.
+
+    1. 묶음의 생성 시각이 t2 여야 한다. 본선 교환 묶음은 실행이 t2 에 마지막으로 쓴다(그 뒤는 분기 폴더에 쓴다).
+    2. 실행이 t2 에 읽은 명부의 지문(``run_meta.signup_rosters.t2``)이 있으면 같은 함수로 다시 계산해 대조한다 — **전원**.
+    3. 그 지문이 없는 실행(지문을 남기기 전의 판)은 ``split_roster.csv`` 의 ``tenure_days`` 로 명부 행의 고객만 대조한다.
+       하나라도 다르면 ``Stop``. 같으면 ``partial`` — 명부 행에 없는 고객(Eligible 이 아니었던 고객)은 대조하지 못했다.
+    4. 지문이 ``ok`` 가 아니고 ``split_roster.csv`` 로도 대조할 수 없으면 ``Stop``.
+    """
+    from src.decision.observation_contract import roster_fingerprint
+
+    t1, t2 = ctx["t1"], ctx["t2"]
+    stamp = pd.Timestamp(generated_at)
+    if stamp.tzinfo is None or stamp != t2:
+        raise Stop(f"본선 교환 묶음의 생성 시각({stamp.isoformat()})이 이 실행의 t2({t2.isoformat()})가 아니다 — "
+                   "실행이 읽은 명부가 아니다")
+    recorded = (ctx["meta"].get("signup_rosters") or {}).get("t2")
+    if isinstance(recorded, Mapping) and recorded.get("status") == "ok" and isinstance(recorded.get("sha256"), str):
+        try:
+            now = roster_fingerprint(signups)
+        except TypeError as error:
+            raise Stop(f"가입일 명부의 지문을 낼 수 없다: {error}") from error
+        if (now["sha256"], now["n_customers"]) != (recorded["sha256"], recorded.get("n_customers")):
+            raise Stop(f"가입일 명부가 실행이 t2 에 읽은 명부와 다르다 — 지문 불일치(지금 {now['n_customers']}명 · "
+                       f"기록 {recorded.get('n_customers')!r}명). 교환 묶음이 실행 뒤 다시 쓰였다")
+        return {"status": "ok", "method": "fingerprint", "basis": "run_meta.signup_rosters.t2 와 같음(전원)",
+                "n_customers": now["n_customers"], "n_checked": now["n_customers"], "n_unchecked": 0}
+    why = ("run_meta.signup_rosters.t2 기록이 없다(가입일 명부 지문을 남기기 전의 실행)" if not isinstance(recorded, Mapping)
+           else f"run_meta.signup_rosters.t2 가 {recorded.get('status')!r} 다 — {recorded.get('reason') or '사유 없음'}")
+    try:
+        check = _tenure_check(signups, read_roster_frame(results, ctx["meta"]), {"t1": t1, "t2": t2})
+    except Stop as error:
+        raise Stop(f"가입일 명부를 실행 기록과 대조할 근거가 없다 — {why}; {ROSTER_FILE} 로도 대조하지 못했다: {error}") from error
+    if check["n_mismatched"]:
+        raise Stop(f"가입일 명부가 실행의 명부({ROSTER_FILE} tenure_days)와 다르다 — {check['n_mismatched']}명"
+                   f"(예: {', '.join(check['sample_mismatched'])}). 교환 묶음이 실행 뒤 다시 쓰였다")
+    if not check["n_checked"]:
+        raise Stop(f"가입일 명부를 실행 기록과 대조할 근거가 없다 — {why}; {ROSTER_FILE} 에 대조할 tenure_days 가 없다")
+    unchecked = len(set(map(str, signups)) - check["checked"])
+    return {"status": "partial", "method": "tenure_days",
+            "basis": f"{ROSTER_FILE}(sha256 대조) t1 · t2 행의 tenure_days 로 되짚은 가입일과 같음",
+            "n_customers": len(signups), "n_checked": check["n_checked"], "n_unchecked": unchecked,
+            "reason": f"{why} — 명부 행의 {check['n_checked']}명만 대조했고 {unchecked}명은 대조하지 못했다"}
+
+
+def pre_window_observation(start: pd.Timestamp, t1: pd.Timestamp, first_event_at: pd.Timestamp | None, days: int) -> dict[str, Any]:
+    """이탈 직전 창 [t1 − ``days``, t1) 이 통째로 관측됐는가(리뷰 P2).
+
+    관측이 창 도중에 시작했으면 그 앞부분은 활동이 없던 것이 아니라 기록이 없던 것이다 — 「30일 동안 활동 없음」 · 빈도 0 으로
+    세면 결손이 관측된 0 으로 둔갑한다. 관측 시작은 실행이 적은 ``timeline.start`` 와 본선의 첫 관측 이벤트 시각 중 **늦은 쪽**으로
+    본다(실행이 일찍 시작했다고 적었어도 창이 시작되기 전의 이벤트가 하나도 없으면 창 전체를 덮었는지 확인할 수 없다).
+    """
+    lo = t1 - pd.Timedelta(days=days)
+    window = {"start": lo.isoformat(), "end": t1.isoformat(), "days": days}
+    basis = "run_meta.timeline.start 와 본선 첫 관측 이벤트 시각 중 늦은 쪽"
+    if first_event_at is None:
+        return {"status": "not_run", "window": window, "observed_from": None, "basis": basis,
+                "reason": f"본선에 관측 이벤트가 없다 — 이탈 직전 {days}일 창을 관측했는지 확인할 수 없다"}
+    observed_from = max(start, first_event_at)
+    record = {"window": window, "observed_from": observed_from.isoformat(), "timeline_start": start.isoformat(),
+              "first_event_at": first_event_at.isoformat(), "basis": basis}
+    if observed_from <= lo:
+        return {"status": "ok", "reason": None, **record}
+    covered = max((t1 - observed_from) / pd.Timedelta(days=1), 0.0)
+    return {"status": "not_run", **record, "observed_days": covered,
+            "reason": f"이탈 직전 {days}일 창 [{lo.isoformat()}, {t1.isoformat()}) 중 관측된 것은 마지막 {covered:.1f}일뿐이다"
+                      f"(관측 시작 {observed_from.isoformat()}) — 그 앞은 활동이 없던 것이 아니라 기록이 없다"}
 
 
 def _observation(meta: Mapping[str, Any], t1: pd.Timestamp, window_days: int) -> dict[str, Any]:
@@ -259,15 +373,19 @@ def draw_retention(retention: Mapping[str, Any], path: Path) -> dict[str, Any]:
     ax.legend(fontsize=7, ncol=2, title="Signup month", title_fontsize=8)
     ax.set_title("Signup-month cohort retention (virtual customers)")
     fig.tight_layout()
+    # 보고서(`write_report`)보다 먼저 쓴다 — 출력 폴더가 아직 없을 수 있다(없으면 mkstemp 가 예외로 죽었다).
+    path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     os.close(fd)
     try:
         fig.savefig(tmp, format="png")
+        data = Path(tmp).read_bytes()
         os.replace(tmp, path)
     finally:
         plt.close(fig)
         Path(tmp).unlink(missing_ok=True)
-    return {"file": path.name, "status": "ok", "reason": None}
+    # 그림의 지문을 보고서에 남긴다 — 화면이 「이 보고서와 같이 쓰인 그림」인지 대조한다(리뷰 P3: latest 가 바뀌는 순간의 경합).
+    return {"file": path.name, "status": "ok", "reason": None, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
 
 
 def _same_file(a: Path, b: Path) -> bool:
@@ -388,8 +506,13 @@ def build(results: Path) -> dict[str, Any]:
     if bundle is None or not bundle.signup_dates:
         raise Stop("본선 교환 묶음의 고객 명부(가입일)가 없다")
     signups = dict(bundle.signup_dates)
+    link = verify_signups(signups, bundle.generated_at, ctx, results)
     inputs["roster"] = {"source": "본선 교환 묶음 customers.jsonl (exchange.read_exchange)", "n_customers": len(signups),
-                        "generated_at": bundle.generated_at.isoformat()}
+                        "generated_at": bundle.generated_at.isoformat(), "run_link": link}
+    if link["status"] != "ok":
+        reasons.append(f"가입일 명부를 실행 기록과 전부 대조하지 못했다(가입월 코호트 · 여정의 가입일): {link['reason']}")
+    pre_window = pre_window_observation(ctx["start"], t1, main["first_event_at"], cj.PRE_CHURN_DAYS)
+    inputs["pre_churn_window"] = pre_window
 
     purchases_all = main["purchases"] if s0_purchases is None else pd.concat(
         [main["purchases"], s0_purchases], ignore_index=True).drop_duplicates("event_id", keep="first")
@@ -412,8 +535,13 @@ def build(results: Path) -> dict[str, Any]:
                                         "n": len(set(treated) & set(outcomes.index.astype(str))),
                                         "source": f"{ROSTER_FILE}(run_meta.split_roster.file_sha256 과 같음)"}}
         sections["cohort_churn"] = {"status": "ok", **cj.cohort_churn(signups, outcomes, ctx["start"], exclude=treated)}
-        sections["pre_churn_patterns"] = {"status": "ok", **cj.pre_churn_patterns(main["window"], outcomes, t1, exclude=treated)}
-        sections["pre_churn_frequency"] = {"status": "ok", **cj.pre_churn_frequency(main["window"], outcomes, t1, exclude=treated)}
+        if pre_window["status"] == "ok":
+            sections["pre_churn_patterns"] = {"status": "ok", **cj.pre_churn_patterns(main["window"], outcomes, t1, exclude=treated)}
+            sections["pre_churn_frequency"] = {"status": "ok", **cj.pre_churn_frequency(main["window"], outcomes, t1, exclude=treated)}
+        else:
+            for key in ("pre_churn_patterns", "pre_churn_frequency"):
+                sections[key] = {"status": "not_run", "reason": pre_window["reason"]}
+            reasons.append(f"이탈 직전 행동(패턴 · 빈도)을 내지 않았다: {pre_window['reason']}")
         sections["journey_funnel"] = {"status": "ok", **cj.journey_funnel(signups, main["purchases"], outcomes, ctx["start"], t1,
                                                                          exclude=treated)}
     except (Stop, ValueError) as error:

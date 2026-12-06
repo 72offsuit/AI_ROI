@@ -473,7 +473,7 @@ export interface CohortJourney extends SprintHeader {
   pre_churn_patterns?: PreChurnPatterns | null;
   pre_churn_frequency?: PreChurnFrequency | null;
   journey_funnel?: JourneyFunnel | null;
-  retention_curve?: { file?: string | null; status?: string | null; reason?: string | null } | null;
+  retention_curve?: { file?: string | null; status?: string | null; reason?: string | null; sha256?: string | null; bytes?: number | null } | null;
   not_done?: { item: string; reason?: string | null }[] | null;
 }
 

@@ -47,6 +47,29 @@ def event_content_digest(hashes: list[bytes]) -> dict:
     return {"rows": len(hashes), "sha256": digest.hexdigest()}
 
 
+#: 가입일 명부 지문의 줄 형식 — 바꾸면 이미 남긴 실행 기록과 맞지 않는다.
+ROSTER_FINGERPRINT_FORMAT = "고객 ID 순 '<customer_id>\\t<YYYY-MM-DD>' 줄을 '\\n' 으로 이은 UTF-8 의 sha256"
+
+
+def roster_fingerprint(signups: Mapping) -> dict:
+    """가입일 명부(고객 ID → 가입일)의 지문 — 실행이 읽은 명부와 나중에 다시 읽은 명부가 같은지 대조한다(#221 리뷰 P2).
+
+    이벤트는 실행 기록(run 파일)이 파일 목록 · 바이트 다이제스트로 묶어 두지만 명부는 그렇지 않다. 교환 묶음을 다시 쓰면 고객 ID ·
+    행 수가 같은 채 가입일만 달라질 수 있고, 그러면 가입월 코호트가 조용히 바뀐다. 실행 루프가 읽을 때 이 지문을 남기고
+    (``run_meta.signup_rosters``) `cohort_report` 가 같은 함수로 다시 계산해 대조한다.
+
+    가입일이 날짜가 아닌 항목이 있으면 ``TypeError`` — 지문은 전부를 덮어야 한다(일부만 덮은 지문은 같다는 증거가 못 된다).
+    """
+    lines = []
+    for customer in sorted(signups, key=str):
+        day = signups[customer]
+        if not hasattr(day, "isoformat") or hasattr(day, "hour"):
+            raise TypeError(f"{customer} 의 가입일이 날짜가 아니다: {day!r}")
+        lines.append(f"{customer}\t{day.isoformat()}")
+    digest = hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
+    return {"n_customers": len(lines), "sha256": digest, "format": ROSTER_FINGERPRINT_FORMAT}
+
+
 def read_event_part(path: Path):
     """공개 파티션 파서. 기존 로더와 검증기가 같은 행 해석을 사용한다."""
     import pandas as pd

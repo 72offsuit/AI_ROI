@@ -60,7 +60,9 @@ import {
   NOT_OBSERVED_TEXT,
   OBSERVED_START_COHORT,
   ana001Cells,
+  cohortDescription,
   cohortName,
+  curveVerdict,
   retentionOffsets,
   averageCells,
   retentionRows,
@@ -785,7 +787,7 @@ ok("cohort: both mock sets carry the file for their own run, and the screen is w
     assert.equal(file.report, "cohort_journey");
   }
   const page = readFileSync(new URL("../src/app/(sprint)/sprint/cohort/page.tsx", import.meta.url), "utf8");
-  assert.ok(page.includes('loadSprint("cohort_journey")'), "코호트 화면이 cohort_journey 를 로더로 읽지 않는다");
+  assert.ok(page.includes('loadSprint("cohort_journey", dir)'), "코호트 화면이 cohort_journey 를 로더로 읽지 않는다");
   assert.ok(page.includes("averageCells("), "가중 평균 줄을 파일 값으로 그리지 않는다");
   assert.ok(page.includes("loadSprintImage("), "저장된 잔존 그림을 로더로 읽지 않는다");
   assert.ok(!/\?\?\s*0\b/.test(page), "코호트 화면이 결손을 0 으로 채운다");
@@ -793,6 +795,45 @@ ok("cohort: both mock sets carry the file for their own run, and the screen is w
   assert.ok(routes.includes('"/sprint/cohort"'), "사이드바 경로 목록에 코호트 화면이 없다");
   const loader = readFileSync(new URL("../src/lib/artifacts/sprint.ts", import.meta.url), "utf8");
   assert.match(loader, /"cohort_journey",\n\]\);/, "cohort_journey 가 run_id 대조 대상(RUN_FILES)이 아니다");
+});
+
+ok("cohort: the picture is drawn only when it is tied to this file — its digest, or one pinned run folder", () => {
+  const a = "a".repeat(64);
+  const b = "b".repeat(64);
+  // 파일이 적은 지문과 같으면 싣는다 — 폴더를 고정했든 못 했든
+  assert.equal(curveVerdict({ pinned: false, expected: a, actual: a }).show, true);
+  assert.equal(curveVerdict({ pinned: true, expected: a, actual: a }).show, true);
+  // 지문이 다르면 폴더를 고정했어도 싣지 않는다(다른 실행의 그림)
+  for (const pinned of [true, false]) {
+    const verdict = curveVerdict({ pinned, expected: a, actual: b });
+    assert.equal(verdict.show, false);
+    assert.match(verdict.reason, /지문과 다릅니다/);
+  }
+  // 지문이 없는 판 — 같은 실행 폴더에서 읽었을 때만 싣고, 아니면 사유를 보인다
+  for (const missing of [undefined, null, "", 0]) {
+    assert.equal(curveVerdict({ pinned: true, expected: missing, actual: b }).show, true);
+    const verdict = curveVerdict({ pinned: false, expected: missing, actual: b });
+    assert.equal(verdict.show, false);
+    assert.match(verdict.reason, /확인할 수 없어/);
+  }
+  const page = readFileSync(new URL("../src/app/(sprint)/sprint/cohort/page.tsx", import.meta.url), "utf8");
+  assert.ok(page.includes("const dir = pinSprintDir();"), "코호트 화면이 요청마다 실행 폴더를 한 번 정하지 않는다");
+  assert.ok(page.includes('loadSprint("cohort_journey", dir)') && page.includes("loadSprintImage(curveName, dir)"),
+    "표와 그림을 같은 폴더에서 읽지 않는다");
+  assert.ok(page.includes("curveVerdict("), "그림을 싣기 전에 같은 실행의 것인지 판정하지 않는다");
+  const loader = readFileSync(new URL("../src/lib/artifacts/sprint.ts", import.meta.url), "utf8");
+  assert.ok(loader.includes("loadSprintImage(name: string, dir: string = SPRINT_DIR)"), "그림 로더가 읽을 폴더를 받지 않는다");
+});
+ok("cohort: 「관측 기록」 is said of a real run only — a mock set is hand-written", () => {
+  assert.match(cohortDescription("results"), /관측 기록입니다\.$/);
+  for (const source of ["mock", undefined, null, "other"]) {
+    const text = cohortDescription(source);
+    assert.ok(!text.includes("관측 기록"), `${String(source)} 에서 관측 기록이라고 말한다`);
+    assert.match(text, /목업/);
+  }
+  const page = readFileSync(new URL("../src/app/(sprint)/sprint/cohort/page.tsx", import.meta.url), "utf8");
+  assert.ok(page.includes("description={cohortDescription(source)}"), "화면 설명이 출처에 따라 갈리지 않는다");
+  assert.ok(!page.includes("관측 기록입니다"), "화면에 고정 문장이 남아 있다");
 });
 
 /* ── No "later cycle" on screen (2026-12-06) ────────────────────────────────
@@ -869,6 +910,19 @@ ok("strategy gloss: the seven listed ids have a sentence; nothing else does, inh
   for (const v of ["S7", "s1", "", " S1", null, undefined, 1, "constructor", "__proto__", "toString"]) {
     assert.equal(strategyGloss(v), null, String(v));
   }
+});
+ok("strategy gloss: a sentence promises no more than the code does — approximation, the two costs, who is left out", () => {
+  const s5 = strategyGloss("S5");
+  // 탐욕 근사다(optimize.py) — 「합이 가장 커지도록」처럼 최적을 약속하지 않는다
+  assert.ok(s5.includes("근사") && s5.includes("보장하지 않습니다"), "S5 설명에 근사라는 단서가 없다");
+  assert.ok(!s5.includes("가장 커지도록"), "S5 설명이 최적 배정을 약속한다");
+  // 고를 때 빼는 비용(1판 계획 단가 · 2판 예상 비용)과 예산에서 차감하는 비용(늘 계획 단가)을 갈라 적는다(DR-274)
+  assert.ok(s5.includes("고를 때 빼는 비용") && s5.includes("예상 비용") && s5.includes("예산에서 차감하는 비용"), "S5 설명이 두 비용을 가르지 않는다");
+  assert.ok(!s5.includes("S4 와 같은"), "S5 설명이 S4 의 비용 기준에 기대어 있다");
+  assert.ok(strategyGloss("S3").includes("0 이하인 고객은 뺍니다"), "S3 설명에 제외 조건이 없다");
+  const s6 = strategyGloss("S6");
+  assert.ok(s6.includes("점수가 없는 고객") && s6.includes("T3"), "S6 설명에 점수 결손 고객의 처치가 없다");
+  assert.ok(s6.includes("모두 손해로 예측돼도 보냅니다"), "S6 설명에 「보낼지는 규칙이 정한다」가 없다");
 });
 ok("strategy screen: the sentence sits next to the file's id and name, and says it is not a file value", () => {
   const page = readFileSync(new URL("../src/app/(sprint)/sprint/strategy/page.tsx", import.meta.url), "utf8");

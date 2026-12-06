@@ -306,6 +306,8 @@ CHECK_EVALUATED, CHECK_NOT_EVALUABLE = "evaluated", "not_evaluable"
 
 
 CAUSE_INVALID_TIME, CAUSE_MISSING_METRIC = "invalid_time", "missing_metric"
+#: 한 경보에 묶인 규칙들의 사유가 서로 다를 때의 경보 ``cause`` — 규칙별 사유는 ``rule_reasons`` 에 있다(#361 P3).
+CAUSE_MIXED = "mixed"
 
 
 def _time_issue(row: Any) -> str | None:
@@ -397,15 +399,17 @@ def alerts(drift_df: pd.DataFrame | None, trend: pd.DataFrame | None,
     for check in performance_rule_checks(trend, th):
         t, metric = check["time"], check["metric"]
         if check["status"] != CHECK_EVALUATED:
-            # 평가하지 못한 규칙 — 시점 · 지표마다 한 건, 걸린 규칙 이름을 모은다.
+            # 평가하지 못한 규칙 — 시점 · 지표마다 한 건, 걸린 규칙 이름과 **규칙별 사유**를 모은다(#361 P3 — 같은
+            # 시점 · 지표의 하한은 「값 결손」, 하락은 「기준 시점 기준일 오류」처럼 사유가 다를 수 있다).
             alert = pending.get((t, metric))
             if alert is None:
                 alert = pending[(t, metric)] = {
                     "type": "performance_not_evaluable", "time": t, "metric": metric,
                     "reference_time": check["reference_time"], "severity": LEVEL_NA, "rules": [],
-                    "cause": check["cause"], "message": f"{t} {metric} 비교 불가 — {check['reason']}"}
+                    "rule_reasons": [], "cause": None, "message": None}
                 out.append(alert)
             alert["rules"].append(check["rule"])
+            alert["rule_reasons"].append({"rule": check["rule"], "cause": check["cause"], "reason": check["reason"]})
             if check["reference_time"] is not None:
                 alert["reference_time"] = check["reference_time"]
         elif check["fired"] and check["rule"] == "roc_auc_floor":
@@ -419,7 +423,25 @@ def alerts(drift_df: pd.DataFrame | None, trend: pd.DataFrame | None,
                 "change": check["change"], "threshold": check["threshold"], "severity": LEVEL_ALERT,
                 "message": f"{metric} {check['reference_value']:.3f} → {check['value']:.3f} (기준 {check['threshold']})",
             })
+    for (t, metric), alert in pending.items():
+        _settle_not_evaluable(alert, t, metric)
     return out
+
+
+def _settle_not_evaluable(alert: dict[str, Any], t: str, metric: str) -> None:
+    """묶인 규칙들의 사유로 경보의 ``cause`` · ``message`` 를 정한다 — 하나로 같으면 그 값, 다르면 규칙마다 적는다.
+
+    ``cause`` 는 규칙들의 사유가 모두 같으면 그 사유(``invalid_time`` · ``missing_metric``), 다르면 ``mixed`` 다 — 첫 규칙의
+    사유만 대표로 남기지 않는다. 규칙별 정확한 사유는 언제나 ``rule_reasons`` 에 있다.
+    """
+    reasons = alert["rule_reasons"]
+    causes = {r["cause"] for r in reasons}
+    alert["cause"] = next(iter(causes)) if len(causes) == 1 else CAUSE_MIXED
+    texts = {r["reason"] for r in reasons}
+    if len(texts) == 1:
+        alert["message"] = f"{t} {metric} 비교 불가 — {reasons[0]['reason']}"
+    else:
+        alert["message"] = f"{t} {metric} 비교 불가 — " + " · ".join(f"{r['rule']}: {r['reason']}" for r in reasons)
 
 
 def drift_to_records(drift_df: pd.DataFrame) -> dict[str, dict[str, Any]]:
