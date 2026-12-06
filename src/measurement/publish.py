@@ -163,8 +163,8 @@ def assemble_orders(
     `purchase` 는 주문 단위 1행이고 `product_id`·`quantity`·`unit_price` 가
     `NOT_APPLICABLE` 이다 — 값이 있으면 `validate_event()` 가 거부한다. 즉 **한
     주문의 품목을 `events` 안에서 재구성할 방법이 없다.** 품목·원가·배송비는 교환
-    파일(커머스 · 시뮬레이터, `exchange`, 이슈 #100 · #117)이 싣고, 같은 `order_id`
-    인 주문에만 붙는다.
+    파일(커머스 · 시뮬레이터, `exchange`, 이슈 #100 · #117)이 싣고, 같은 출처의 같은
+    `order_id` 인 주문에만 붙는다.
 
     ★ 붙이는 기준은 **`order_id` 가 교환 파일에 있는가**다. 교환 파일에 없는 주문은
     `items=()` 로 남고 `cogs()` 가 `NO_COST_BASIS` 를 낸다. 호출하는 쪽이 **같은
