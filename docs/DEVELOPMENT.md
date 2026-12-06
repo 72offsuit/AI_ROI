@@ -88,6 +88,52 @@ npm run dev            # http://127.0.0.1:3001  (AIROI_DASHBOARD_HOST 로 바인
 
 `results/` 의 게시물을 **읽기만** 한다. 계산하지 않는다.
 
+### 실험실 — 고객 생성과 전략 실험을 화면에서 (#378)
+
+대시보드에서 **실험실(`/lab`)만** 엔진을 실행한다. 나머지 화면은 지금처럼 읽기만 한다. 근거와 기각한 안은
+`docs/decisions/DR-378-experiment-lab.md`.
+
+```bash
+# 저장된 모델 묶음이 하나 있어야 한다 — 예측은 다시 학습하지 않고 불러와 쓴다(위의 학습 · 저장 실행이 만든 models/ 폴더)
+cd dashboard
+AIROI_LAB_MODELS="../models/${RUN_ID}" AIROI_PYTHON="../.venv/bin/python" npm run dev   # → http://127.0.0.1:3001/lab
+```
+
+두 경로는 **명령을 친 폴더(`dashboard/`) 기준**으로 적는다. 엔진은 저장소 루트에서 돌기 때문에 대시보드가 상대 경로를 `dashboard/`
+기준 절대 경로로 풀어 넘긴다(`dashboard/src/lib/lab/paths.ts`). 절대 경로는 그대로 쓰고, `python3` 처럼 이름만 적으면 PATH 에서 찾는다.
+아래 명령줄 예는 저장소 루트에서 치는 것이라 `models/…` 가 루트 기준이다.
+
+화면이 하는 일은 명령줄로도 그대로 된다(명령 하나가 프로세스 하나다).
+
+```bash
+python -m src.orchestration.lab create   --customers 2000 --seed 7 --models "models/${RUN_ID}"   # 세계 만들기
+python -m src.orchestration.lab compare  --world <세계 ID> --strategies S0,S1,S5,RULE              # 같은 시점에서 갈라 비교
+python -m src.orchestration.lab advance  --world <세계 ID> --days 42 --strategy S5                 # 하나를 적용해 진행
+python -m src.orchestration.lab schedule --world <세계 ID> --steps "30:,60:S1,60:S5"               # 구간을 차례로
+python -m src.orchestration.lab_agent    --world <세계 ID>                                         # 기록 요약 · 다음 실험 제안
+```
+
+| 환경 변수 | 뜻 |
+|---|---|
+| `AIROI_LAB_MODELS` | 예측에 쓸 저장 모델 폴더. 대시보드에 줄 때 상대 경로는 `dashboard/` 기준(명령줄에서 엔진을 바로 부를 때는 친 폴더 기준). 없으면 세계를 만들 때 `--models` 로 준다 |
+| `AIROI_PYTHON` | 대시보드가 엔진을 실행할 파이썬(기본 `python3`). 상대 경로는 `dashboard/` 기준. 딥러닝 선택지는 torch 가 있는 환경이어야 돈다 |
+| `AIROI_LAB_DISABLE` | 화면의 실행 제어를 켜고 끈다. 설정하지 않으면 이 기기에서만 여는 주소(기본 `127.0.0.1`)일 때만 켜진다 — 컨테이너(`0.0.0.0`)에서는 꺼져 있고 `0` 을 줘야 켜진다. `1` 은 어디서든 끈다(기록 보기만) |
+| `ANTHROPIC_API_KEY` | 분석 에이전트용. 없으면 에이전트만 「미실행」으로 남고 나머지는 그대로 돈다 |
+
+- 기록은 `results/lab/<세계 ID>/` 에만 쓴다. 정식 실행 결과(`results/sprint-v0/`)를 건드리지 않는다.
+- 화면은 엔진을 바로 띄우지 않고 접수 창구(`python -m src.orchestration.lab_launch …`, 인자는 엔진과 같다)를 띄운다. 창구가
+  표준 라이브러리만으로 접수 기록(`job.json` 의 `status: starting`)을 먼저 쓰고 엔진을 지켜본다 — 엔진이 불러오다 죽거나 거절해도
+  사유가 기록에 남아 화면에 보인다. 명령줄에서는 엔진(`lab`)을 바로 불러도 된다.
+- 전략 비교가 도중에 실패하면 단계는 늘지 않고, 그 시도가 만든 분기 폴더는 지운다. 분기 폴더는 시도마다 새로 만들어 같은 조건으로
+  다시 실행할 수 있다. 일정이 도중에 실패하면 끝난 구간까지는 단계로 남고, 어디서 멈췄는지가 진행 기록에 있다.
+- **기본 `docker compose` 배치에서는 실험실이 돌지 않는다.** 대시보드 컨테이너는 밖으로 여는 주소라 제어가 꺼져 있고
+  (`AIROI_LAB_DISABLE` 참고), `results` 볼륨을 **읽기 전용**으로 물린다 — `AIROI_LAB_DISABLE=0` 만 줘서는 실험실 기록을 쓸 수 없다.
+  컨테이너에서 쓰려면 `results` 를 쓰기 가능으로 물리고 저장 모델 폴더(`AIROI_LAB_MODELS`)와 `data` 볼륨도 함께 물려야 하며,
+  밖으로 열린 주소에서 제어를 켜는 배치는 접근을 따로 막아야 한다. 이 저장소는 그 구성을 제공하지 않는다.
+- 최종 평가 · 재평가에 쓴 seed 로는 세계를 만들지 않는다(거절).
+- **수치는 탐색용이다** — 세계 전체 창 지표 · 1회 · 구간 추정 없음. 정식 결과처럼 인용하지 않는다.
+- 사용자 규칙(`RULE`)은 값만 다른 별도 전략이다. S1 과 C_rule 의 정의는 바뀌지 않는다.
+
 > **`Plan/` 없이도 빌드된다** (#207). 디자인 토큰 CSS(`dashboard/src/styles/tokens.generated.css`)를 커밋해 두었고,
 > `Plan/DESIGN.md` 가 있으면 `npm run dev`·`build` 가 그것과 대조한다. 없으면 `tokens:check 미실행` 을 출력하고 커밋본을 쓴다 —
 > **대조하지 않았다는 뜻이다.** 토큰을 다시 생성(`npm run tokens:generate`)하려면 `Plan/` 접근 권한이 필요하다.
@@ -143,9 +189,9 @@ src/diagnostics/    시뮬 팀 — 정답 대비 사후 채점 (두 GATE 이후)
   - 세그먼트 · 전략 S0~S6 · 예산 최적화 · What-if · ROI
     - S5 가 고객을 고를 때 빼는 비용을 고르는 선택 사항 `--s5-objective-cost {planned,expected}` — 기본은 1판(`planned`, 계획 단가). 2판(`expected`)의 결과는 참고 재평가 중이다(#274 · `docs/decisions/DR-274-s5-expected-cost.md`)
   - 모니터링 — PSI · 시점별 성능 · 경보. 끝난 실행의 저장된 기록으로 `monitoring_report.json` 을 만드는 **별도 명령**이다(`python -m src.decision.monitoring_report --results … --feature-store … --out …`, 선택 `--observe-feature-store` · `--observe-results` 는 다른 실행을 관찰로만 싣는다) — 실행 루프가 자동으로 만들지 않고, 라벨 · 모델로 새로 평가하지 않는다(#222, `docs/decisions/DR-222-monitoring-report.md`)
-- `src/orchestration/` — 실행 루프(`run_sprint`) · `src/main.py` 5개 모드 · 모델과 Feature 저장 · 불러오기(#214) · GATE 2 봉인 기록(`gate2_lock`)
+- `src/orchestration/` — 실행 루프(`run_sprint`) · `src/main.py` 5개 모드 · 모델과 Feature 저장 · 불러오기(#214) · GATE 2 봉인 기록(`gate2_lock`) · 실험실 엔진(`lab` · `lab_dl` · `lab_agent`, #378)
 - `scripts/` — AI 대 규칙 증분이익 구간 · 균형 점검(`ai_vs_rule.py`, #220) · 과제 Test 1회 평가 진입점(`evaluate_ml004.py`, #218) · Qini 그림(`plot_qini.py`)
-- `dashboard/` — Next.js. 측정 게시물 화면과 실행 결과 화면(이탈 · Uplift · 세그먼트 · 고객 대조 · 전략·ROI · A/B · 데이터 근거). `results/` 를 읽기만 한다. 불러온 모델 실행(`--load-models`)은 그 실행의 평가 블록을 그대로 그리고, 하지 않은 것은 「미실행」과 사유로 표시한다(`docs/decisions/DR-147-loaded-model-run-display.md`). 고객 대조 화면 규칙은 `docs/decisions/DR-147-customer-contrast.md`
+- `dashboard/` — Next.js. 측정 게시물 화면과 실행 결과 화면(이탈 · Uplift · 세그먼트 · 고객 대조 · 전략·ROI · A/B · 데이터 근거). `results/` 를 읽기만 한다 — 실험실(`/lab`, #378)만 엔진을 실행하고 `results/lab/` 에 쓴다. 불러온 모델 실행(`--load-models`)은 그 실행의 평가 블록을 그대로 그리고, 하지 않은 것은 「미실행」과 사유로 표시한다(`docs/decisions/DR-147-loaded-model-run-display.md`). 고객 대조 화면 규칙은 `docs/decisions/DR-147-customer-contrast.md`
 - 봉인 · 평가
   - GATE 1 **부분 봉인** (`PARTIAL_FREEZE`, 2026-11-30, 태그 `gate1-sealed`) — 완전 봉인은 아니다(#163)
   - GATE 2 봉인(2026-12-03, 광진 서명 — `config/gate2_lock.yaml`, `docs/decisions/DR-170-gate2-lock.md`)
@@ -164,7 +210,8 @@ src/diagnostics/    시뮬 팀 — 정답 대비 사후 채점 (두 GATE 이후)
 - LSTM · 앙상블의 공식 비교(#218) — 세 모델 공식 비교는 미실시. 개발 세계 검증 구간의 참고 비교만 있고(딥러닝이 낮았다 · 설정 무조정) 운영 모델은 그대로다
 - 성능 추이의 여러 시점(기준일 반복 검증 #304) — 모니터링 보고서의 성능 추이는 기록된 두 시점뿐이다
 - SRS §72 결과 파일 묶음 전체 점검 · 실행 루프의 모니터링 보고서 자동 생성(#222 의 남은 범위)
-- 대시보드 분석 에이전트(#306) — 설계 단계
+- 대시보드 분석 에이전트(#306) — 설계 단계. 실험실의 분석 에이전트(#378)는 세계 기록만 읽는 별도 구현이고, 실제 호출은 아직 확인하지 못했다
+- 실험실에서 실제 서비스 데이터를 중간부터 받는 경로 · 탐색 결과의 구간 추정(#378 범위 밖)
 - 커머스 서비스(`Ecommerce_Service`)와 시뮬레이터의 실시간 연결 — 지금은 같은 이벤트 · 교환 파일 계약을 공유한다
 
 ---
@@ -269,7 +316,7 @@ src/decision/        Feature·Churn·Uplift·CLV·전략·최적화·모니터�
 src/orchestration/   실행 루프 · main CLI · GATE 2 봉인 기록        시스템 팀
 src/diagnostics/     Ground-truth 대비 사후 채점                    시뮬 팀
 scripts/             공식 분석 · 평가 진입점 · 그림 생성
-dashboard/           Next.js — results/ 를 읽기만 한다
+dashboard/           Next.js — results/ 를 읽기만 한다(실험실 /lab 만 엔진 실행)
 config/              경제 규칙 · 실험 · 모델 설정 · 봉인 기록
 docs/decisions/      결정 기록 · 모델 카드
 Plan/                PRD/SRS 서브모듈 (private · 읽기 전용)
