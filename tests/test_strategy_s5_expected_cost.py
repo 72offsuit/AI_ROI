@@ -322,13 +322,62 @@ class ExpectedCostEstimate(unittest.TestCase):
         self.assertEqual(arm["objective_cost_source"], "planned")
         self.assertIn("짝 purchase 가 없는 coupon_use 1건", arm["fallback"])
         self.assertEqual((arm["n_coupon_use_events"], arm["n_coupon_use_unmatched"]), (1, 1))
-        self.assertEqual(arm["components"]["coupon_cost"]["value"], 0)              # 측정 함수는 ok/0 을 낸다 — 그대로 남긴다
+        # 측정 함수는 ok/0 을 낸다. 그 값은 팔 전체의 쿠폰 비용이 아니다 — 구성요소는 계산 불가, 0 은 부분합으로 따로(#365 후속)
+        self.assertEqual(arm["components"]["coupon_cost"]["status"], "unavailable")
+        self.assertIsNone(arm["components"]["coupon_cost"]["value"])
+        self.assertEqual(arm["components"]["coupon_cost"]["reason_code"], "NO_SOURCE_EVENT")
+        self.assertEqual(arm["coupon_cost_assembled_orders_only"]["metric"]["status"], "ok")
+        self.assertEqual(arm["coupon_cost_assembled_orders_only"]["metric"]["value"], 0)
         self.assertNotIn("expected_cost_krw", arm)
         gain = pd.DataFrame({"T2": [1000.0]}, index=["C1"])
         budget_costs = {"T2": PLANNED["T2"]}
         self.assertEqual(optimize_budget(gain, budget_costs, 10_000.0, objective_cost={"T2": 15.0}), {"C1": "T2"})
         self.assertEqual(optimize_budget(gain, budget_costs, 10_000.0,
                                          objective_cost={"T2": record["objective_costs_krw"]["T2"]}), {})
+
+    def test_partial_coupon_sum_is_not_published_as_the_arm_coupon_cost(self) -> None:
+        """#365 승인 리뷰 후속(P3) — 짝 있는 쿠폰 1건 + 짝 없는 쿠폰 1건. 고치기 전에는 짝 있는 1건의 부분합이
+        components.coupon_cost 에 ok 로 남아 팔 전체의 쿠폰 비용처럼 읽혔다. 이제 구성요소는 계산 불가이고 부분합은
+        이름을 달고 따로 남는다. 배정에 쓰는 값(계획 단가)은 그대로다."""
+        inside = T1_AT + timedelta(days=3)
+        assignment = {"B0": "T2", "B1": "T2"}
+        events = [
+            _event("B0", "push_sent", T1_AT, campaign_id="RCT", treatment_id="T2"),
+            _event("B1", "push_sent", T1_AT, campaign_id="RCT", treatment_id="T2"),
+            _event("B0", "purchase", inside, order_id="O-B0-1", order_amount=45_000, treatment_id="T2"),
+            _event("B0", "coupon_use", inside, order_id="O-B0-1", coupon_id="CP-T2", treatment_id="T2"),
+            _event("B1", "coupon_use", inside, order_id="O-B1-1", coupon_id="CP-T2", treatment_id="T2"),  # 짝 없음
+        ]
+        record = self._estimate(events, assignment)
+        arm = record["arms"]["T2"]
+        self.assertEqual(record["objective_costs_krw"]["T2"], PLANNED["T2"])
+        self.assertEqual((arm["n_coupon_use_events"], arm["n_coupon_use_unmatched"]), (2, 1))
+        coupon = arm["components"]["coupon_cost"]
+        self.assertEqual((coupon["status"], coupon["value"], coupon["reason_code"]), ("unavailable", None, "NO_SOURCE_EVENT"))
+        self.assertIn("coupon_use 1건", coupon["reason_detail"])
+        self.assertEqual(coupon["unit"], "krw")
+        partial = arm["coupon_cost_assembled_orders_only"]
+        self.assertEqual(partial["metric"]["status"], "ok")
+        self.assertEqual(partial["metric"]["value"], 3000)                # 짝 있는 1건만 센 값(리뷰 반례의 3,000원)
+        self.assertIn("부분합", partial["note"])
+        self.assertIn("목적식에 쓰지 않는다", partial["note"])
+        # 다른 구성요소는 그대로 ok 다
+        self.assertEqual(arm["components"]["message_cost"]["status"], "ok")
+        self.assertEqual(arm["components"]["shipping_subsidy"]["status"], "ok")
+
+    def test_matched_coupons_keep_the_measured_component(self) -> None:
+        """대조군 — 짝 없는 쿠폰이 없으면 구성요소는 측정 함수의 값 그대로이고 부분합 키가 없다."""
+        inside = T1_AT + timedelta(days=3)
+        events = [
+            _event("B0", "push_sent", T1_AT, campaign_id="RCT", treatment_id="T2"),
+            _event("B0", "purchase", inside, order_id="O-B0-1", order_amount=45_000, treatment_id="T2"),
+            _event("B0", "coupon_use", inside, order_id="O-B0-1", coupon_id="CP-T2", treatment_id="T2"),
+        ]
+        arm = self._estimate(events, {"B0": "T2", "B1": "T2"})["arms"]["T2"]
+        self.assertIsNone(arm["fallback"])
+        self.assertEqual(arm["components"]["coupon_cost"]["status"], "ok")
+        self.assertEqual(arm["components"]["coupon_cost"]["value"], 3000)
+        self.assertNotIn("coupon_cost_assembled_orders_only", arm)
 
     def test_coupon_use_without_order_id_falls_back_to_planned(self) -> None:
         inside = T1_AT + timedelta(days=3)

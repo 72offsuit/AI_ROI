@@ -1449,6 +1449,19 @@ def s5_expected_costs(raw_root: Path, t1: datetime, t2: datetime, rct_assignment
             if unmatched:
                 fallback = (f"같은 창 · 같은 팔에 짝 purchase 가 없는 coupon_use {len(unmatched)}건 — 쿠폰 비용을 셀 수 "
                             "없다(0 원으로 보지 않는다)")
+                # PR #365 승인 리뷰 후속(P3) — 측정 함수는 조립된 주문의 쿠폰만 세어 ok 를 낸다. 그 부분합이
+                # components.coupon_cost 에 ok 로 남으면 팔 전체의 쿠폰 비용으로 읽힌다. 구성요소는 계산 불가로 적고,
+                # 부분합은 「부분합」이라는 이름으로 따로 둔다. 배정(목적식)은 위 fallback 대로 계획 단가라 바뀌지 않는다.
+                record["coupon_cost_assembled_orders_only"] = {
+                    "metric": parts["coupon_cost"],
+                    "note": (f"짝 purchase 가 있는 주문의 쿠폰만 센 부분합 — 짝 없는 coupon_use {len(unmatched)}건이 "
+                             "빠졌다. 팔 전체의 쿠폰 비용이 아니고 목적식에 쓰지 않는다"),
+                }
+                parts["coupon_cost"] = mc.metric_to_json(sc.MetricValue.unavailable(
+                    sc.ReasonCode.NO_SOURCE_EVENT,
+                    f"짝 purchase 가 없는 coupon_use {len(unmatched)}건 — 그 쿠폰 사용을 주문으로 조립할 수 없어 팔 전체의 "
+                    "쿠폰 비용을 셀 수 없다(부분합은 coupon_cost_assembled_orders_only)",
+                    unit=sc.Unit.KRW))
             elif bad:
                 fallback = "구성요소 계산 불가: " + " · ".join(
                     f"{name}({parts[name].get('reason_code') or parts[name].get('status')})" for name in bad)

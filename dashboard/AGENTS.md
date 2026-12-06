@@ -15,7 +15,7 @@
 | 화면군 | 산출 주체 | 상태 |
 |---|---|---|
 | **관측** `(observability)/` | `src/measurement/` | **C1 에서 구현** — 7화면 |
-| **결과** `(results)/` | `src/decision/` | **이후 사이클.** 사이드바에 비활성으로 노출하되 **라우트 파일을 만들지 않는다.** 빈 디렉터리는 "구현했다"로 읽힌다 |
+| **결과** `(results)/` | `src/decision/` | **만들지 않는다(2026-12-06).** 처음 계획한 결과 화면군(DB-003~DB-010)이 보여 주려던 것은 아래 스프린트 결과 화면이 보여 준다. 사이드바의 비활성 목록(「이후 사이클」)은 지웠다 — 프로젝트가 12/10 발표로 끝나 「이후」가 없다. 라우트 파일도 만들지 않는다 |
 | **스프린트 결과** `(sprint)/sprint/*` | sprint-v0 파이프라인 — `results/sprint-v0/latest/` 8종 | **이슈 147 — 중간발표용 7화면.** 위 `(results)/` 와 별개다(측정 계약 봉투가 아니라 스프린트 파일을 읽는다). 목업은 `AIROI_SPRINT_SOURCE=mock`(`npm run dev:sprint-mock`)일 때만 쓰고 화면마다 `목업` 배지가 붙는다 — **실파일이 없다고 목업으로 자동 대체하지 않는다.** 숫자 포맷은 `src/lib/format/sprint.ts` 한 곳에서만 한다(DG-3 의 문서화된 예외 — 스프린트 파일에 `*_formatted` 가 없다). `realism_report.json` 은 DG-1 때문에 `docs/research/` 가 아니라 `results/sprint-v0/latest/` 의 사본을 읽는다 — 원본은 **공개판** `docs/research/realism_public.json` 이고 없으면 미생성이다. 내부 리서치 리포트는 시스템 팀 열람 금지라 링크 · 목업(fixture import)으로도 쓰지 않는다(#163) |
 
 ---
@@ -88,6 +88,15 @@ grep -rn '?? 0\|\|\| 0\|Number(\|parseFloat(\|toFixed(\|toLocaleString(' src   #
 
 M-06 §4.16 이 추가한다. **그 전까지 `ok`·`unconfirmed` 셀은 `계약 준비 중` 으로 렌더된다** (`src/lib/format/metric.ts`).
 **`m.value` 를 직접 포맷해 이 자리를 메우지 않는다** — 그 순간 DG-3 을 어기고 `?? 0` 이 따라온다.
+
+### 스프린트 결과 — 봉인 표시 (`sealed`)
+
+`sealed` 는 실행 루프가 모든 스프린트 결과 파일 머리에 **상수로** 쓰는 값이다(`src/orchestration/run_sprint.py` `_header` — #154 부터 `false`).
+GATE 기록에서 계산한 값이 아니고, 결과 파일에는 GATE 1 · 2 봉인 상태나 GATE 4 판정을 적는 칸이 없다. 그래서 화면은 `false` 를
+**「봉인 판정 기록 없음」** 으로만 적는다 — 「잠정 값」 · 「파라미터 · 라벨 확정 전」 · 「성능 주장에 쓰지 않는다」처럼 실행마다 사실이 다른
+단정을 붙이지 않고, 없는 상태 필드를 지어내지 않는다. **판정이 없다는 사실은 경고 톤(`provisional`)으로 계속 보인다** — 화면 머리 칩 ·
+개요 상자 모두. `true` 만 봉인이고, boolean 이 아니면 「sealed 표기 없음」이다. 사이드바는 파일을 읽지 않으므로 어느 실행의 봉인 상태도
+적지 않는다. 문구는 `src/lib/format/sprint-seal.ts` 한 곳에 있고 `npm run check:state-map` 이 검사한다.
 
 ### 스프린트 결과 — 불러온 모델 실행 (`--load-models`)
 

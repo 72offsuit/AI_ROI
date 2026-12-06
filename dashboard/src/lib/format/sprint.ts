@@ -88,6 +88,15 @@ export function fmtInt(value: unknown): string | null {
   return formatter("i", { maximumFractionDigits: 0 }).format(value);
 }
 
+/**
+ * An identifier that happens to be a number (a run's `seed`) — digits only, no thousands separator.
+ * `fmtInt` would print seed 20260910 as "20,260,910", which reads as a quantity. Non-integers → null.
+ */
+export function fmtId(value: unknown): string | null {
+  if (!isNum(value) || !Number.isInteger(value)) return null;
+  return String(value);
+}
+
 /** A fraction shown as a percentage, e.g. `0.284` → `28.4%`. */
 export function fmtPct(value: unknown, digits = 1): string | null {
   if (!isNum(value)) return null;

@@ -389,3 +389,16 @@ PR-AUC · Brier 가 기록돼 있고, 기준일 셋을 모두 읽을 수 있고,
 생성 시각과 `alert_rule_evaluation.performance` 5건에 `cause`(전부 `null` — 다섯 규칙 모두 평가됐다) 칸이 생긴 것뿐이다. `status` ok ·
 경보 10건(목록 동일, 성능 경보 0) · 임계 초과 2개/8개 · 두 기간의 드리프트 전부 · 성능 두 시점 · 관찰(옮긴 ROC-AUC 0.857) · 입력 기록이
 같다.
+
+## 승인 뒤 후속(2026-12-06, PR #361 승인 리뷰의 P3)
+
+광진의 승인 리뷰(`f86a288`)가 P3 로 남긴 것: t1 기준일이 잘못되고(`NaT`) 유효한 t2 의 ROC-AUC 가 비면 t2 하한은 `missing_metric`,
+하락은 `invalid_time` 이다. 같은 시점 · 지표의 두 규칙을 묶은 `performance_not_evaluable` 경보에는 **첫 사유만** 남았다
+(`alert_rule_evaluation` 에는 두 규칙의 사유가 각각 있었고, 잘못된 발화나 정상 판정은 없었다).
+
+- **고친 것.** 묶인 경보에 `rule_reasons`(규칙마다 `rule` · `cause` · `reason`, `rules` 와 같은 순서)를 싣는다. 경보의 `cause` 는
+  규칙들의 사유가 모두 같으면 그 사유, 다르면 `mixed` 다. `message` 는 사유 문장이 하나면 전과 같고, 다르면 규칙마다 적는다
+  (예: 「t2 roc_auc 비교 불가 — roc_auc_floor: 이 시점 값 결손 · roc_auc_drop: 기준 시점 기준일 오류 — …」).
+- **바뀌지 않는 것.** 규칙 평가(`performance_rule_checks`) · 임계 · 발화 여부 · `alert_rule_evaluation`. 평가하지 못한 규칙이 없으면
+  출력이 같다 — 위 「리뷰 반영 3차」의 실제 보고서는 다섯 규칙이 모두 평가돼 이 경보가 없다(기록 기준, 보고서는 다시 만들지 않았다).
+- 시험 2건 추가(리뷰 사례 · 같은 사유 다른 문장) — 고치기 전 코드에서 실패.
