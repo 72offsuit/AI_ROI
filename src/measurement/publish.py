@@ -162,8 +162,9 @@ def assemble_orders(
 
     `purchase` 는 주문 단위 1행이고 `product_id`·`quantity`·`unit_price` 가
     `NOT_APPLICABLE` 이다 — 값이 있으면 `validate_event()` 가 거부한다. 즉 **한
-    주문의 품목을 `events` 안에서 재구성할 방법이 없다.** 품목·원가·배송비는 커머스
-    교환 파일(`exchange`, 이슈 #100)이 싣고, 같은 `order_id` 인 주문에만 붙는다.
+    주문의 품목을 `events` 안에서 재구성할 방법이 없다.** 품목·원가·배송비는 교환
+    파일(커머스 · 시뮬레이터, `exchange`, 이슈 #100 · #117)이 싣고, 같은 출처의 같은
+    `order_id` 인 주문에만 붙는다.
 
     ★ 붙이는 기준은 **`order_id` 가 교환 파일에 있는가**다. 교환 파일에 없는 주문은
     `items=()` 로 남고 `cogs()` 가 `NO_COST_BASIS` 를 낸다. 호출하는 쪽이 **같은
@@ -260,8 +261,13 @@ def choose_headline_code(
     *,
     events_ingested: Mapping[str, object] | None = None,
     contract_violation: bool = False,
+    freeze_not_run: bool = False,
 ) -> str:
     """최상위 판정 하나. **순위는 계약이 정하고 이 함수가 구현한다.**
+
+    `freeze_not_run` — `freeze_status.verification == "not_run"`(봉인 대조 미실행,
+    #352). `counts` 에는 이 사실이 없다(`freeze_mismatch` 는 0 이다). 대조하지 않은
+    봉인을 통과로 적지 않도록 `CHECKS_NOT_RUN` 자리에서 `ALL_CLEAR` 를 막는다.
 
     화면은 코드→문구 매핑만 한다 (DB-012). 화면이 `counts` 를 다시 세면 집계 규칙이
     두 곳에 살고 화면과 리포트가 다른 숫자를 낸다.
@@ -302,7 +308,11 @@ def choose_headline_code(
         and events_ingested.get("value") == 0
     ):
         return "SINK_EMPTY"
-    if counts.get("checks_not_run", 0) or counts.get("checks_blocked", 0):
+    if (
+        freeze_not_run
+        or counts.get("checks_not_run", 0)
+        or counts.get("checks_blocked", 0)
+    ):
         return "CHECKS_NOT_RUN"
     if counts.get("metrics_unavailable", 0) or counts.get("metrics_not_run", 0):
         return "METRICS_UNAVAILABLE"
@@ -625,10 +635,11 @@ _SCHEMA_GAPS: tuple[dict[str, object], ...] = (
         "blocks_metrics": ["cogs", "contribution_profit", "marketing_cost"],
         "reason_code": sc.ReasonCode.NO_COST_BASIS.value,
         "reason_detail": (
-            "DATA-003 22컬럼에 unit_cost 가 없다. 커머스 교환 파일(order_items, "
-            "#100)이 있는 주문은 주문 시점 원가로 계산하고, 없는 주문은 근거가 "
-            "없다. 원가율을 곱해 추정하지 않는다 (EC-1) — 그러면 기여이익이 "
-            "매출의 상수배가 되어 revenue_up_profit_down 가드레일이 발동할 수 없다"
+            "DATA-003 22컬럼에 unit_cost 가 없다. 교환 파일(커머스 · 시뮬레이터, "
+            "order_items, #100 · #117)이 있는 주문은 주문 시점 원가로 계산하고, "
+            "없는 주문은 근거가 없다. 원가율을 곱해 추정하지 않는다 (EC-1) — "
+            "그러면 기여이익이 매출의 상수배가 되어 revenue_up_profit_down "
+            "가드레일이 발동할 수 없다"
         ),
     },
     {
@@ -639,9 +650,10 @@ _SCHEMA_GAPS: tuple[dict[str, object], ...] = (
         "reason_code": sc.ReasonCode.MISSING_FIELD.value,
         "reason_detail": (
             "schema.py 가 order_amount 를 이 식으로 정의하는데 discount 가 "
-            "22컬럼에 없다. 커머스 교환 파일이 있는 주문은 실제 할인액을 쓰고, "
-            "없으면 treatment_cost 에서 유도한다 (D-16, derived: true). 둘 다 "
-            "없는 쿠폰 사용 주문이 있으면 coupon_cost 는 계산 불가다 (#108)"
+            "22컬럼에 없다. 교환 파일(커머스 · 시뮬레이터)이 있는 주문은 실제 "
+            "할인액을 쓰고, 없으면 treatment_cost 에서 유도한다 (D-16, "
+            "derived: true). 둘 다 없는 쿠폰 사용 주문이 있으면 coupon_cost 는 "
+            "계산 불가다 (#108)"
         ),
     },
     {
@@ -653,9 +665,9 @@ _SCHEMA_GAPS: tuple[dict[str, object], ...] = (
         "blocks_metrics": ["shipping_subsidy", "contribution_profit"],
         "reason_code": sc.ReasonCode.MISSING_FIELD.value,
         "reason_detail": (
-            "배송비 필드가 22컬럼에 없다. 커머스 교환 파일이 있는 주문은 "
-            "shipping_fee − shipping_charged 관측값을 쓰고(#100), 없는 주문은 "
-            "무료배송 기준과 T1 처치에서 유도한다 (D-3, derived: true)"
+            "배송비 필드가 22컬럼에 없다. 교환 파일(커머스 · 시뮬레이터)이 있는 "
+            "주문은 shipping_fee − shipping_charged 관측값을 쓰고(#100 · #117), "
+            "없는 주문은 무료배송 기준과 T1 처치에서 유도한다 (D-3, derived: true)"
         ),
     },
     {
@@ -1281,12 +1293,17 @@ def build_index(
             (ingestion.get("totals") or {}).get("events_rejected")
         ),
     }
+    # 봉인 대조 미실행(.git 없는 배포 복사본 · 기록 커밋이 없는 얕은 복제 등)은 counts 에
+    # 칸이 없다 — 계약의 counts 가 additionalProperties:false 라 늘리지 않고 판정 인자로 넘긴다.
+    # `missing`(Lock 기록 없음)은 여기서 다루지 않는다(#352 범위 밖).
+    freeze_not_run = freeze.get("verification") == "not_run"
     headline = choose_headline_code(
         counts,
         events_ingested=(
             ((ingestion.get("totals") or {}).get("events_ingested") or {})
             .get("combined")
         ),
+        freeze_not_run=freeze_not_run,
     )
     return {
         "publish_result": publish_result,
@@ -1310,7 +1327,9 @@ def build_index(
         "verdict": {
             "level": headline_level(headline),
             "headline_code": headline,
-            "headline_detail": _headline_detail(headline, counts),
+            "headline_detail": _headline_detail(
+                headline, counts, freeze_not_run=freeze_not_run,
+            ),
             "counts": counts,
         },
     }
@@ -1329,7 +1348,9 @@ def _int_metric(payload: object) -> int:
     return int(value) if isinstance(value, (int, float)) else 0
 
 
-def _headline_detail(code: str, counts: Mapping[str, int]) -> str:
+def _headline_detail(
+    code: str, counts: Mapping[str, int], *, freeze_not_run: bool = False,
+) -> str:
     details = {
         "CONTRACT_VIOLATION": "게시물이 자기 계약을 어겼다 — 게시를 중단했다",
         "FREEZE_MISMATCH": "봉인된 대상이 봉인 이후 변경됐다",
@@ -1343,10 +1364,7 @@ def _headline_detail(code: str, counts: Mapping[str, int]) -> str:
             "수집된 이벤트가 0건이다 — 활동 없음과 수집 중단을 현재 데이터로 "
             "구분할 수 없다"
         ),
-        "CHECKS_NOT_RUN": (
-            f"품질 검사 {counts.get('checks_not_run', 0)}건이 미실행이고 "
-            f"{counts.get('checks_blocked', 0)}건이 차단됐다"
-        ),
+        "CHECKS_NOT_RUN": _checks_not_run_detail(counts, freeze_not_run=freeze_not_run),
         "METRICS_UNAVAILABLE": (
             f"지표 {counts.get('metrics_unavailable', 0)}건이 계산 불가이고 "
             f"{counts.get('metrics_not_run', 0)}건이 미실행이다"
@@ -1354,6 +1372,25 @@ def _headline_detail(code: str, counts: Mapping[str, int]) -> str:
         "ALL_CLEAR": "모든 검사가 통과했고 미실행·계산 불가가 없다",
     }
     return details[code]
+
+
+def _checks_not_run_detail(counts: Mapping[str, int], *, freeze_not_run: bool) -> str:
+    """`CHECKS_NOT_RUN` 의 근거. 품질 검사 미실행과 봉인 대조 미실행이 겹치면 둘 다 적는다.
+
+    한쪽만 적으면 화면이 그쪽으로만 안내한다 — 봉인 대조 미실행은 품질 검사 화면에
+    나타나지 않는다.
+    """
+    parts = []
+    not_run = counts.get("checks_not_run", 0)
+    blocked = counts.get("checks_blocked", 0)
+    if not_run or blocked or not freeze_not_run:
+        parts.append(f"품질 검사 {not_run}건이 미실행이고 {blocked}건이 차단됐다")
+    if freeze_not_run:
+        parts.append(
+            "봉인 대조를 실행하지 못했다(freeze_status verification=not_run) — "
+            "통과로 볼 수 없다"
+        )
+    return ". ".join(parts)
 
 
 # ── 원자적 게시 ─────────────────────────────────────────────────────────────

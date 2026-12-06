@@ -28,6 +28,9 @@ def test_locked_files_unchanged(self):
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -141,11 +144,30 @@ class TestNotStartedIsAsserted(unittest.TestCase):
             self.assertIn("미실행", verification.detail)
         else:
             # 읽을 수 있으면 해시 대조가 실제로 돌아야 한다.
-            self.assertIn(verification.verification, ("match", "mismatch"))
             self.assertEqual(
                 [], list(verification.mismatches),
-                "봉인된 정본 파일이 봉인 이후 변경됐다 (FREEZE-003)",
+                "봉인된 정본 파일 또는 시뮬레이터 코드가 봉인 이후 변경됐다 (FREEZE-003)",
             )
+            if verification.verification == "not_run":
+                # ★ 허용하는 not_run 은 하나뿐이다 — 정본 파일 해시는 전부 일치하고
+                #   시뮬레이터 코드만 대조하지 못한 경우(git 없음 · 얕은 클론, #339).
+                self.assertIsNotNone(
+                    verification.simulator_code,
+                    "기록을 읽었는데 not_run 이면 시뮬레이터 코드 대조 때문이어야 한다",
+                )
+                self.assertEqual("not_run", verification.simulator_code[0])
+                self.assertTrue(verification.file_hashes)
+                for path, (locked, current) in verification.file_hashes.items():
+                    with self.subTest(path=path):
+                        self.assertEqual(locked, current)
+                # 정본 파일 단언은 끝났다. 코드 대조가 빠진 것을 OK 로 숨기지 않고
+                # skip 집계에 드러낸다 — 1층 탐지가 조용히 꺼지지 않게.
+                self.skipTest(
+                    "BLOCKED: 시뮬레이터 코드 대조 미실행 — "
+                    f"{verification.simulator_code[1]}"
+                )
+            else:
+                self.assertEqual("match", verification.verification)
         self.assertTrue(verification.detail, "왜 그 상태인지가 비어 있으면 안 된다")
 
     def test_unreadable_record_is_not_the_same_as_absent(self) -> None:
@@ -872,15 +894,24 @@ class TestDeclarationIsDerived(unittest.TestCase):
     def test_verify_seals_under_the_same_rule(self) -> None:
         """게시 overall 과 기록 declaration 이 같은 규칙을 쓴다 — 갈리면 화면과 기록이 다르다."""
         overrides = {item: "LOCKED" for item in fz.LOCK_ITEMS if item != "SERVICE_v1"}
-        verification = fz.verify(
-            preconditions=[fz.Precondition("G-1", "x", True, "e")],
-            items=lock_items(SERVICE_v1="OUT_OF_SCOPE", **overrides),
-            lock_record={"canonical_files": {
-                "config/economic_config.yaml":
-                    fz.file_sha256(REPO_ROOT / "config/economic_config.yaml"),
-            }},
-            repo_root=REPO_ROOT,
-        )
+        # 봉인 규칙만 본다. 시뮬레이터 코드 대조(#339)는 git 대조 시험이 따로 보므로
+        # 여기서는 일치로 고정한다 — SIM_COMMIT 은 이 저장소에 없는 sha 다.
+        with mock.patch.object(
+            fz, "simulator_code_verification", return_value=("match", "stub"),
+        ) as code_check:
+            verification = fz.verify(
+                preconditions=[fz.Precondition("G-1", "x", True, "e")],
+                items=lock_items(SERVICE_v1="OUT_OF_SCOPE", **overrides),
+                lock_record={
+                    "canonical_files": {
+                        "config/economic_config.yaml":
+                            fz.file_sha256(REPO_ROOT / "config/economic_config.yaml"),
+                    },
+                    "simulator_commit": SIM_COMMIT,
+                },
+                repo_root=REPO_ROOT,
+            )
+        code_check.assert_called_once_with(SIM_COMMIT, REPO_ROOT)
         self.assertEqual("match", verification.verification)
         self.assertEqual("sealed", verification.overall)
 
@@ -945,14 +976,18 @@ class TestItemsComeFromTheSignedRecord(unittest.TestCase):
             repo_root=REPO_ROOT,
         ))
         current = fz.file_sha256(REPO_ROOT / SIMULATOR_CONFIG)
+        config_entry = {"path": SIMULATOR_CONFIG, "locked_sha256": current,
+                        "current_sha256": current, "verification": "match"}
         for entry in artifact["items"]:
             if entry["status"] == "LOCKED":
                 with self.subTest(item=entry["item"]):
-                    self.assertEqual(
-                        [{"path": SIMULATOR_CONFIG, "locked_sha256": current,
-                          "current_sha256": current, "verification": "match"}],
-                        entry["canonical_files"],
+                    # SIM_COMMIT 은 이 저장소에 없는 sha 라 코드 칸은 not_run 이다 (#339).
+                    # 코드 칸은 시뮬레이터 4종에만 붙는다 — CHURN 은 config 하나다.
+                    expected = (
+                        [config_entry, {"path": fz.SIMULATOR_CODE_PATH, "verification": "not_run"}]
+                        if entry["item"] in SIMULATOR_FOUR else [config_entry]
                     )
+                    self.assertEqual(expected, entry["canonical_files"])
                     self.assertNotIn("reason_detail", entry)
 
     def test_changed_simulator_config_is_a_per_item_mismatch(self) -> None:
@@ -1046,8 +1081,11 @@ class TestPublicationFollowsTheSignedRecord(unittest.TestCase):
         for item in (*SIMULATOR_FOUR, CHURN):
             with self.subTest(item=item):
                 self.assertEqual("LOCKED", published[item])
-        self.assertEqual("match", artifact["verification"])
+        # 정본 파일은 일치하지만 SIM_COMMIT 이 이 저장소에 없는 sha 라 시뮬레이터 코드는
+        # 대조하지 못한다 — match 가 아니라 not_run 이고 overall 은 partial 이다 (#339).
+        self.assertEqual("not_run", artifact["verification"])
         self.assertEqual("partial", artifact["overall"])
+        self.assertEqual([], artifact["mismatches"])
         self.assertEqual(SIM_COMMIT, artifact["lock_record"]["simulator_commit"])
 
     def test_locked_publication_passes_the_contract(self) -> None:
@@ -1225,6 +1263,442 @@ class TestRecordedInvariantsAreChecked(unittest.TestCase):
     def test_recorded_signing_evidence_round_trips(self) -> None:
         self.assertEqual((SIM_COMMIT, churn_met()), fz.recorded_signing_evidence(self._signed()))
         self.assertEqual((None, None), fz.recorded_signing_evidence(self._unsigned()))
+
+
+# ── #339 — 시뮬레이터 코드를 기록의 simulator_commit 과 대조 ───────────────────
+
+NEEDS_GIT = "BLOCKED: git 미설치 — 시뮬레이터 코드 대조를 실제 git 저장소로 검증하지 않았다"
+SIM_CODE = fz.SIMULATOR_CODE_PATH
+
+
+class _ScratchRepo(unittest.TestCase):
+    """임시 디렉터리에 정본 파일과 `src/simulator` 를 두고 시뮬레이터 4종 LOCKED 기록으로 대조한다.
+
+    전역 git 설정(작성자 · 서명 · 무시 목록)이 결과를 바꾸지 않게 대조 중에도
+    전역 · 시스템 설정을 끈다. 한계: `GIT_CONFIG_GLOBAL` 은 git 2.32 이상에서만 먹는다 —
+    그보다 낮으면 전역 설정이 그대로 적용된다.
+
+    `src/simulator` 아래에 Markdown 운영 문서(바로 아래 · 하위 폴더)를 함께 둔다 —
+    대조 범위에서 빠지는지 보려고.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        env = mock.patch.dict(
+            os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
+        )
+        env.start()
+        self.addCleanup(env.stop)
+        (self.root / "src" / "simulator").mkdir(parents=True)
+        (self.root / "config").mkdir()
+        (self.root / "src" / "simulator" / "x.py").write_text("VALUE = 1\n", encoding="utf-8")
+        (self.root / "src" / "simulator" / "AGENTS.md").write_text("# guide\n", encoding="utf-8")
+        (self.root / "src" / "simulator" / "sub").mkdir()
+        (self.root / "src" / "simulator" / "sub" / "AGENTS.md").write_text("# sub\n", encoding="utf-8")
+        (self.root / SIMULATOR_CONFIG).write_text("k: 1\n", encoding="utf-8")
+        (self.root / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def git(self, *args: str, root: Path | None = None) -> str:
+        # 운영 _git 과 같은 규칙(fz.git_env)으로 상속된 GIT_DIR · GIT_INDEX_FILE ·
+        # pathspec 변수를 지운다 — git 훅 안에서 돌 때 사용자 저장소에 커밋하지 않게.
+        return subprocess.run(
+            ["git", "-C", str(root or self.root), "-c", "user.name=t",
+             "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", *args],
+            capture_output=True, text=True, check=True, timeout=30, env=fz.git_env(),
+        ).stdout.strip()
+
+    def commit_all(self, message: str) -> str:
+        self.git("add", "-A")
+        self.git("commit", "-q", "--no-verify", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def record_for(self, simulator_commit: str) -> dict[str, object]:
+        """시뮬레이터 4종 LOCKED · 정본 해시 일치인 최소 기록."""
+        return {
+            "canonical_files": {
+                SIMULATOR_CONFIG: fz.file_sha256(self.root / SIMULATOR_CONFIG),
+            },
+            "simulator_commit": simulator_commit,
+        }
+
+    def verify(
+        self, simulator_commit: str, repo_root: Path | None = None,
+        items: tuple[fz.LockItem, ...] | None = None,
+    ) -> fz.FreezeVerification:
+        return fz.verify(
+            preconditions=fz.GATE1_PRECONDITIONS,
+            items=(
+                fz.lock_items_at_signing(simulator_commit=simulator_commit)
+                if items is None else items
+            ),
+            lock_record=self.record_for(simulator_commit),
+            repo_root=repo_root or self.root,
+            # 최소 기록에는 locked_at 등이 없다. 없는 경로를 주어 게시물 lock_record 요약을
+            # null 로 둔다 — 저장소의 실제 기록 파일을 요약에 섞지 않는다.
+            lock_record_path=self.root / "gate1_lock.yaml",
+        )
+
+    def code_entries(self, artifact: dict[str, object]) -> dict[str, list[object]]:
+        """항목 → 그 항목의 `src/simulator` 칸 목록."""
+        return {
+            entry["item"]: [
+                file for file in entry.get("canonical_files", [])
+                if file["path"] == SIM_CODE
+            ]
+            for entry in artifact["items"]  # type: ignore[union-attr]
+        }
+
+
+@unittest.skipUnless(shutil.which("git"), NEEDS_GIT)
+class TestSimulatorCodeIsComparedWithItsCommit(_ScratchRepo):
+    """★ 봉인 뒤 src/simulator 가 바뀌면 match 가 아니다 (#339 완료 조건)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.git("init", "-q")
+        self.sealed = self.commit_all("seal")
+
+    def assertCodeMismatch(self, verification: fz.FreezeVerification) -> None:
+        self.assertEqual("mismatch", verification.verification)
+        self.assertEqual("violated", verification.overall)
+        self.assertEqual("mismatch", verification.simulator_code[0])
+        lines = [line for line in verification.mismatches if line.startswith(f"{SIM_CODE}:")]
+        self.assertEqual(1, len(lines), verification.mismatches)
+        self.assertIn(self.sealed[:12], lines[0])
+
+    def test_unchanged_code_matches(self) -> None:
+        verification = self.verify(self.sealed)
+        self.assertEqual("match", verification.verification)
+        self.assertEqual("partial", verification.overall)
+        self.assertEqual("match", verification.simulator_code[0])
+        self.assertEqual((), verification.mismatches)
+
+    def test_uncommitted_edit_is_a_mismatch(self) -> None:
+        (self.root / "src" / "simulator" / "x.py").write_text("VALUE = 2\n", encoding="utf-8")
+        self.assertCodeMismatch(self.verify(self.sealed))
+
+    def test_committed_edit_is_a_mismatch(self) -> None:
+        (self.root / "src" / "simulator" / "x.py").write_text("VALUE = 2\n", encoding="utf-8")
+        self.commit_all("edit after seal")
+        self.assertCodeMismatch(self.verify(self.sealed))
+
+    def test_deleted_file_is_a_mismatch(self) -> None:
+        (self.root / "src" / "simulator" / "x.py").unlink()
+        self.assertCodeMismatch(self.verify(self.sealed))
+
+    def test_untracked_new_file_is_a_mismatch(self) -> None:
+        (self.root / "src" / "simulator" / "y.py").write_text("NEW = 1\n", encoding="utf-8")
+        self.assertCodeMismatch(self.verify(self.sealed))
+
+    def test_ignored_files_are_not_new_code(self) -> None:
+        """.gitignore 된 바이트코드는 코드 변경이 아니다 — 테스트를 돌릴 때마다 생긴다."""
+        cache = self.root / "src" / "simulator" / "__pycache__"
+        cache.mkdir()
+        (cache / "x.cpython-312.pyc").write_bytes(b"\x00")
+        self.assertEqual("match", self.verify(self.sealed).verification)
+
+    def test_change_outside_the_simulator_is_not_a_code_mismatch(self) -> None:
+        (self.root / "README.md").write_text("x\n", encoding="utf-8")
+        self.assertEqual("match", self.verify(self.sealed).verification)
+
+    def test_config_and_code_mismatches_are_both_listed(self) -> None:
+        """정본 파일과 코드가 함께 바뀌면 경보 배열에 둘 다 실린다 — 경보 수가 이 길이다."""
+        (self.root / SIMULATOR_CONFIG).write_text("k: 2\n", encoding="utf-8")
+        (self.root / "src" / "simulator" / "x.py").write_text("VALUE = 2\n", encoding="utf-8")
+        verification = fz.verify(
+            preconditions=fz.GATE1_PRECONDITIONS,
+            items=fz.lock_items_at_signing(simulator_commit=self.sealed),
+            lock_record={
+                "canonical_files": {SIMULATOR_CONFIG: "0" * 64},
+                "simulator_commit": self.sealed,
+            },
+            repo_root=self.root,
+        )
+        self.assertEqual(2, len(verification.mismatches))
+        self.assertEqual("violated", verification.overall)
+
+    def test_commit_absent_from_the_repository_is_not_run(self) -> None:
+        """얕은 클론처럼 기록 커밋이 없으면 대조하지 못한 것이다 — 일치가 아니다."""
+        verification = self.verify(SIM_COMMIT)
+        self.assertEqual("not_run", verification.simulator_code[0])
+        self.assertEqual("not_run", verification.verification)
+        self.assertNotEqual("match", verification.verification)
+        self.assertEqual("partial", verification.overall)
+        self.assertEqual((), verification.mismatches)
+        self.assertIn("대조하지 못했다", verification.detail)
+        # 정본 파일 대조 결과는 그대로 남는다 — 두 대조를 구분해 보여 준다.
+        locked, current = verification.file_hashes[SIMULATOR_CONFIG]
+        self.assertEqual(locked, current)
+
+    def test_not_run_never_seals(self) -> None:
+        """8종이 전부 LOCKED 여도 코드를 대조하지 못했으면 sealed 가 아니다."""
+        overrides = {item: "LOCKED" for item in fz.LOCK_ITEMS if item != "SERVICE_v1"}
+        items = tuple(
+            fz.LockItem(
+                item=item.item, status=item.status, owner_part=item.owner_part,
+                scope_note=item.scope_note,
+                canonical_files=(SIMULATOR_CONFIG,) if item.status == "LOCKED" else (),
+            )
+            for item in lock_items(SERVICE_v1="OUT_OF_SCOPE", **overrides)
+        )
+        self.assertEqual("sealed", self.verify(self.sealed, items=items).overall)
+        verification = self.verify(SIM_COMMIT, items=items)
+        self.assertEqual("partial", verification.overall)
+        self.assertEqual("not_run", verification.verification)
+
+    def test_non_repository_directory_is_not_run(self) -> None:
+        with tempfile.TemporaryDirectory() as plain:
+            state, detail = fz.simulator_code_verification(self.sealed, Path(plain))
+        self.assertEqual("not_run", state)
+        self.assertIn("git 작업 트리가 아니다", detail)
+
+    def test_subdirectory_of_another_repository_is_not_run(self) -> None:
+        """상위 저장소의 src/simulator 를 대신 대조하지 않는다."""
+        state, detail = fz.simulator_code_verification(self.sealed, self.root / "src")
+        self.assertEqual("not_run", state)
+        self.assertIn("최상위가 아니다", detail)
+
+    def test_inherited_git_dir_does_not_redirect_the_comparison(self) -> None:
+        """git 훅 안에서처럼 GIT_DIR 이 상속돼도 repo_root 의 저장소를 대조한다."""
+        with tempfile.TemporaryDirectory() as other:
+            with mock.patch.dict(os.environ, {"GIT_DIR": other}):
+                self.assertEqual("match", self.verify(self.sealed).verification)
+
+    def test_markdown_operating_documents_are_not_code(self) -> None:
+        """B1 — src/simulator 아래 운영 문서만 바뀌면 FREEZE-003 경보를 띄우지 않는다."""
+        sim = self.root / "src" / "simulator"
+        (sim / "AGENTS.md").write_text("# guide, edited\n", encoding="utf-8")           # 추적 · 수정
+        (sim / "sub" / "AGENTS.md").write_text("# sub, edited\n", encoding="utf-8")     # 하위 폴더 · 수정
+        (sim / "CLAUDE.local.md").write_text("local\n", encoding="utf-8")               # 추적 안 됨
+        (sim / "sub" / "NOTES.md").write_text("notes\n", encoding="utf-8")              # 하위 폴더 · 추적 안 됨
+        self.assertEqual("match", self.verify(self.sealed).verification)
+        self.commit_all("docs only")
+        self.assertEqual("match", self.verify(self.sealed).verification)
+
+    def test_code_change_committed_with_documents_is_a_mismatch(self) -> None:
+        sim = self.root / "src" / "simulator"
+        (sim / "AGENTS.md").write_text("# guide, edited\n", encoding="utf-8")
+        (sim / "x.py").write_text("VALUE = 2\n", encoding="utf-8")
+        self.commit_all("docs and code")
+        self.assertCodeMismatch(self.verify(self.sealed))
+
+    def test_inherited_pathspec_variables_do_not_disable_the_exclusion(self) -> None:
+        """GIT_LITERAL_PATHSPECS 가 상속되면 `:(exclude,glob)` 이 글자 그대로 읽힌다."""
+        (self.root / "src" / "simulator" / "AGENTS.md").write_text("# edited\n", encoding="utf-8")
+        for variable in ("GIT_LITERAL_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
+            with self.subTest(variable=variable):
+                with mock.patch.dict(os.environ, {variable: "1"}):
+                    self.assertEqual("match", self.verify(self.sealed).verification)
+
+    def test_commit_without_the_simulator_path_is_not_run(self) -> None:
+        """기록 커밋에 src/simulator 가 없으면 대조할 코드가 없다 — 양쪽이 비어 match 로 보이지 않게."""
+        self.git("rm", "-rq", "src/simulator")
+        emptied = self.commit_all("remove simulator")
+        state, detail = fz.simulator_code_verification(emptied, self.root)
+        self.assertEqual("not_run", state)
+        self.assertIn("대조할 코드가 없다", detail)
+
+    def test_case_variant_repo_root_is_the_same_directory(self) -> None:
+        """대소문자를 무시하는 파일 시스템에서 대소문자만 다른 경로도 같은 최상위다."""
+        variant = Path(str(self.root).swapcase())
+        if not variant.exists():
+            self.skipTest("대소문자를 구분하는 파일 시스템이다 — 이 경우는 생기지 않는다(해당 없음)")
+        self.assertEqual("match", fz.simulator_code_verification(self.sealed, variant)[0])
+
+    def test_test_helper_ignores_an_inherited_git_dir(self) -> None:
+        """M1 — git 훅처럼 GIT_DIR · GIT_INDEX_FILE 이 다른 저장소를 가리켜도 그 저장소를 건드리지 않는다."""
+        with tempfile.TemporaryDirectory() as other_name:
+            other = Path(other_name)
+            self.git("init", "-q", root=other)
+            (other / "keep.txt").write_text("keep\n", encoding="utf-8")
+            self.git("add", "keep.txt", root=other)
+            self.git("commit", "-q", "--no-verify", "-m", "user", root=other)
+            before = self.git("rev-parse", "HEAD", root=other)
+            index_before = (other / ".git" / "index").read_bytes()
+            (self.root / "src" / "simulator" / "x.py").write_text("VALUE = 3\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {
+                "GIT_DIR": str(other / ".git"),
+                "GIT_INDEX_FILE": str(other / ".git" / "index"),
+            }):
+                moved = self.commit_all("scratch")
+            self.assertNotEqual(self.sealed, moved)
+            self.assertEqual(before, self.git("rev-parse", "HEAD", root=other))
+            self.assertEqual(index_before, (other / ".git" / "index").read_bytes())
+
+    def test_malformed_commit_is_not_passed_to_git(self) -> None:
+        with mock.patch.object(fz.subprocess, "run") as run:
+            state, _ = fz.simulator_code_verification("--output=/tmp/x", self.root)
+        self.assertEqual("not_run", state)
+        run.assert_not_called()
+
+    def _artifacts_by_state(self) -> dict[str, dict[str, object]]:
+        """같은 저장소에서 세 상태의 게시물을 만든다 — 일치 · 코드 변경 · 대조 불가."""
+        artifacts = {"match": fz.to_artifact(self.verify(self.sealed))}
+        artifacts["not_run"] = fz.to_artifact(self.verify(SIM_COMMIT))
+        (self.root / "src" / "simulator" / "x.py").write_text("VALUE = 2\n", encoding="utf-8")
+        artifacts["mismatch"] = fz.to_artifact(self.verify(self.sealed))
+        return artifacts
+
+    def test_artifact_carries_the_code_entry(self) -> None:
+        for state, artifact in self._artifacts_by_state().items():
+            with self.subTest(state=state):
+                self.assertEqual(state, artifact["verification"])
+                for item, code in self.code_entries(artifact).items():
+                    if item in SIMULATOR_FOUR:
+                        # 해시 필드 없이 path + verification 만 싣는다.
+                        self.assertEqual([{"path": SIM_CODE, "verification": state}], code)
+                    else:
+                        self.assertEqual([], code)
+
+    def test_code_entry_passes_the_contract(self) -> None:
+        try:
+            import jsonschema  # noqa: F401
+            import referencing  # noqa: F401
+        except ImportError:
+            self.skipTest("BLOCKED: jsonschema 미설치 — src/simulator 칸의 계약 적합성을 검증하지 않았다")
+        for state, artifact in self._artifacts_by_state().items():
+            with self.subTest(state=state):
+                _assert_items_follow_the_contract(self, artifact)
+
+
+class TestSimulatorCodeWithoutGit(_ScratchRepo):
+    """git 이 없는 환경 — 실제 실행 경로(FileNotFoundError)를 타고 not_run 이 된다. git 없이도 돈다."""
+
+    def test_missing_git_binary_is_not_run(self) -> None:
+        with tempfile.TemporaryDirectory() as empty_path:
+            with mock.patch.dict(os.environ, {"PATH": empty_path}):
+                verification = self.verify(SIM_COMMIT)
+        self.assertEqual(("not_run",), verification.simulator_code[:1])
+        self.assertIn("git 실행 실패", verification.simulator_code[1])
+        self.assertEqual("not_run", verification.verification)
+        self.assertEqual("partial", verification.overall)
+        self.assertEqual(
+            ["not_run"] * 4,
+            [code[0]["verification"]
+             for item, code in self.code_entries(fz.to_artifact(verification)).items()
+             if item in SIMULATOR_FOUR],
+        )
+
+    def test_unlocked_simulator_items_are_not_compared(self) -> None:
+        """시뮬레이터 4종이 LOCKED 가 아니면 대조 대상이 아니다 — 상태도 칸도 만들지 않는다."""
+        with mock.patch.object(fz.subprocess, "run") as run:
+            verification = self.verify(SIM_COMMIT, items=fz.lock_items_at_signing())
+        run.assert_not_called()
+        self.assertIsNone(verification.simulator_code)
+        self.assertEqual("match", verification.verification)
+        self.assertEqual(
+            [], [c for code in self.code_entries(fz.to_artifact(verification)).values() for c in code],
+        )
+
+    def test_locked_simulator_without_recorded_commit_is_a_mismatch(self) -> None:
+        """파일 규칙과 같다 — LOCKED 인데 대조 기준(simulator_commit)이 기록에 없으면 일치가 아니다."""
+        record = self.record_for(SIM_COMMIT)
+        record["simulator_commit"] = None
+        with mock.patch.object(fz.subprocess, "run") as run:
+            verification = fz.verify(
+                preconditions=fz.GATE1_PRECONDITIONS,
+                items=fz.lock_items_at_signing(simulator_commit=SIM_COMMIT),
+                lock_record=record, repo_root=self.root,
+                lock_record_path=self.root / "gate1_lock.yaml",
+            )
+        run.assert_not_called()
+        self.assertEqual("mismatch", verification.verification)
+        self.assertEqual("violated", verification.overall)
+        self.assertEqual("mismatch", verification.simulator_code[0])
+        self.assertEqual(
+            [f"{SIM_CODE}: LOCKED 시뮬레이터 항목인데 기록에 simulator_commit 이 없다"],
+            list(verification.mismatches),
+        )
+        self.assertEqual(
+            ["mismatch"] * 4,
+            [code[0]["verification"]
+             for item, code in self.code_entries(fz.to_artifact(verification)).items()
+             if item in SIMULATOR_FOUR],
+        )
+
+    def test_diff_failure_is_not_run(self) -> None:
+        """diff 가 0 · 1 밖의 종료 코드면 대조하지 못한 것이다 — 이어서 match 로 가지 않는다.
+
+        커밋은 있는데 blob 을 받지 못한 partial clone 같은 경우다. 앞 단계(rev-parse ·
+        cat-file)는 통과시키고 diff 만 실패시킨다.
+        """
+        def fake_git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+            if args[0] == "rev-parse":
+                return subprocess.CompletedProcess(args, 0, f"{repo_root}\n", "")
+            if args[0] == "diff":
+                return subprocess.CompletedProcess(args, 2, "", "fatal: unable to read blob")
+            # cat-file · ls-files 는 성공(새 파일 없음)으로 둔다.
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        with mock.patch.object(fz, "_git", side_effect=fake_git):
+            state, detail = fz.simulator_code_verification(SIM_COMMIT, self.root)
+        self.assertEqual("not_run", state)
+        self.assertIn("git diff 실패", detail)
+
+    def test_unreadable_record_marks_the_code_entry_not_run(self) -> None:
+        """기록을 못 읽으면 다른 정본 칸과 같이 코드 칸도 not_run 이다."""
+        verification = fz.verify(
+            preconditions=fz.GATE1_PRECONDITIONS,
+            items=fz.lock_items_at_signing(simulator_commit=SIM_COMMIT),
+            lock_record=fz.RECORD_UNREADABLE,
+        )
+        artifact = fz.to_artifact(verification)
+        for entry in artifact["items"]:
+            if entry["item"] in SIMULATOR_FOUR:
+                with self.subTest(item=entry["item"]):
+                    self.assertEqual(
+                        {"not_run"}, {file["verification"] for file in entry["canonical_files"]},
+                    )
+                    self.assertIn(SIM_CODE, [file["path"] for file in entry["canonical_files"]])
+
+    def test_match_cannot_hide_an_uncompared_simulator(self) -> None:
+        """코드를 대조하지 못했거나 바뀌었는데 verification=match 인 판정은 만들 수 없다."""
+        for code in (("not_run", "x"), ("mismatch", "x")):
+            with self.subTest(code=code[0]):
+                with self.assertRaises(ValueError):
+                    fz.FreezeVerification(
+                        overall="partial", verification="match", lock_record={},
+                        items=(), unmet=(), simulator_code=code,
+                    )
+        with self.assertRaises(ValueError):
+            fz.FreezeVerification(
+                overall="partial", verification="not_run", lock_record={},
+                items=(), unmet=(), simulator_code=("mismatch", "x"),
+            )
+
+
+def _assert_items_follow_the_contract(case: unittest.TestCase, artifact: dict[str, object]) -> None:
+    """게시물 `items` · `verification` · `mismatches` 를 계약 스키마로 검증한다.
+
+    게시물 전체가 아니라 이 세 속성의 하위 스키마로 검증한다 — 봉투(provenance 등)는
+    이 변경과 무관하고 `test_locked_publication_passes_the_contract` 가 전체를 본다.
+    """
+    from jsonschema import Draft202012Validator
+    from referencing import Registry, Resource
+    import json
+
+    contracts = REPO_ROOT / "docs/contracts/measurement-publish/v1"
+    schema_id = "https://72offsuit.local/ai-roi/measurement-publish/v1/freeze_status.schema.json"
+    registry = Registry().with_resources(
+        (schema["$id"], Resource.from_contents(schema))
+        for schema in (
+            json.loads(p.read_text(encoding="utf-8"))
+            for p in sorted(contracts.glob("*.schema.json"))
+        )
+    )
+    for key in ("items", "verification", "mismatches"):
+        validator = Draft202012Validator(
+            {"$ref": f"{schema_id}#/properties/{key}"}, registry=registry,
+        )
+        errors = [
+            f"{key}/{'/'.join(str(p) for p in error.absolute_path)}: {error.message}"
+            for error in validator.iter_errors(artifact[key])
+        ]
+        case.assertEqual([], errors, "\n".join(errors[:5]))
 
 
 if __name__ == "__main__":

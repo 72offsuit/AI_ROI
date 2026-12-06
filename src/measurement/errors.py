@@ -60,7 +60,9 @@ class PartitionKeyError(ContractError):
 
 
 class ExchangeContractError(ContractError):
-    """커머스 교환 파일(`data/commerce/`)이 계약 v1 을 어겼다.
+    """교환 파일(커머스 · 시뮬레이터)이 계약 v1 을 어겼다.
+
+    묶음 위치는 커머스 `data/commerce/` · 시뮬레이터 `data/simulator_exchange/` 다.
 
     행 하나의 형식이 틀리거나 매니페스트 행 수와 파일이 어긋나면 묶음 전체를
     거부한다. 일부만 읽으면 COGS 가 **일부 주문의 합계**인데 전체처럼 보인다.
