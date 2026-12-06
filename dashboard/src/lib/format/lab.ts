@@ -68,10 +68,10 @@ export function strategyShort(id: unknown): string | null {
 export const AUTO_SIZES = [
   { customers: 2000, label: "빠르게", people: "2,000명", time: "약 2분" },
   { customers: 5000, label: "보통", people: "5,000명", time: "약 6분" },
-  { customers: 20000, label: "과제 규모", people: "20,000명", time: "약 25분" },
+  { customers: 20000, label: "과제 규모", people: "20,000명", time: "약 27분" },
 ] as const;
 
-/** "이 규모는 보통 약 25분 걸립니다" — only for a size in the table; any other size has no measured time to quote. */
+/** "이 규모는 보통 약 27분 걸립니다" — only for a size in the table; any other size has no measured time to quote. */
 export function autoEstimate(customers: unknown): string | null {
   const size = AUTO_SIZES.find((item) => item.customers === customers);
   return size === undefined ? null : `이 규모는 보통 ${size.time} 걸립니다`;

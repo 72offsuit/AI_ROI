@@ -1247,7 +1247,7 @@ ok("auto words: the picked row carries the verdict's word, and the headline's wh
   for (const odd of [null, undefined, {}, { verdict: "recommended" }]) assert.equal(verdictMark(odd), "판정하지 못함");
   for (const id of ["S1", "S2", "S3", "S4", "S5", "S6"]) assert.ok((strategyWho(id) ?? "").endsWith("고객"), `${id} 의 「누구에게」 문구가 없다`);
   for (const odd of ["S0", "S9", "RULE", "toString", null]) assert.equal(strategyWho(odd), null);
-  assert.equal(autoEstimate(20000), "이 규모는 보통 약 25분 걸립니다");
+  assert.equal(autoEstimate(20000), "이 규모는 보통 약 27분 걸립니다");
   for (const odd of [1000, 20001, "20000", null]) assert.equal(autoEstimate(odd), null, "재지 않은 규모의 시간을 적는다");
   assert.deepEqual(AUTO_SIZES.map((x) => x.customers), [2000, 5000, 20000]);
 });
