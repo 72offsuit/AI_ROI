@@ -10,7 +10,7 @@
 import Link from "next/link";
 
 import type { LabAgentRecord, LabJob, LabMetric, LabStep, LabStrategyRow, LabWorld } from "@/lib/artifacts/lab-types";
-import { armTitle, churnModelTitle, ruleSentence, stepTitle, strategyTitle } from "@/lib/format/lab";
+import { armTitle, churnModelTitle, jobNotice, ruleSentence, stepTitle, strategyTitle } from "@/lib/format/lab";
 import { fmtDec, fmtId, fmtInt, fmtKrw, fmtPct, fmtSeconds, fmtStamp, isNum } from "@/lib/format/sprint";
 import { strategyGloss } from "@/lib/format/sprint-strategy";
 import { StateChip } from "@/components/StateChip";
@@ -62,13 +62,26 @@ export function LabFlow({ current }: { current?: number }) {
   );
 }
 
+/**
+ * The last command of this world, from `job.json`: waiting to start, running, refused, or failed.
+ * The words come from `jobNotice` — a failure says what was recorded and where it stopped (#380 review P2).
+ */
 export function JobBanner({ job }: { job: LabJob | null }) {
-  if (job === null) return null;
-  if (job.status === "running") {
+  const notice = jobNotice(job);
+  if (job === null || notice === null) return null;
+  const stamps = (
+    <p className="mt-sm text-body-sm text-text-secondary">
+      접수 <Txt text={fmtStamp(job.accepted_at ?? job.started_at)} /> · 마지막 기록 <Txt text={fmtStamp(job.updated_at)} />
+    </p>
+  );
+  if (notice.tone === "starting" || notice.tone === "running") {
     const log = Array.isArray(job.log) ? job.log : [];
     return (
       <section className="rounded-lg border border-primary bg-surface-selected px-base py-md" aria-live="polite">
-        <p className="text-label-md text-primary">실행 중 — {typeof job.stage === "string" ? job.stage : "단계 미표기"}</p>
+        <p className="text-label-md text-primary">{notice.title}</p>
+        {notice.lines.map((line) => (
+          <p key={line} className="mt-xs text-body-sm text-text">{line}</p>
+        ))}
         <ol className="mt-sm flex flex-col gap-xs text-body-sm text-text">
           {log.map((line, i) => (
             <li key={i} className="flex gap-md">
@@ -77,22 +90,22 @@ export function JobBanner({ job }: { job: LabJob | null }) {
             </li>
           ))}
         </ol>
-        <p className="mt-sm text-body-sm text-text-secondary">끝나면 이 화면이 스스로 바뀝니다.</p>
+        {stamps}
+        <p className="mt-xs text-body-sm text-text-secondary">끝나면 이 화면이 스스로 바뀝니다.</p>
       </section>
     );
   }
-  if (job.status === "failed") {
-    return (
-      <section className="rounded-lg border border-(--obs-notrun-border) bg-surface px-base py-md" role="alert">
-        <StateChip state="violation" label="마지막 단계가 실패했습니다" />
-        <p className="mt-sm text-body-sm text-text">
-          <Txt text={job.error} />
-        </p>
-        <p className="mt-xs text-body-sm text-text-secondary">세계의 기록은 실패 전 상태 그대로입니다. 조건을 바꿔 다시 실행할 수 있습니다.</p>
-      </section>
-    );
-  }
-  return null;
+  return (
+    <section className="rounded-lg border border-(--obs-notrun-border) bg-surface px-base py-md" role="alert">
+      <StateChip state={notice.tone === "refused" ? "not_run" : "violation"} label={notice.title} />
+      <ul className="mt-sm flex flex-col gap-xs text-body-sm text-text">
+        {notice.lines.map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+      {stamps}
+    </section>
+  );
 }
 
 /** Main-line segments in time order, with a marker wherever a comparison was run. */
@@ -349,7 +362,8 @@ function CompareCard({ step, worldId, canAct }: { step: LabStep; worldId: string
               </td>
               <td className={TD}>
                 {canAct && r.status === "ok" ? (
-                  <Link href={`/lab/${worldId}?do=advance&strategy=${r.id}&days=${isNum(step.days) ? step.days : 42}#next`} className="whitespace-nowrap text-primary underline" prefetch={false}>
+                  // `from` 은 이 비교 단계의 번호다 — 다음 단계 폼이 이 단계의 조건(모델 · 예산 · 처치 · 규칙)을 기록에서 다시 읽어 채운다.
+                  <Link href={`/lab/${worldId}?do=advance&strategy=${r.id}&from=${step.index}#next`} className="whitespace-nowrap text-primary underline" prefetch={false}>
                     {r.id === "S0" ? "처치 없이 진행" : "이걸로 진행"}
                   </Link>
                 ) : (

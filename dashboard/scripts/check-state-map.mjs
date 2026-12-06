@@ -24,7 +24,8 @@ import {
 } from "../src/lib/format/metric.ts";
 import { fmtId, fmtPp, fmtSigned, fmtStamp, outcomeName } from "../src/lib/format/sprint.ts";
 import { strategyGloss } from "../src/lib/format/sprint-strategy.ts";
-import { churnModelTitle, ruleSentence, stepTitle, strategyPlain, strategyTitle } from "../src/lib/format/lab.ts";
+import { churnModelTitle, jobActive, jobNotice, restoreConditions, ruleSentence, stepTitle, strategyPlain, strategyTitle } from "../src/lib/format/lab.ts";
+import { resolveFolder, resolvePython } from "../src/lib/lab/paths.ts";
 import { labEnabledFor } from "../src/lib/lab/enabled.ts";
 import { readFileSync } from "node:fs";
 
@@ -1021,6 +1022,112 @@ ok("lab runner: arguments go to the engine as an argv array — nothing a browse
   }
   const steps = codeOnly("../src/app/api/lab/worlds/[world]/steps/route.ts");
   assert.ok(steps.includes("isWorldId(world)") && steps.includes("const ID = /^[A-Z0-9]{2,6}$/"), "세계 ID · 전략 ID 의 형식 검사가 없다");
+});
+ok("lab runner: the front desk is what gets started, and environment paths are read from the dashboard folder", () => {
+  const run = codeOnly("../src/lib/lab/run.ts");
+  // 접수 기록을 먼저 쓰는 창구를 띄운다 — 엔진을 바로 띄우면 불러오다 죽은 요청이 「시작됨」으로 돌아가고 기록은 없다
+  assert.ok(run.includes('return start("src.orchestration.lab_launch", args);'), "엔진을 접수 창구 없이 바로 띄운다");
+  assert.ok(run.includes("resolvePython(process.env.AIROI_PYTHON, process.cwd())") && run.includes("resolveFolder(process.env.AIROI_LAB_MODELS, process.cwd())"),
+    "환경 변수의 상대 경로를 대시보드 폴더 기준으로 풀지 않는다");
+  // 문서의 예: cd dashboard && AIROI_PYTHON=../.venv/bin/python AIROI_LAB_MODELS=../models/RUN npm run dev — 엔진은 저장소 루트에서 돈다
+  assert.equal(resolvePython("../.venv/bin/python", "/repo/dashboard"), "/repo/.venv/bin/python");
+  assert.equal(resolvePython("./py", "/repo/dashboard"), "/repo/dashboard/py");
+  assert.equal(resolvePython("/usr/bin/python3", "/repo/dashboard"), "/usr/bin/python3");
+  for (const bare of ["python3", " python3.12 "]) assert.equal(resolvePython(bare, "/repo/dashboard"), bare.trim()); // 이름만이면 PATH 에 맡긴다
+  for (const unset of [undefined, "", "  "]) assert.equal(resolvePython(unset, "/repo/dashboard"), "python3");
+  assert.equal(resolveFolder("../models/SP-1", "/repo/dashboard"), "/repo/models/SP-1");
+  assert.equal(resolveFolder("/data/models/SP-1", "/repo/dashboard"), "/data/models/SP-1");
+  for (const unset of [undefined, "", "  "]) assert.equal(resolveFolder(unset, "/repo/dashboard"), null);
+});
+ok("lab job: a request that was accepted always has something to show — waiting, refused, or failed with how far it got", () => {
+  assert.equal(jobNotice(null), null);
+  assert.equal(jobNotice({ status: "done" }), null);
+  assert.equal(jobActive({ status: "starting" }) && jobActive({ status: "running" }), true);
+  for (const idle of [null, undefined, { status: "done" }, { status: "failed" }, { status: "refused" }, {}]) assert.equal(jobActive(idle), false);
+
+  const starting = jobNotice({ status: "starting", command: "create" });
+  assert.equal(starting.tone, "starting");
+  assert.match(starting.title, /시작 대기/);
+  assert.ok(starting.lines.some((l) => l.includes("AIROI_PYTHON")), "오래 대기할 때 볼 곳을 말하지 않는다");
+
+  // 거절은 실패가 아니다 — 아무것도 실행되지 않았다
+  const refused = jobNotice({ status: "refused", error: "비교 기간은 7 ~ 180 일 사이로 고른다" });
+  assert.equal(refused.tone, "refused");
+  assert.equal(refused.lines[0], "비교 기간은 7 ~ 180 일 사이로 고른다");
+
+  // 일정이 앞 구간을 남기고 실패 — 「그대로」라고 말하지 않고 끝난 구간 · 시각 · 멈춘 자리를 말한다
+  const schedule = jobNotice({
+    status: "failed", command: "schedule", error: "RuntimeError: 시험",
+    progress: { kind: "schedule", total: 3, completed: 1, completed_until: "2025-12-09T00:00:00+09:00", steps_recorded: [2], current: { number: 2, days: 60, strategy: "S1" } },
+  });
+  assert.equal(schedule.lines[0], "RuntimeError: 시험");
+  assert.ok(schedule.lines.includes("일정 3구간 중 1구간까지는 끝나 단계로 남았습니다 — 세계의 시각은 2025-12-09 입니다."), schedule.lines.join(" | "));
+  assert.ok(schedule.lines.includes("2번째 구간(60일 · S1 · 기존 규칙)에서 멈췄습니다. 그 뒤 구간은 실행되지 않았습니다."), schedule.lines.join(" | "));
+  assert.ok(!schedule.lines.join(" ").includes("그대로"), "앞 구간이 기록됐는데 그대로라고 말한다");
+  const none = jobNotice({ status: "failed", progress: { kind: "schedule", total: 2, completed: 0, current: { number: 1, days: 30, strategy: null } } });
+  assert.ok(none.lines.includes("일정 2구간 중 끝난 구간이 없습니다 — 단계는 늘지 않았습니다."));
+  assert.ok(none.lines.some((l) => l.startsWith("1번째 구간(30일 · 처치 없이)")));
+
+  // 비교가 도중에 실패 — 기록에 남지 않았고, 이번 시도의 분기를 지웠고, 같은 조건으로 다시 할 수 있다
+  const compare = jobNotice({
+    status: "failed", command: "compare", error: "RuntimeError: 시험",
+    progress: { kind: "compare", strategies: ["S0", "S1", "S5"], done: ["S0"], current: "S1", recorded: false, cleanup: { removed: 2, not_removed: [] } },
+  });
+  assert.ok(compare.lines.includes("끝난 전략: S0 · 멈춘 자리: S1"));
+  assert.ok(compare.lines.includes("이번 시도가 만든 분기 2개는 지웠습니다."));
+  assert.ok(compare.lines.includes("같은 조건으로 다시 실행할 수 있습니다."));
+  const early = jobNotice({ status: "failed", progress: { kind: "compare", done: [], current: null, recorded: false, cleanup: { removed: 0, not_removed: [] } } });
+  assert.ok(early.lines.includes("끝난 전략: 없음 · 멈춘 자리: 전략을 가르기 전(예측 준비)"));
+  assert.ok(early.lines.includes("분기를 만들기 전에 멈췄습니다 — 지울 것이 없습니다."));
+  // 기록에 없는 것은 지어내지 않는다
+  const bare = jobNotice({ status: "failed" });
+  assert.deepEqual(bare.lines, ["사유가 기록되지 않았습니다", "이 명령은 단계로 남지 않았습니다. 조건을 바꿔 다시 실행할 수 있습니다."]);
+
+  const views = codeOnly("../src/components/lab/views.tsx");
+  assert.ok(views.includes("const notice = jobNotice(job);"), "진행 배너가 같은 문구 함수를 쓰지 않는다");
+  assert.ok(!views.includes("실패 전 상태 그대로"), "실패 배너가 기록을 보지 않고 「그대로」라고 말한다");
+  const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
+  assert.ok(page.includes('if (jobLoad.kind !== "ok") notFound();') && page.includes("<JobBanner job={pending} />"), "세계 기록이 아직 없을 때 접수 기록을 보이지 않는다");
+  assert.ok(page.includes("const running = jobActive(job) || world.status"), "시작 대기 중에는 화면을 다시 읽지 않는다");
+});
+ok("lab conditions: 「이걸로 진행」 runs with the comparison's own conditions, read back from its record", () => {
+  // 리뷰의 반례 — LSTM · 35,000원 · T2 · 사용자 규칙(18~54일 / 1회 / T2). 전에는 저장 모델 · C_rule · 전체 처치 · 기본 규칙으로 돌아갔다
+  const rule = { min_days_since_last_purchase: 18, max_days_since_last_purchase: 54, min_lifetime_order_count: 1, action: "T2" };
+  const step = {
+    index: 3, kind: "compare", at: "2025-11-09T00:00:00+09:00", days: 30,
+    conditions: { strategies: ["S0", "RULE"], arms: ["T2"], rule, churn_model: "lstm", budget: { mode: "explicit", krw: 35000, planning_krw: 35000 } },
+  };
+  const same = restoreConditions(step, "2025-11-09T00:00:00+09:00");
+  assert.deepEqual(
+    { i: same.stepIndex, d: same.days, b: same.budgetKrw, a: same.arms, m: same.churnModel, r: same.rule, moved: same.moved },
+    { i: 3, d: 30, b: 35000, a: ["T2"], m: "lstm", r: { lo: 18, hi: 54, orders: 1, action: "T2" }, moved: null },
+  );
+  assert.ok(same.lines.some((l) => l.includes("딥러닝(LSTM)")) && same.lines.some((l) => l.includes("직접 입력")) && same.lines.some((l) => l.includes("18~54일")));
+  // 비교 뒤로 세계가 진행됐으면 그 사실을 말한다 — 예전 카드는 지금의 세계에 적용된다
+  const later = restoreConditions(step, "2026-01-08T00:00:00+09:00");
+  assert.match(later.moved, /2025-11-09 시점의 것이고, 세계는 그 뒤 2026-01-08 까지 진행됐습니다/);
+  assert.match(later.moved, /지금 시점의 예측으로 다시 정하므로/);
+  // 예산이 기존 규칙의 비용이었으면 금액을 옮기지 않는다(진행하는 시점에 다시 계산된다)
+  const cRule = restoreConditions({ ...step, conditions: { ...step.conditions, rule: null, budget: { mode: "c_rule", krw: null, planning_krw: 5553900 } } }, step.at);
+  assert.equal(cRule.budgetKrw, null);
+  assert.equal(cRule.rule, null);
+  assert.ok(cRule.lines.some((l) => l.includes("진행하는 시점에 다시 계산")) && cRule.lines.includes("사용자 규칙 — 쓰지 않음"));
+  // 비교 단계가 아니거나 조건 기록이 없으면 불러올 것이 없다 — 기본값으로 채워 「불러왔다」고 하지 않는다
+  for (const none of [null, undefined, { index: 1, kind: "advance", conditions: step.conditions }, { index: 1, kind: "compare" }]) {
+    assert.equal(restoreConditions(none, step.at), null);
+  }
+  const views = codeOnly("../src/components/lab/views.tsx");
+  assert.ok(views.includes("&from=${step.index}#next"), "「이걸로 진행」 링크가 어느 비교에서 왔는지 싣지 않는다");
+  const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
+  assert.ok(page.includes("restoreConditions(steps.find((s) => s.index === index), worldNow)"), "조건을 단계 기록에서 다시 읽지 않는다");
+  const controls = codeOnly("../src/components/lab/controls.tsx");
+  assert.ok(controls.includes("restored.lines.map(") && controls.includes("restored.moved === null ? null"), "불러온 조건 · 시점 차이를 제출 전에 보이지 않는다");
+});
+ok("lab compare: the two experiments' churn models are a condition row, and each row's shown value and compared value are one entry", () => {
+  const page = codeOnly("../src/app/(lab)/lab/compare/page.tsx");
+  for (const label of ["이탈 예측 모델", "모델 버전", "모델을 학습한 기록"]) assert.ok(page.includes(`label: "${label}"`), `나란히 보기에 「${label}」 줄이 없다`);
+  assert.ok(page.includes("s.step.prediction?.churn?.model ?? s.step.conditions?.churn_model"), "모델을 예측 기록에서 읽지 않는다");
+  assert.ok(page.includes("conditions.map(({ label, cell, key })") && !page.includes("function conditionKey("), "조건 줄과 「같은가」의 값이 따로 놓여 있다");
 });
 ok("lab screens: a value is drawn only when its status is ok, and no missing value becomes a number", () => {
   const views = codeOnly("../src/components/lab/views.tsx");

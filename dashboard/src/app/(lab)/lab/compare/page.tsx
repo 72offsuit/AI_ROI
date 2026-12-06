@@ -11,7 +11,7 @@ import Link from "next/link";
 
 import { isWorldId, listWorlds, loadWorld } from "@/lib/artifacts/lab";
 import type { LabStep, LabWorld } from "@/lib/artifacts/lab-types";
-import { ruleSentence, strategyTitle } from "@/lib/format/lab";
+import { churnModelTitle, ruleSentence, strategyTitle } from "@/lib/format/lab";
 import { fmtDec, fmtId, fmtInt, fmtKrw, fmtPct, fmtStamp, isNum } from "@/lib/format/sprint";
 import { StateChip } from "@/components/StateChip";
 import { LabHeader } from "@/components/lab/views";
@@ -87,17 +87,25 @@ export default async function ComparePage({ searchParams }: { searchParams: Prom
     const m = row(s, id)?.incremental_profit;
     return m?.status === "ok" && isNum(m.value) ? m.value : null;
   };
-  const conditions: [string, (s: Side) => React.ReactNode][] = [
-    ["고객 수", (s) => <><Val text={fmtInt(s.world.config?.num_customers)} />명</>],
-    ["seed", (s) => <Val text={fmtId(s.world.config?.seed)} />],
-    ["비교 시점", (s) => <Txt text={fmtStamp(s.step.at)} />],
-    ["기간", (s) => <><Val text={fmtInt(s.step.days)} />일</>],
-    ["기준 전략", (s) => <Txt text={typeof s.step.baseline === "string" ? strategyTitle(s.step.baseline) : null} />],
-    ["예산 상한", (s) => <Val text={fmtKrw(s.step.conditions?.budget?.planning_krw)} />],
-    ["고를 수 있는 처치", (s) => <Txt text={(s.step.conditions?.arms ?? []).join(" · ")} />],
-    ["사용자 규칙", (s) => <Txt text={ruleSentence(s.step.conditions?.rule) ?? "쓰지 않음"} />],
-    ["떠날 위험 고객(예측)", (s) => <><Val text={fmtInt(s.step.prediction?.churn?.n_at_risk)} />명</>],
-    ["예측 구별 점수(S0 대조)", (s) => <Val text={s.step.prediction_check?.status === "ok" ? fmtDec(s.step.prediction_check.roc_auc) : null} />],
+  // 조건 한 줄 = 화면에 보이는 칸(cell) + 「같은가」를 가르는 기록 값(key). 한 벌로 둔다 — 따로 두면 줄을 더할 때 어긋난다.
+  // 이탈 예측 모델이 다르면 떠날 확률을 쓰는 전략(S2 · S3)의 대상이 달라진다 — 그 차이를 조건으로 보인다(PR #380 리뷰 P2).
+  const model = (s: Side) => s.step.prediction?.churn?.model ?? s.step.conditions?.churn_model ?? null;
+  const trainedOn = (s: Side): string | null =>
+    model(s) === "lstm" ? `이 세계의 과거(${fmtStamp(s.step.at) ?? "시점 미표기"} 까지) — 그 자리에서 학습` : typeof s.world.models?.trained_run === "string" ? s.world.models.trained_run : null;
+  const conditions: { label: string; cell: (s: Side) => React.ReactNode; key: (s: Side) => unknown }[] = [
+    { label: "고객 수", cell: (s) => <><Val text={fmtInt(s.world.config?.num_customers)} />명</>, key: (s) => s.world.config?.num_customers },
+    { label: "seed", cell: (s) => <Val text={fmtId(s.world.config?.seed)} />, key: (s) => s.world.config?.seed },
+    { label: "비교 시점", cell: (s) => <Txt text={fmtStamp(s.step.at)} />, key: (s) => s.step.at },
+    { label: "기간", cell: (s) => <><Val text={fmtInt(s.step.days)} />일</>, key: (s) => s.step.days },
+    { label: "기준 전략", cell: (s) => <Txt text={typeof s.step.baseline === "string" ? strategyTitle(s.step.baseline) : null} />, key: (s) => s.step.baseline },
+    { label: "이탈 예측 모델", cell: (s) => <Txt text={churnModelTitle(model(s))} />, key: (s) => model(s) },
+    { label: "모델 버전", cell: (s) => <Txt text={s.step.prediction?.churn?.model_version ?? null} />, key: (s) => s.step.prediction?.churn?.model_version ?? null },
+    { label: "모델을 학습한 기록", cell: (s) => <Txt text={trainedOn(s)} />, key: (s) => trainedOn(s) },
+    { label: "예산 상한", cell: (s) => <Val text={fmtKrw(s.step.conditions?.budget?.planning_krw)} />, key: (s) => s.step.conditions?.budget?.planning_krw },
+    { label: "고를 수 있는 처치", cell: (s) => <Txt text={(s.step.conditions?.arms ?? []).join(" · ")} />, key: (s) => s.step.conditions?.arms },
+    { label: "사용자 규칙", cell: (s) => <Txt text={ruleSentence(s.step.conditions?.rule) ?? "쓰지 않음"} />, key: (s) => s.step.conditions?.rule ?? null },
+    { label: "떠날 위험 고객(예측)", cell: (s) => <><Val text={fmtInt(s.step.prediction?.churn?.n_at_risk)} />명</>, key: (s) => s.step.prediction?.churn?.n_at_risk },
+    { label: "예측 구별 점수(S0 대조)", cell: (s) => <Val text={s.step.prediction_check?.status === "ok" ? fmtDec(s.step.prediction_check.roc_auc) : null} />, key: (s) => s.step.prediction_check?.roc_auc },
   ];
 
   return (
@@ -119,8 +127,10 @@ export default async function ComparePage({ searchParams }: { searchParams: Prom
             </tr>
           </thead>
           <tbody>
-            {conditions.map(([label, cell], i) => {
-              const same = JSON.stringify(conditionKey(a, i)) === JSON.stringify(conditionKey(b, i));
+            {conditions.map(({ label, cell, key }) => {
+              // 기록된 값 그대로 견준다(파생 없음). undefined 는 JSON 에서 사라지므로 null 로 맞춘다.
+              const raw = (s: Side) => JSON.stringify(key(s) ?? null);
+              const same = raw(a) === raw(b);
               return (
                 <tr key={label}>
                   <td className={TD}>{label}</td>
@@ -168,21 +178,4 @@ export default async function ComparePage({ searchParams }: { searchParams: Prom
       </Section>
     </div>
   );
-}
-
-/** The raw values a condition row shows, for the "같은가" column — compared as recorded, nothing derived. */
-function conditionKey(s: Side, i: number): unknown {
-  const c = s.step.conditions;
-  return [
-    s.world.config?.num_customers,
-    s.world.config?.seed,
-    s.step.at,
-    s.step.days,
-    s.step.baseline,
-    c?.budget?.planning_krw,
-    c?.arms,
-    c?.rule ?? null,
-    s.step.prediction?.churn?.n_at_risk,
-    s.step.prediction_check?.roc_auc,
-  ][i];
 }

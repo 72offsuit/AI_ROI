@@ -111,6 +111,144 @@ class Records(unittest.TestCase):
         (lab.world_dir("W-j") / "job.json").write_text(json.dumps(body), encoding="utf-8")
         lab.Job("W-j", "compare", {}).finish("done")
 
+    def test_job_continues_the_record_its_own_launcher_accepted(self):
+        """PR #380 리뷰 P2 — 창구(`lab_launch`)가 먼저 쓴 접수 기록은 「다른 명령」이 아니다. 접수 시각을 남긴 채 이어 쓴다."""
+        path = lab.world_dir("W-a") / "job.json"
+        launcher = os.getppid()   # 살아 있는 다른 프로세스
+        accepted = {"status": "starting", "pid": launcher, "command": "compare", "accepted_at": "2026-12-06T20:00:00+09:00"}
+        lab.lab_launch.write_job(path, accepted)
+        with self.assertRaises(lab.LabError):   # 창구를 모르는 프로세스에게는 돌고 있는 남의 명령이다
+            lab.Job("W-a", "compare", {})
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), accepted)
+        with mock.patch.dict(os.environ, {lab.lab_launch.LAUNCH_PID_ENV: str(launcher)}):
+            job = lab.Job("W-a", "compare", {"days": 42})
+        body = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((body["status"], body["pid"], body["accepted_at"]), ("running", os.getpid(), accepted["accepted_at"]))
+        job.progress(kind="compare", done=["S0"])
+        job.progress(current="S1")
+        job.finish("failed", "사유")
+        body = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(body["progress"], {"kind": "compare", "done": ["S0"], "current": "S1"})
+
+    def test_each_comparison_attempt_gets_its_own_branch_folders(self):
+        """PR #380 리뷰 P2 — 실패한 비교를 같은 조건으로 다시 돌려도 앞 시도의 폴더에 걸리지 않는다."""
+        first, second = lab.new_attempt(), lab.new_attempt()
+        self.assertNotEqual(first, second)
+        a, b = lab.branch_root("W-b", 3, first, "S1"), lab.branch_root("W-b", 3, second, "S1")
+        self.assertNotEqual(a, b)
+        self.assertEqual(a.parent, lab.data_root() / "W-b" / "raw")
+        self.assertTrue(a.name.startswith("step03-") and a.name.endswith("-S1"))
+        # 실패한 시도의 폴더만 지운다 — 본선 · 다른 세계 · 세계 밖은 손대지 않는다
+        main = lab.data_root() / "W-b" / "raw" / "main"
+        other = lab.data_root() / "W-other" / "raw" / "step00-x-S0"
+        for folder in (a, b, main, other):
+            folder.mkdir(parents=True)
+            (folder / "part").write_text("x", encoding="utf-8")
+        report = lab.remove_branches("W-b", [a, main, other, lab.data_root() / "W-b" / "raw" / "step99-없음-S0"])
+        self.assertEqual(report["removed"], 1)
+        self.assertEqual(len(report["not_removed"]), 2)
+        self.assertFalse(a.exists())
+        self.assertTrue(b.exists() and main.exists() and other.exists())
+
+    def _ready_world(self, world_id):
+        world = {"lab": lab.LAB, "world_id": world_id, "status": "ready",
+                 "timeline": {"start": "2025-01-01T00:00:00+09:00", "now": "2025-11-09T00:00:00+09:00"},
+                 "state": {"state_id": "s", "main_root": str(lab.data_root() / world_id / "raw" / "main"), "main_run_id": "r"},
+                 "config": {"seed": 7}, "steps": [{"index": 0, "kind": "create"}]}
+        lab.write_json(lab.world_dir(world_id) / "world.json", world)
+        return world
+
+    def test_failed_comparison_leaves_no_step_cleans_its_folders_and_can_be_retried(self):
+        """PR #380 리뷰 P2 — S0 분기가 끝난 뒤 S1 에서 실패. 단계는 늘지 않고, 같은 조건의 재시도가 성공한다."""
+        from datetime import datetime, timedelta
+        from types import SimpleNamespace
+
+        self._ready_world("W-c")
+        at = datetime(2025, 11, 9, tzinfo=lab.KST)
+        point = {"main_root": Path(self.tmp.name), "at": at, "events": None, "scores": {}, "prediction": {}, "costs": {},
+                 "cost_source": "시험", "budget": {"mode": "c_rule", "krw": None, "planning_krw": 1.0, "c_rule_krw": 1.0}, "eligible": []}
+        metric = {"status": "ok", "value": 1.0, "reason": None}
+        fail_on = {"S1"}
+        seen: list[Path] = []
+
+        def restore(snapshot, output_root):
+            if output_root.exists():
+                raise RuntimeError(f"restore 는 빈 새 폴더가 필요하다: {output_root}")   # 공개 계약
+            output_root.mkdir(parents=True)
+            seen.append(output_root)
+            if output_root.name.rsplit("-", 1)[1] in fail_on:
+                raise RuntimeError("시험용 실패")
+
+        patches = [
+            mock.patch.object(lab, "_decision_point", return_value=point),
+            mock.patch.object(lab.rs, "verify_event_run", return_value={}),
+            mock.patch.object(lab.sim, "snapshot", return_value="snap"),
+            mock.patch.object(lab.sim, "restore", side_effect=restore),
+            mock.patch.object(lab.sim, "apply_treatment"),
+            mock.patch.object(lab.sim, "discard_snapshot"),
+            mock.patch.object(lab.sim, "advance", return_value=SimpleNamespace(end=at + timedelta(days=42), event_count=1, run_id="b")),
+            mock.patch.object(lab, "window_metrics", return_value=({k: metric for k in ("revenue", "contribution_profit", "marketing_cost")}, None)),
+            mock.patch.object(lab, "churn_rate_in", side_effect=lambda *a, **k: {"status": "not_run", "value": None, "reason": "시험", "outcomes": None}),
+            mock.patch.object(lab, "plan_for", return_value={}),
+            mock.patch.object(lab, "strategy_entry", side_effect=lambda strategy, *_: {"id": strategy, "name": strategy}),
+        ]
+        argv = ["compare", "--world", "W-c", "--strategies", "S0,S1"]
+        import contextlib
+        import io
+
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+            self.assertEqual(lab.main(argv), 1)
+            job = json.loads((lab.world_dir("W-c") / "job.json").read_text(encoding="utf-8"))
+            self.assertEqual((job["status"], job["progress"]["done"], job["progress"]["current"]), ("failed", ["S0"], "S1"))
+            self.assertIs(job["progress"]["recorded"], False)
+            self.assertEqual(job["progress"]["cleanup"], {"removed": 2, "not_removed": []})
+            self.assertEqual(len(lab.read_world("W-c")["steps"]), 1)            # 단계는 늘지 않았다
+            self.assertEqual([p.exists() for p in seen], [False, False])        # 이번 시도의 분기는 지웠다
+            first_attempt = job["progress"]["attempt"]
+
+            fail_on.clear()                                                     # 같은 조건으로 다시
+            self.assertEqual(lab.main(argv), 0)
+            world = lab.read_world("W-c")
+            self.assertEqual([(s["index"], s["kind"]) for s in world["steps"]], [(0, "create"), (1, "compare")])
+            self.assertNotEqual(world["steps"][1]["attempt"], first_attempt)
+            self.assertEqual([r["status"] for r in world["steps"][1]["strategies"]], ["ok", "ok"])
+            job = json.loads((lab.world_dir("W-c") / "job.json").read_text(encoding="utf-8"))
+            self.assertEqual((job["status"], job["progress"]["done"], job["progress"]["recorded"]), ("done", ["S0", "S1"], True))
+            self.assertTrue(all(p.exists() for p in seen[2:]))
+
+    def test_schedule_failure_says_how_far_it_got(self):
+        """PR #380 리뷰 P2 — 일정의 앞 구간이 이미 기록된 뒤 실패하면, 끝난 구간 · 세계의 시각 · 멈춘 자리가 진행 기록에 남는다."""
+        self._ready_world("W-s")
+        calls = []
+
+        def advance(args, outer=None):
+            calls.append((args.days, args.strategy))
+            if len(calls) == 2:
+                outer.finish("failed", "RuntimeError: 시험용 실패")   # 실제 `cmd_advance` 의 except 와 같다
+                raise RuntimeError("시험용 실패")
+            world = lab.read_world(args.world)
+            world["timeline"]["now"] = "2025-12-09T00:00:00+09:00"
+            world["steps"].append({"index": len(world["steps"]), "kind": "advance", "days": args.days})
+            lab.write_json(lab.world_dir(args.world) / "world.json", world)
+            return args.world
+
+        import contextlib
+        import io
+
+        with mock.patch.object(lab, "cmd_advance", side_effect=advance), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(lab.main(["schedule", "--world", "W-s", "--steps", "30:,60:S1,60:S5"]), 1)
+        job = json.loads((lab.world_dir("W-s") / "job.json").read_text(encoding="utf-8"))
+        self.assertEqual((job["command"], job["status"]), ("schedule", "failed"))
+        self.assertEqual(job["progress"], {"kind": "schedule", "total": 3, "completed": 1,
+                                           "completed_until": "2025-12-09T00:00:00+09:00", "steps_recorded": [1],
+                                           "current": {"number": 2, "days": 60, "strategy": "S1"}})
+        self.assertEqual(len(lab.read_world("W-s")["steps"]), 2)   # 앞 구간의 단계는 남아 있다
+
     def test_plan_for_s0_is_no_treatment_and_other_strategies_need_a_budget(self):
         self.assertEqual(lab.plan_for("S0", {}, None, {}, None), {})
         with self.assertRaises(lab.rs.NotRun):
@@ -140,12 +278,17 @@ class Records(unittest.TestCase):
         self.assertEqual(world["steps"][3]["at"], world["steps"][2]["end"])
         job = json.loads((lab.world_dir("W-t") / "job.json").read_text(encoding="utf-8"))
         self.assertEqual((job["command"], job["status"]), ("schedule", "done"))
+        self.assertEqual((job["progress"]["total"], job["progress"]["completed"], job["progress"]["steps_recorded"]), (2, 2, [2, 3]))
+        self.assertEqual(job["progress"]["completed_until"], world["timeline"]["now"])
         # 비교는 저장 모델이 없으면 실행하지 않고 사유를 남긴다(세계 기록은 그대로)
         self.assertNotEqual(lab.main(["compare", "--world", "W-t", "--strategies", "S0,S1"]), 0)
         self.assertEqual(len(lab.read_world("W-t")["steps"]), 4)
         job = json.loads((lab.world_dir("W-t") / "job.json").read_text(encoding="utf-8"))
         self.assertEqual(job["status"], "failed")
         self.assertIn("저장 모델", job["error"])
+        self.assertFalse(job["error"].startswith("LabError"), "조건 때문에 멈춘 사유에 예외 종류 이름이 붙었다")
+        self.assertIs(job["progress"]["recorded"], False)
+        self.assertEqual(job["progress"]["cleanup"], {"removed": 0, "not_removed": []})
 
 
 if __name__ == "__main__":

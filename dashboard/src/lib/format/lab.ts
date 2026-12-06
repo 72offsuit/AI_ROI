@@ -5,10 +5,11 @@
  * thing: the file's id (S0 … S6 · RULE) is always printed next to the plain name. A name is a gloss,
  * not a result (DG-3) — an id that is not listed is shown as written.
  */
-import type { LabRule, LabStep } from "@/lib/artifacts/lab-types";
+import type { LabJob, LabRule, LabStep } from "@/lib/artifacts/lab-types";
 // Relative with the extension on purpose: scripts/check-state-map.mjs loads this file with plain Node,
 // which resolves neither the "@/…" alias nor an extensionless path.
 import { armGloss } from "./sprint-customers.ts";
+import { fmtKrw, fmtStamp } from "./sprint.ts";
 
 const STRATEGY_PLAIN: Record<string, string> = {
   S0: "아무것도 하지 않음",
@@ -66,4 +67,137 @@ export function churnModelTitle(id: unknown): string | null {
   if (id === "hist_gb") return "기본 모델(HistGB) — 저장해 둔 모델";
   if (id === "lstm") return "딥러닝(LSTM) — 이 세계의 과거로 학습";
   return typeof id === "string" && id.length > 0 ? id : null;
+}
+
+/** Statuses of `job.json` in which a command has not ended yet — the page keeps re-reading while one of them shows. */
+export function jobActive(job: LabJob | null | undefined): boolean {
+  return job !== null && job !== undefined && (job.status === "starting" || job.status === "running");
+}
+
+export interface JobNotice {
+  tone: "starting" | "running" | "failed" | "refused";
+  title: string;
+  lines: string[];
+}
+
+const count = (value: unknown): number | null => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null);
+
+/**
+ * What the screen says about the last command (#380 review P2). A failure says what was recorded and where it
+ * stopped, from the engine's own progress record — it does not claim "nothing changed" when earlier segments of a
+ * schedule are already in the record. A refusal is not a failure: nothing ran.
+ */
+export function jobNotice(job: LabJob | null | undefined): JobNotice | null {
+  if (job === null || job === undefined) return null;
+  const error = typeof job.error === "string" && job.error.length > 0 ? job.error : "사유가 기록되지 않았습니다";
+  if (job.status === "starting") {
+    return {
+      tone: "starting",
+      title: "시작 대기 — 엔진을 불러오는 중입니다",
+      lines: [
+        "요청은 접수됐고 첫 단계는 아직 시작되지 않았습니다. 보통 몇 초 안에 「실행 중」으로 바뀝니다.",
+        "1분이 넘도록 이 상태면 엔진이 뜨지 못한 것입니다 — 대시보드를 띄운 터미널의 출력과 AIROI_PYTHON 을 확인합니다.",
+      ],
+    };
+  }
+  if (job.status === "running") {
+    return { tone: "running", title: `실행 중 — ${typeof job.stage === "string" && job.stage.length > 0 ? job.stage : "단계 미표기"}`, lines: [] };
+  }
+  if (job.status === "refused") {
+    return { tone: "refused", title: "실행하지 않았습니다", lines: [error, "아무것도 실행되지 않았습니다. 값을 고쳐 다시 실행할 수 있습니다."] };
+  }
+  if (job.status !== "failed") return null;
+  const progress = job.progress ?? null;
+  const lines = [error];
+  if (progress?.kind === "schedule") {
+    const [total, completed] = [count(progress.total), count(progress.completed)];
+    if (total !== null && completed !== null) {
+      lines.push(
+        completed === 0
+          ? `일정 ${total}구간 중 끝난 구간이 없습니다 — 단계는 늘지 않았습니다.`
+          : `일정 ${total}구간 중 ${completed}구간까지는 끝나 단계로 남았습니다 — 세계의 시각은 ${fmtStamp(progress.completed_until) ?? "미표기"} 입니다.`,
+      );
+    }
+    const current = typeof progress.current === "object" && progress.current !== null ? progress.current : null;
+    if (current !== null && count(current.number) !== null) {
+      const what = typeof current.strategy === "string" && current.strategy.length > 0 ? strategyTitle(current.strategy) : "처치 없이";
+      lines.push(`${current.number}번째 구간(${count(current.days) ?? "기간 미표기"}일 · ${what})에서 멈췄습니다. 그 뒤 구간은 실행되지 않았습니다.`);
+    }
+    lines.push("멈춘 구간부터 다시 일정을 넣을 수 있습니다.");
+    return { tone: "failed", title: "일정이 도중에 실패했습니다", lines };
+  }
+  if (progress?.kind === "compare") {
+    lines.push("비교는 고른 전략이 전부 끝나야 단계로 남습니다 — 이번 비교는 기록에 남지 않았습니다.");
+    const done = Array.isArray(progress.done) ? progress.done.filter((x) => typeof x === "string") : [];
+    const current = typeof progress.current === "string" && progress.current.length > 0 ? progress.current : null;
+    lines.push(`끝난 전략: ${done.length === 0 ? "없음" : done.join(" · ")} · 멈춘 자리: ${current ?? "전략을 가르기 전(예측 준비)"}`);
+    const removed = count(progress.cleanup?.removed);
+    const kept = Array.isArray(progress.cleanup?.not_removed) ? progress.cleanup.not_removed.length : 0;
+    if (removed !== null) lines.push(removed === 0 ? "분기를 만들기 전에 멈췄습니다 — 지울 것이 없습니다." : `이번 시도가 만든 분기 ${removed}개는 지웠습니다.`);
+    if (kept > 0) lines.push(`지우지 못한 분기 폴더가 ${kept}개 있습니다 — 다음 시도는 새 폴더를 쓰므로 다시 실행하는 데는 지장이 없습니다.`);
+    lines.push("같은 조건으로 다시 실행할 수 있습니다.");
+    return { tone: "failed", title: "전략 비교가 실패했습니다", lines };
+  }
+  lines.push("이 명령은 단계로 남지 않았습니다. 조건을 바꿔 다시 실행할 수 있습니다.");
+  return { tone: "failed", title: "마지막 명령이 실패했습니다", lines };
+}
+
+export interface RestoredConditions {
+  stepIndex: number;
+  days: number | null;
+  /** null = the rule's planned cost (C_rule), recomputed at the time the step runs. */
+  budgetKrw: number | null;
+  arms: string[];
+  churnModel: "hist_gb" | "lstm";
+  rule: { lo: number; hi: number; orders: number; action: string } | null;
+  /** What was restored, one line per condition — shown above the submit button so it is confirmed before running. */
+  lines: string[];
+  /** Set when the world has moved on since that comparison; null when the comparison was made at the present time. */
+  moved: string | null;
+}
+
+/**
+ * The conditions a comparison step was run with, for "이걸로 진행" (#380 review P2).
+ *
+ * Applying a strategy from a comparison card must run with that comparison's conditions — the churn model, the
+ * budget, the treatments the AI may pick, the custom rule — not with the form's defaults. They are read back from
+ * the step record itself, and nothing is filled in for a value the record does not carry.
+ * An older card applies to the world as it is NOW: when the world's time is past the comparison's, that is said.
+ */
+export function restoreConditions(step: LabStep | null | undefined, worldNow: unknown): RestoredConditions | null {
+  if (step === null || step === undefined || step.kind !== "compare") return null;
+  const c = step.conditions;
+  if (c === null || c === undefined || typeof c !== "object") return null;
+  const arms = Array.isArray(c.arms) ? LAB_ARMS.filter((arm) => c.arms?.includes(arm)) : [];
+  const churnModel = c.churn_model === "lstm" ? "lstm" : "hist_gb";
+  const explicit = c.budget?.mode === "explicit" && typeof c.budget.krw === "number" && Number.isInteger(c.budget.krw) ? c.budget.krw : null;
+  const r = c.rule ?? null;
+  const rule =
+    r !== null &&
+    typeof r.min_days_since_last_purchase === "number" &&
+    typeof r.max_days_since_last_purchase === "number" &&
+    typeof r.min_lifetime_order_count === "number" &&
+    typeof r.action === "string"
+      ? { lo: r.min_days_since_last_purchase, hi: r.max_days_since_last_purchase, orders: r.min_lifetime_order_count, action: r.action }
+      : null;
+  const lines = [
+    `이탈 예측 — ${churnModelTitle(c.churn_model) ?? "기록 없음(기본 모델로 둡니다)"}`,
+    `예산 상한 — ${explicit === null ? "기존 규칙의 계획 비용(진행하는 시점에 다시 계산합니다)" : `직접 입력 ${fmtKrw(explicit) ?? "값 미표기"}`}`,
+    `AI 가 고를 수 있는 처치 — ${arms.length === 0 ? "기록 없음(전체로 둡니다)" : arms.join(" · ")}`,
+    `사용자 규칙 — ${ruleSentence(r) ?? "쓰지 않음"}`,
+  ];
+  const moved =
+    typeof step.at === "string" && typeof worldNow === "string" && step.at !== worldNow
+      ? `이 비교는 ${fmtStamp(step.at) ?? step.at} 시점의 것이고, 세계는 그 뒤 ${fmtStamp(worldNow) ?? worldNow} 까지 진행됐습니다. 대상은 지금 시점의 예측으로 다시 정하므로 비교 때의 대상 · 결과와 다를 수 있습니다.`
+      : null;
+  return {
+    stepIndex: step.index,
+    days: typeof step.days === "number" && Number.isInteger(step.days) ? step.days : null,
+    budgetKrw: explicit,
+    arms: arms.length === 0 ? [...LAB_ARMS] : arms,
+    churnModel,
+    rule,
+    lines,
+    moved,
+  };
 }

@@ -106,6 +106,8 @@ export interface LabStep {
   prediction_check?: LabPredictionCheck;
   baseline?: string | null;
   strategies?: LabStrategyRow[];
+  /** Name of the attempt that produced this comparison — branch folders are per attempt. */
+  attempt?: string;
   // advance
   applied?: {
     id?: string | null;
@@ -133,16 +135,44 @@ export interface LabWorld {
   steps?: LabStep[];
 }
 
+/**
+ * How far a command got — written by the engine as it goes, so a failure can say what was recorded and where it stopped.
+ * `kind: "compare"` uses `strategies · done · current · recorded · cleanup`; `kind: "schedule"` uses
+ * `total · completed · completed_until · steps_recorded · current`.
+ */
+export interface LabJobProgress {
+  kind?: string;
+  // compare
+  step_index?: number;
+  attempt?: string;
+  strategies?: string[];
+  done?: string[];
+  recorded?: boolean;
+  cleanup?: { removed?: number; not_removed?: { path?: string; reason?: string }[] };
+  // schedule
+  total?: number;
+  completed?: number;
+  completed_until?: string | null;
+  steps_recorded?: number[];
+  /** compare: the strategy id being run · schedule: the segment being run. */
+  current?: string | { number?: number; days?: number; strategy?: string | null } | null;
+}
+
 export interface LabJob {
   world_id?: string;
   command?: string;
+  /** `starting` (accepted, engine loading) · `running` · `done` · `failed` · `refused` (the engine declined the request). */
   status?: string;
   stage?: string;
+  accepted_at?: string | null;
   started_at?: string;
   updated_at?: string;
   seconds?: number;
   error?: string | null;
   log?: { t?: number; message?: string }[];
+  progress?: LabJobProgress | null;
+  /** Set when the front desk closed the record because the engine ended without doing so. */
+  closed_by?: string;
 }
 
 export interface LabProposal {

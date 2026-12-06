@@ -13,6 +13,12 @@
  *     (exit code 2) its own sentence is returned to the screen — the route does not restate rules.
  *   - The child is detached: a step may run longer than the request. Progress is the engine's
  *     `job.json`, which the world page re-reads.
+ *   - What is started is the engine's front desk (`src.orchestration.lab_launch`), not the engine itself.
+ *     It writes the accepted record (`status: "starting"`) with the standard library alone, then runs the
+ *     engine and records how it ended — so a request that came back "started" always has a record, even
+ *     when the engine dies while loading (#380 review P2).
+ *   - `AIROI_PYTHON` · `AIROI_LAB_MODELS` given as relative paths are resolved from the dashboard folder,
+ *     where they were typed; the engine runs at the repository root (`./paths.ts`).
  *   - The controls are on only where the dashboard listens on this machine. Bound to anything else (the
  *     container image binds 0.0.0.0) they are off unless `AIROI_LAB_DISABLE=0` says otherwise, and
  *     `AIROI_LAB_DISABLE=1` turns them off anywhere (`./enabled.ts`).
@@ -23,6 +29,7 @@ import { resolve } from "node:path";
 import { RESULTS_DIR } from "@/lib/artifacts/paths";
 
 import { labEnabledFor } from "./enabled";
+import { resolveFolder, resolvePython } from "./paths";
 
 const REPO_ROOT = resolve(process.cwd(), "..");
 /** How long the route waits to hear a refusal before answering "started". */
@@ -35,7 +42,8 @@ export function labEnabled(): boolean {
 export type StartResult = { ok: true } | { ok: false; status: number; message: string };
 
 function start(module: string, args: string[]): Promise<StartResult> {
-  const python = (process.env.AIROI_PYTHON || "").trim() || "python3";
+  const python = resolvePython(process.env.AIROI_PYTHON, process.cwd());
+  const models = resolveFolder(process.env.AIROI_LAB_MODELS, process.cwd());
   return new Promise((done) => {
     let settled = false;
     let stderr = "";
@@ -48,7 +56,12 @@ function start(module: string, args: string[]): Promise<StartResult> {
       cwd: REPO_ROOT,
       detached: true,
       stdio: ["ignore", "ignore", "pipe"],
-      env: { ...process.env, AIROI_LAB_RESULTS: resolve(RESULTS_DIR, "lab"), PYTHONUNBUFFERED: "1" },
+      env: {
+        ...process.env,
+        AIROI_LAB_RESULTS: resolve(RESULTS_DIR, "lab"),
+        ...(models === null ? {} : { AIROI_LAB_MODELS: models }),
+        PYTHONUNBUFFERED: "1",
+      },
     });
     child.stderr.on("data", (chunk: Buffer) => {
       if (stderr.length < 8000) stderr += chunk.toString("utf8");
@@ -71,7 +84,7 @@ function lastLine(text: string): string {
 }
 
 export function startLab(args: string[]): Promise<StartResult> {
-  return start("src.orchestration.lab", args);
+  return start("src.orchestration.lab_launch", args);
 }
 
 export function startAgent(args: string[]): Promise<StartResult> {

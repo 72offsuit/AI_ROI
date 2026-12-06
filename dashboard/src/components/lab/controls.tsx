@@ -142,7 +142,14 @@ export interface StepDefaults {
   rule: { lo: number; hi: number; orders: number; action: string };
 }
 
-export function StepForm({ worldId, disabled, defaults }: { worldId: string; disabled: boolean; defaults: StepDefaults }) {
+/** Conditions read back from the comparison step that "이걸로 진행" came from — shown so they are confirmed before running. */
+export interface StepRestored {
+  stepIndex: number;
+  lines: string[];
+  moved: string | null;
+}
+
+export function StepForm({ worldId, disabled, defaults, restored = null }: { worldId: string; disabled: boolean; defaults: StepDefaults; restored?: StepRestored | null }) {
   const router = useRouter();
   const [mode, setMode] = useState<"compare" | "advance" | "schedule">(defaults.mode);
   const [plan, setPlan] = useState<{ days: string; strategy: string }[]>([
@@ -396,6 +403,21 @@ export function StepForm({ worldId, disabled, defaults }: { worldId: string; dis
         <span className={LABEL}>메모 (선택)</span>
         <input className={FIELD} value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} placeholder="이 단계에서 확인하려는 것" />
       </label>
+
+      {restored !== null && mode === "advance" ? (
+        <div className="flex flex-col gap-xs rounded-md border border-primary bg-surface-selected p-md" role="note">
+          <p className={LABEL}>단계 {restored.stepIndex} 비교의 조건을 불러왔습니다</p>
+          <ul className="flex list-disc flex-col gap-xs pl-lg text-body-sm text-text">
+            {restored.lines.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+          {restored.moved === null ? null : (
+            <p className="rounded-md border border-(--obs-provisional-border) bg-(--obs-gap-surface) px-md py-sm text-body-sm text-text">{restored.moved}</p>
+          )}
+          <p className={HELP}>위 값이 아래 칸에 채워져 있습니다. 확인하고 진행을 누르세요 — 칸을 바꾸면 바꾼 값으로 실행됩니다.</p>
+        </div>
+      ) : null}
 
       <button type="submit" className={PRIMARY} disabled={busy || disabled}>
         {busy ? "시작하는 중…" : mode === "compare" ? "비교 실행" : mode === "advance" ? "진행" : "일정 실행"}
