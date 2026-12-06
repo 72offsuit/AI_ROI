@@ -909,6 +909,19 @@ ok("strategy gloss: the seven listed ids have a sentence; nothing else does, inh
     assert.equal(strategyGloss(v), null, String(v));
   }
 });
+ok("strategy gloss: a sentence promises no more than the code does — approximation, the two costs, who is left out", () => {
+  const s5 = strategyGloss("S5");
+  // 탐욕 근사다(optimize.py) — 「합이 가장 커지도록」처럼 최적을 약속하지 않는다
+  assert.ok(s5.includes("근사") && s5.includes("보장하지 않습니다"), "S5 설명에 근사라는 단서가 없다");
+  assert.ok(!s5.includes("가장 커지도록"), "S5 설명이 최적 배정을 약속한다");
+  // 고를 때 빼는 비용(1판 계획 단가 · 2판 예상 비용)과 예산에서 차감하는 비용(늘 계획 단가)을 갈라 적는다(DR-274)
+  assert.ok(s5.includes("고를 때 빼는 비용") && s5.includes("예상 비용") && s5.includes("예산에서 차감하는 비용"), "S5 설명이 두 비용을 가르지 않는다");
+  assert.ok(!s5.includes("S4 와 같은"), "S5 설명이 S4 의 비용 기준에 기대어 있다");
+  assert.ok(strategyGloss("S3").includes("0 이하인 고객은 뺍니다"), "S3 설명에 제외 조건이 없다");
+  const s6 = strategyGloss("S6");
+  assert.ok(s6.includes("점수가 없는 고객") && s6.includes("T3"), "S6 설명에 점수 결손 고객의 처치가 없다");
+  assert.ok(s6.includes("모두 손해로 예측돼도 보냅니다"), "S6 설명에 「보낼지는 규칙이 정한다」가 없다");
+});
 ok("strategy screen: the sentence sits next to the file's id and name, and says it is not a file value", () => {
   const page = readFileSync(new URL("../src/app/(sprint)/sprint/strategy/page.tsx", import.meta.url), "utf8");
   assert.ok(page.includes("title: label(s), sub: strategyGloss(s.id)"), "막대 줄이 파일의 이름 없이 설명만 싣는다");
