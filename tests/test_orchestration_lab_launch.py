@@ -138,7 +138,8 @@ class Guard(LaunchCase):
         self.assertFalse(launch.lock_path("W-1").exists())
         self.assertIsNone(launch.acquire_slot("W-1", "b" * 16, "advance"))
         self.assertEqual(json.loads(launch.lock_path("W-1").read_text(encoding="utf-8"))["job_id"], "b" * 16)
-        self.assertEqual([p.name for p in (self.root / "W-1").iterdir()], [launch.LOCK_NAME])   # 임시 파일을 남기지 않는다
+        # 임시 파일을 남기지 않는다 — 남는 것은 잠금과, 지우지 않는 보호 구간 파일뿐이다
+        self.assertEqual(sorted(p.name for p in (self.root / "W-1").iterdir()), sorted([launch.LOCK_NAME, launch.GUARD_NAME]))
 
     def test_a_dead_holder_is_taken_over_and_the_slot_is_free_after_the_command(self) -> None:
         self._lock("W-1", 2 ** 22 + 4321)                           # 죽은 프로세스가 남긴 잠금
@@ -202,7 +203,160 @@ class Guard(LaunchCase):
                 imported.update(alias.name.split(".")[0] for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
                 imported.add((node.module or "").split(".")[0])
-        self.assertLessEqual(imported, {"__future__", "json", "os", "secrets", "subprocess", "sys", "time", "datetime", "pathlib", "typing"})
+        self.assertLessEqual(imported, {"__future__", "fcntl", "json", "os", "secrets", "subprocess", "sys", "time", "datetime", "pathlib",
+                                        "typing"})
+
+
+DEAD_PID = 2 ** 22 + 4321
+
+
+class SlotExclusivity(LaunchCase):
+    """PR #380 리뷰 3차 P2 — 접수 · 죽은 슬롯의 회수 · 놓기가 하나의 보호 구간 안에서 이루어진다.
+
+    경합을 스레드로 흉내 내지 않는다. 판단 구간의 단계 사이에 끼어드는 자리(`launch._STEP`)에서 다른 명령의 접수를 직접 불러
+    순서를 강제한다 — 같은 프로세스에서 따로 연 파일의 `flock` 도 서로를 막으므로 한 프로세스로 재현된다.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        for name, value in (("GUARD_WAIT_S", 0.05), ("GUARD_POLL_S", 0.005)):
+            patcher = mock.patch.object(launch, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def lock(self, world: str = "W-1") -> dict | None:
+        return launch.read_job(launch.lock_path(world))
+
+    def put_lock(self, pid: int, job_id: str = "dead000000000000", command: str = "compare", world: str = "W-1") -> None:
+        path = launch.lock_path(world)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"job_id": job_id, "pid": pid, "command": command}), encoding="utf-8")
+
+    def at_step(self, wanted: str, action) -> None:
+        """판단 구간의 ``wanted`` 단계에서 한 번만 ``action`` 을 부른다."""
+        fired = []
+
+        def step(name: str) -> None:
+            if name == wanted and not fired:
+                fired.append(name)
+                action()
+
+        patcher = mock.patch.object(launch, "_STEP", step)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.fired = fired
+
+    def test_a_takeover_never_vacates_the_slot_and_nobody_gets_in_between(self) -> None:
+        """리뷰의 반례 — 회수자 R 이 죽은 X 를 읽은 뒤, 바꾸기 전에 Y 와 Z 가 접수를 시도한다.
+
+        전에는 R 이 잠금을 옆으로 옮겨 자리가 비었고, 그 사이 Y 가 소유자가 됐다면 Y 의 잠금이 사라진 빈자리를 Z 가 잡을 수 있었다.
+        이제 R 이 판단하는 동안 Y · Z 는 구간 밖에서 거절되고, 자리는 한순간도 비지 않는다.
+        """
+        self.put_lock(DEAD_PID)
+        seen: dict[str, object] = {}
+
+        def intrude() -> None:
+            seen["holder_during"] = self.lock()                                   # 아직 X 의 잠금이 그 자리에 있다
+            seen["y"] = launch.acquire_slot("W-1", "y" * 16, "advance")
+            seen["after_y"] = self.lock()
+            seen["z"] = launch.acquire_slot("W-1", "z" * 16, "compare")
+            seen["after_z"] = self.lock()
+
+        self.at_step("judged-dead", intrude)
+        self.assertIsNone(launch.acquire_slot("W-1", "r" * 16, "advance"))
+        self.assertEqual(self.fired, ["judged-dead"])
+        for key in ("holder_during", "after_y", "after_z"):
+            self.assertEqual(seen[key]["job_id"], "dead000000000000", key)        # 자리는 비지 않았고 주인도 바뀌지 않았다
+        for key in ("y", "z"):
+            self.assertIn("접수 판단이 다른 명령에 붙잡혀 있다", seen[key])
+        self.assertEqual(self.lock()["job_id"], "r" * 16)                         # 회수한 것은 R 하나다
+        self.assertEqual(sorted(p.name for p in (self.root / "W-1").iterdir()), sorted([launch.LOCK_NAME, launch.GUARD_NAME]))
+        # 그 뒤의 접수는 살아 있는 R 을 본다
+        self.assertIn("다른 명령이 돌고 있다(advance", launch.acquire_slot("W-1", "y" * 16, "advance"))
+        self.assertEqual(self.lock()["job_id"], "r" * 16)
+
+    def test_a_newcomer_during_an_empty_slot_judgement_is_kept_out_too(self) -> None:
+        seen: dict[str, object] = {}
+        self.at_step("guarded", lambda: seen.update(y=launch.acquire_slot("W-1", "y" * 16, "advance"), lock=self.lock()))
+        self.assertIsNone(launch.acquire_slot("W-1", "r" * 16, "compare"))
+        self.assertIn("접수 판단이 다른 명령에 붙잡혀 있다", seen["y"])
+        self.assertIsNone(seen["lock"])
+        self.assertEqual(self.lock()["job_id"], "r" * 16)
+
+    def test_the_holder_is_judged_as_it_is_now_not_as_it_was_seen_earlier(self) -> None:
+        """X 가 죽은 것을 누가 먼저 봤든, 판단은 구간 안에서 지금의 소유자로 한다 — Y 가 회수한 뒤의 R 은 살아 있는 Y 를 본다."""
+        self.put_lock(DEAD_PID)
+        self.assertIsNone(launch.acquire_slot("W-1", "y" * 16, "advance"))
+        refused = launch.acquire_slot("W-1", "r" * 16, "compare")
+        self.assertIn("다른 명령이 돌고 있다(advance", refused)
+        self.assertEqual(self.lock()["job_id"], "y" * 16)
+
+    def test_a_dead_front_desk_with_a_live_engine_is_not_taken_over(self) -> None:
+        """창구(잠금의 pid)는 죽었는데 그 명령의 엔진(진행 기록의 pid)이 살아 있으면 회수하지 않는다 — 그 엔진을 멈출 길이 없다."""
+        self.put_lock(DEAD_PID, job_id="c0ffee0123456789")
+        record = {"job_id": "c0ffee0123456789", "status": "running", "pid": os.getpid(), "command": "compare"}
+        launch.write_job(launch.job_path("W-1"), record)
+        refused = launch.acquire_slot("W-1", "r" * 16, "advance")
+        self.assertIn("엔진이 아직 돌고 있다(compare", refused)
+        self.assertEqual(self.lock()["job_id"], "c0ffee0123456789")
+        for body in ({**record, "status": "failed"}, {**record, "pid": DEAD_PID}, {**record, "job_id": "another0another0"}):
+            with self.subTest(body=body):
+                self.put_lock(DEAD_PID, job_id="c0ffee0123456789")
+                launch.write_job(launch.job_path("W-1"), body)
+                self.assertIsNone(launch.acquire_slot("W-1", "r" * 16, "advance"))   # 끝났거나 · 죽었거나 · 다른 명령의 기록이면 회수한다
+                launch.release_slot("W-1", "r" * 16)
+
+    def test_without_file_locks_only_an_empty_slot_is_taken(self) -> None:
+        """보호 구간을 쓸 수 없는 환경 — 조용히 배타성 없이 가지 않는다. 빈자리는 잡고, 죽은 잠금은 사유와 함께 남겨 둔다."""
+        unsupported = (("fcntl 없음", mock.patch.object(launch, "fcntl", None)),
+                       ("flock 미지원", mock.patch.object(launch.fcntl, "flock", side_effect=OSError(45, "Operation not supported"))))
+        for i, (label, patcher) in enumerate(unsupported):
+            world = f"W-{i}"
+            with self.subTest(label), patcher:
+                self.assertIsNone(launch.acquire_slot(world, "a" * 16, "compare"))
+                self.assertIn("다른 명령이 돌고 있다(compare", launch.acquire_slot(world, "b" * 16, "advance"))
+                launch.release_slot(world, "b" * 16)
+                self.assertEqual(self.lock(world)["job_id"], "a" * 16)             # 남의 슬롯은 놓지 못한다
+                launch.release_slot(world, "a" * 16)
+                self.assertIsNone(self.lock(world))
+                self.put_lock(DEAD_PID, world=world)
+                refused = launch.acquire_slot(world, "b" * 16, "advance")
+                self.assertIn("안전하게 회수할 수 없다", refused)
+                self.assertIn(str(launch.lock_path(world)), refused)
+                self.assertEqual(self.lock(world)["job_id"], "dead000000000000")   # 죽은 잠금은 그대로다
+
+    def test_without_hard_links_the_slot_is_still_exclusive(self) -> None:
+        with mock.patch.object(launch.os, "link", side_effect=OSError(1, "Operation not permitted")):
+            self.assertIsNone(launch.acquire_slot("W-1", "a" * 16, "compare"))
+            self.assertEqual((self.lock()["job_id"], self.lock()["pid"]), ("a" * 16, os.getpid()))
+            self.assertIn("다른 명령이 돌고 있다(compare", launch.acquire_slot("W-1", "b" * 16, "advance"))
+            launch.release_slot("W-1", "a" * 16)
+            self.put_lock(DEAD_PID)
+            self.assertIsNone(launch.acquire_slot("W-1", "b" * 16, "advance"))     # 죽은 잠금은 바꿔치기로 회수한다(하드 링크가 필요 없다)
+            self.assertEqual(self.lock()["job_id"], "b" * 16)
+
+    def test_a_busy_guard_refuses_new_commands_but_never_blocks_a_release(self) -> None:
+        self.assertIsNone(launch.acquire_slot("W-1", "a" * 16, "compare"))
+        with launch.SlotGuard("W-1") as held:
+            self.assertEqual(held.state, "held")
+            self.assertIn("접수 판단이 다른 명령에 붙잡혀 있다", launch.acquire_slot("W-1", "b" * 16, "advance"))
+            self.assertEqual(self.lock()["job_id"], "a" * 16)
+            launch.release_slot("W-1", "a" * 16)                                   # 구간을 못 잡아도 자기 슬롯은 놓는다
+            self.assertIsNone(self.lock())
+        self.assertIsNone(launch.acquire_slot("W-1", "b" * 16, "advance"))
+
+    def test_releasing_in_a_world_that_does_not_exist_leaves_no_trace(self) -> None:
+        launch.release_slot("W-none", "a" * 16)
+        self.assertFalse((self.root / "W-none").exists())
+
+    def test_the_guard_frees_itself_and_reports_its_state(self) -> None:
+        with launch.SlotGuard("W-1") as first:
+            with launch.SlotGuard("W-1") as second:
+                self.assertEqual((first.state, second.state), ("held", "busy"))
+        with launch.SlotGuard("W-1") as again:
+            self.assertEqual(again.state, "held")
+        with mock.patch.object(launch, "fcntl", None), launch.SlotGuard("W-1") as none:
+            self.assertEqual(none.state, "unsupported")
 
 
 if __name__ == "__main__":

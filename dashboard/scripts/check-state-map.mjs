@@ -28,6 +28,7 @@ import { churnModelTitle, jobActive, jobNotice, restoreConditions, ruleSentence,
 import { resolveFolder, resolvePython } from "../src/lib/lab/paths.ts";
 import { labEnabledFor } from "../src/lib/lab/enabled.ts";
 import { readFileSync } from "node:fs";
+import { NO_ACCEPTED_RECORD, exitAnswer } from "../src/lib/lab/accept.ts";
 
 import {
   abSupplement,
@@ -1030,6 +1031,29 @@ ok("lab runner: arguments go to the engine as an argv array — nothing a browse
   }
   const steps = codeOnly("../src/app/api/lab/worlds/[world]/steps/route.ts");
   assert.ok(steps.includes("isWorldId(world)") && steps.includes("const ID = /^[A-Z0-9]{2,6}$/"), "세계 ID · 전략 ID 의 형식 검사가 없다");
+});
+ok("lab runner: exit code 0 is not an acceptance — a world command needs its own accepted record (#380 review 3rd round)", () => {
+  const ID = "0123456789abcdef0123456789abcdef";
+  // 리뷰의 반례 — 창구가 접수 기록 없이 종료 코드 0 으로 먼저 끝났다. 전에는 { ok: true } 였다.
+  for (const record of [null, undefined, "", "ffffffffffffffffffffffffffffffff", 0, {}]) {
+    assert.deepEqual(exitAnswer(0, true, record, ID, ""), { ok: false, status: 500, message: NO_ACCEPTED_RECORD }, `record=${String(record)}`);
+  }
+  assert.ok(NO_ACCEPTED_RECORD.includes("접수 기록을 남기지 않고 끝났습니다"));
+  // 이 명령의 기록이 읽히면 접수다(빨리 끝난 명령 — 끝 상태의 기록이어도 같은 job_id 면 그 명령의 기록이다)
+  assert.deepEqual(exitAnswer(0, true, ID, ID, ""), { ok: true });
+  // 접수 기록을 쓰지 않는 명령(에이전트)은 종료 코드로 답한다
+  assert.deepEqual(exitAnswer(0, false, null, ID, ""), { ok: true });
+  // 0 이 아닌 종료는 그대로 — 거절(2 · 3)은 400, 나머지는 500, 문장은 엔진의 마지막 줄
+  assert.deepEqual(exitAnswer(2, true, ID, ID, "실행하지 않았다: 다른 명령이 돌고 있다"), { ok: false, status: 400, message: "실행하지 않았다: 다른 명령이 돌고 있다" });
+  assert.deepEqual(exitAnswer(3, false, null, ID, "거절"), { ok: false, status: 400, message: "거절" });
+  assert.deepEqual(exitAnswer(1, true, ID, ID, ""), { ok: false, status: 500, message: "엔진이 종료 코드 1 로 끝났습니다" });
+  assert.deepEqual(exitAnswer(null, true, ID, ID, ""), { ok: false, status: 500, message: "엔진이 종료 코드 null 로 끝났습니다" });
+  // 실행기가 종료 분기에서 이 규칙을 쓴다 — 종료 뒤에 접수 기록을 다시 읽어 넘기고, 종료 코드만 보고 성공으로 답하는 줄이 없다
+  const run = codeOnly("../src/lib/lab/run.ts");
+  assert.ok(/const ended = async \(code: number \| null\): Promise<StartResult> => \{[\s\S]*?await loadJob\(worldId\);[\s\S]*?exitAnswer\(code, true, job\.kind === "ok" \? job\.record\.job_id : null, jobId/.test(run),
+    "종료 뒤에 이 명령의 접수 기록을 다시 읽지 않는다");
+  assert.ok(run.includes("void ended(code).then(finish"), "종료 분기가 접수 기록 확인을 거치지 않는다");
+  assert.ok(!/code === 0\s*\?\s*\{ ok: true \}/.test(run), "종료 코드 0 만 보고 성공으로 답한다");
 });
 ok("lab runner: the front desk is what gets started, and environment paths are read from the dashboard folder", () => {
   const run = codeOnly("../src/lib/lab/run.ts");

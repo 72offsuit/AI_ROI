@@ -13,8 +13,10 @@
   3. 엔진이 끝 상태(``done`` · ``failed`` · ``refused``)를 남기지 않고 끝났으면 그 사실과 마지막 출력을 기록에 적는다.
      엔진이 거절하고 끝났으면(종료 코드 2) ``refused`` 와 거절 문장을 적는다.
 
-한 세계에는 한 번에 한 명령만 접수한다. 접수 슬롯은 잠금 파일(``job.lock``)로 원자적으로 잡고, 접수 기록 · 엔진 · 종료가 같은
+한 세계에는 한 번에 한 명령만 접수한다. 접수 슬롯은 잠금 파일(``job.lock``)이고, 접수 기록 · 엔진 · 종료가 같은
 명령 식별자(``job_id``)를 확인한다 — 다음 명령의 기록을 앞 명령의 창구가 닫는 일이 없다. 슬롯은 엔진이 끝나고 기록을 닫은 뒤에 놓는다.
+슬롯을 잡고 · 죽은 명령의 슬롯을 회수하고 · 놓는 판단은 모두 **하나의 보호 구간**(`SlotGuard` — 세계 폴더의 고정 파일에 건 `flock`)
+안에서 한다. 살아 있는 잠금이 자리를 비우는 순간이 없다(PR #380 리뷰 3차 P2).
 
 이 모듈은 무거운 것을 import 하지 않는다(시뮬레이터 · pandas · 실행 루프 어느 것도). 엔진의 규칙을 다시 판정하지도 않는다 —
 허용 값은 엔진이 정하고, 여기서는 「이미 돌고 있는 명령이 있는가」만 본다(남의 진행 기록을 덮어쓰지 않으려고).
@@ -32,6 +34,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+try:  # 표준 라이브러리지만 POSIX 전용이다 — 없으면 보호 구간 없이, 빈자리만 잡는 안전한 경로로 떨어진다(`acquire_slot`)
+    import fcntl
+except ImportError:  # pragma: no cover — Windows
+    fcntl = None  # type: ignore[assignment]
+
 LAB = "lab-v0"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 KST = timezone(timedelta(hours=9))
@@ -46,6 +53,11 @@ LAUNCH_PID_ENV = "AIROI_LAB_LAUNCH_PID"
 #: 접수 · 엔진 인수 · 종료가 모두 이 값으로 「자기 명령의 기록」인지 확인한다.
 JOB_ID_ENV = "AIROI_LAB_JOB_ID"
 LOCK_NAME = "job.lock"
+#: 접수 판단의 보호 구간을 거는 고정 파일. 지우지 않는다 — 다른 프로세스가 열어 둔 채로 지우면 서로 다른 파일에 잠금을 걸게 된다.
+GUARD_NAME = ".job.guard"
+#: 보호 구간을 기다리는 시간. 구간은 파일 몇 개를 읽고 쓰는 동안만 잡히므로 길 필요가 없다.
+GUARD_WAIT_S = 5.0
+GUARD_POLL_S = 0.02
 REFUSED_EXIT = 2
 STDERR_TAIL_CHARS = 2000
 
@@ -103,13 +115,121 @@ def lock_path(world_id: str) -> Path:
     return results_root() / world_id / LOCK_NAME
 
 
-def acquire_slot(world_id: str, job_id: str, command: str) -> str | None:
-    """이 세계의 접수 슬롯을 **원자적으로** 잡는다. 잡았으면 None, 못 잡았으면 거절 사유(PR #380 리뷰 2차 P2).
+def guard_path(world_id: str) -> Path:
+    return results_root() / world_id / GUARD_NAME
 
-    한 세계에는 한 번에 한 명령이다. `job.json` 을 읽어 보고 나서 쓰는 방식은 두 요청이 빈 자리를 함께 보고 둘 다 시작할 수 있다.
-    그래서 슬롯은 잠금 파일이고, 내용을 다 쓴 임시 파일을 하드 링크로 거는 것으로 잡는다 — 이미 있으면 실패한다(원자적).
-    죽은 프로세스가 남긴 잠금은 옆으로 옮긴 뒤(옮기기는 한 명만 성공한다) 다시 잡는다. 옮기고 보니 처음 본 잠금이 아니면
-    그 사이에 다른 명령이 접수된 것이라 되돌려 놓고 물러난다.
+
+#: 시험이 판단 구간의 단계 사이에 끼어들 때 쓰는 자리 — 기본은 아무것도 하지 않는다.
+_STEP: Any = None
+
+
+def _step(name: str) -> None:
+    if _STEP is not None:
+        _STEP(name)
+
+
+class SlotGuard:
+    """세계 하나의 접수 판단 구간(잠금 읽기 → 소유자 생사 판정 → 만들기 · 바꾸기 · 지우기)을 한 번에 한 프로세스만 지나게 한다.
+
+    세계 폴더의 고정 파일(``.job.guard``)에 `flock` 을 건다. 커널이 쥐는 잠금이라 쥔 프로세스가 죽으면 저절로 풀린다 — 이 보호
+    잠금 자체는 썩지 않아서 「죽은 보호 잠금의 회수」라는 문제가 다시 생기지 않는다.
+
+    ``state``
+      - ``"held"``         잡았다. 이 안에서만 죽은 명령의 슬롯을 바꾼다.
+      - ``"busy"``         `GUARD_WAIT_S` 를 기다려도 못 잡았다. 접수는 거절한다.
+      - ``"unsupported"``  이 환경(`fcntl` 없음)이나 파일시스템이 파일 잠금을 지원하지 않는다. 보호 없이 슬롯을 바꾸지 않는다.
+
+    ``make=False`` 면 세계 폴더가 없을 때 만들지 않는다(놓기 · 닫기는 없는 세계에 흔적을 남기지 않는다).
+    """
+
+    def __init__(self, world_id: str, make: bool = True) -> None:
+        self.path = guard_path(world_id)
+        self.make = make
+        self.state = "unsupported"
+        self._fd: int | None = None
+
+    def __enter__(self) -> "SlotGuard":
+        if fcntl is None:
+            return self
+        try:
+            if self.make:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
+        except OSError:
+            return self
+        deadline = time.monotonic() + GUARD_WAIT_S
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    os.close(fd)
+                    self.state = "busy"
+                    return self
+                time.sleep(GUARD_POLL_S)
+            except OSError:   # 파일 잠금을 지원하지 않는 파일시스템
+                os.close(fd)
+                return self
+            else:
+                self._fd, self.state = fd, "held"
+                return self
+
+    def __exit__(self, *exc: Any) -> None:
+        if self._fd is not None:
+            try:
+                fcntl.flock(self._fd, fcntl.LOCK_UN)
+            finally:
+                os.close(self._fd)
+                self._fd = None
+
+
+def _create(tmp: Path, path: Path) -> bool:
+    """빈자리일 때만 잠금을 건다(원자적). 이미 있으면 False."""
+    try:
+        os.link(tmp, path)   # 내용을 다 쓴 파일을 건다 — 읽는 쪽이 반쯤 쓴 잠금을 보지 않는다
+        return True
+    except FileExistsError:
+        return False
+    except OSError:
+        # 하드 링크를 걸 수 없는 파일시스템 — 「없을 때만 만들기」(O_EXCL)로 건다. 내용은 만든 뒤에 쓰므로 그 사이의 잠금은
+        # 읽히지 않는데, 읽히지 않는 잠금을 회수하는 것은 보호 구간을 쥔 쪽뿐이고 이 줄도 그 구간 안이거나(held) 회수가 아예
+        # 없는 환경(unsupported)이라 빈 잠금이 남의 손에 넘어가지 않는다.
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            return False
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(tmp.read_text(encoding="utf-8"))
+        return True
+
+
+def _held_by(world_id: str, holder: Mapping[str, Any] | None) -> str | None:
+    """지금 걸린 잠금이 살아 있는 명령의 것이면 그 사유, 죽은 명령이 남긴 것이면 None."""
+    if holder is not None and pid_alive(holder.get("pid")):
+        return f"이 세계에서 다른 명령이 돌고 있다({holder.get('command')} · pid {holder.get('pid')})"
+    # 창구는 죽었어도 그 창구가 띄운 엔진이 아직 세계를 쓰고 있을 수 있다 — 같은 명령의 진행 기록이 살아 있는 프로세스의 것이면
+    # 회수하지 않는다. 회수하면 그 엔진을 멈출 방법이 없어 두 명령이 같은 세계를 쓴다.
+    record = read_job(job_path(world_id))
+    if (holder is not None and record is not None and valid_job_id(holder.get("job_id"))
+            and record.get("job_id") == holder.get("job_id") and record.get("status") in ACTIVE and pid_alive(record.get("pid"))):
+        return f"이 세계의 창구는 끝났지만 그 명령의 엔진이 아직 돌고 있다({record.get('command')} · pid {record.get('pid')})"
+    return None
+
+
+def acquire_slot(world_id: str, job_id: str, command: str) -> str | None:
+    """이 세계의 접수 슬롯을 잡는다. 잡았으면 None, 못 잡았으면 거절 사유(PR #380 리뷰 2차 · 3차 P2).
+
+    한 세계에는 한 번에 한 명령이다. 판단(지금 잠금을 읽기 → 그 소유자가 살아 있는지 → 만들기/바꾸기)은 전부 보호 구간
+    (`SlotGuard`) 안에서 한다 — 접수와 죽은 슬롯의 회수가 같은 배타성 규칙을 따른다.
+
+      - 빈자리         내용을 다 쓴 임시 파일을 하드 링크로 건다(이미 있으면 실패 — 원자적).
+      - 살아 있는 소유자  거절한다. 창구가 죽었어도 그 명령의 엔진이 살아 있으면 마찬가지다(`_held_by`).
+      - 죽은 소유자     `os.replace` 로 **자리를 비우지 않고** 바꾼다. 전에는 잠금을 옆으로 옮긴 뒤 처음 읽은 것과 견줬는데,
+                       읽기와 옮기기 사이에 새 명령이 소유자가 되면 살아 있는 잠금이 잠시 사라졌고 그 빈자리를 또 다른 요청이
+                       잡을 수 있었다(리뷰의 반례). 이제는 읽기와 바꾸기 사이에 아무도 끼어들지 못한다.
+
+    보호 구간을 쓸 수 없는 환경에서는 조용히 배타성 없이 가지 않는다 — 빈자리만 원자적으로 잡고, 죽은 명령이 남긴 잠금은
+    회수하지 않은 채 사유와 함께 거절한다. 보호 구간을 기다려도 못 잡으면 접수를 거절한다.
     """
     path = lock_path(world_id)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -117,41 +237,37 @@ def acquire_slot(world_id: str, job_id: str, command: str) -> str | None:
     tmp.write_text(json.dumps({"job_id": job_id, "pid": os.getpid(), "command": command, "at": now_iso()},
                               ensure_ascii=False), encoding="utf-8")
     try:
-        for _ in range(3):
-            try:
-                os.link(tmp, path)
+        with SlotGuard(world_id) as guard:
+            if guard.state == "busy":
+                return "이 세계의 접수 판단이 다른 명령에 붙잡혀 있다 — 잠시 뒤 다시 실행한다"
+            _step("guarded")
+            if _create(tmp, path):
                 return None
-            except FileExistsError:
-                pass
             holder = read_job(path)
-            if holder is not None and pid_alive(holder.get("pid")):
-                return f"이 세계에서 다른 명령이 돌고 있다({holder.get('command')} · pid {holder.get('pid')})"
-            aside = path.with_name(f".{LOCK_NAME}.stale.{job_id}")
-            try:
-                os.rename(path, aside)
-            except FileNotFoundError:
-                continue  # 다른 쪽이 먼저 치웠다 — 다시 잡아 본다
-            moved = read_job(aside)
-            if moved != holder:
-                # 옮긴 것은 죽은 잠금이 아니라 그 사이에 새로 걸린 잠금이다. 되돌려 놓는다(그 자리가 비어 있을 때만).
-                try:
-                    os.link(aside, path)
-                except FileExistsError:
-                    pass
-                aside.unlink(missing_ok=True)
-                return "이 세계에 다른 명령이 방금 접수됐다"
-            aside.unlink(missing_ok=True)
-        return "이 세계의 접수 슬롯을 잡지 못했다 — 잠시 뒤 다시 실행한다"
+            busy = _held_by(world_id, holder)
+            if busy is not None:
+                return busy
+            if guard.state != "held":
+                return (f"죽은 명령이 남긴 잠금이 있지만 이 환경은 파일 잠금을 지원하지 않아 안전하게 회수할 수 없다 — "
+                        f"돌고 있는 명령이 없는지 확인하고 {path} 를 지운 뒤 다시 실행한다")
+            _step("judged-dead")
+            os.replace(tmp, path)   # 죽은 잠금을 내 잠금으로 — 그 사이에 자리가 비지 않는다
+            return None
     finally:
         tmp.unlink(missing_ok=True)
 
 
 def release_slot(world_id: str, job_id: str) -> None:
-    """자기가 잡은 슬롯만 놓는다 — 잠금의 명령 식별자가 다르면 남의 것이다."""
+    """자기가 잡은 슬롯만 놓는다 — 잠금의 명령 식별자가 다르면 남의 것이다.
+
+    보호 구간 안에서 읽고 지운다. 구간을 못 잡아도(busy · unsupported) 놓기는 한다 — 내 잠금은 내가 살아 있는 동안 남이 바꾸지
+    못하므로 읽기와 지우기 사이에 다른 명령의 것으로 바뀌지 않고, 못 놓으면 이 세계가 다음 명령을 영영 받지 못한다.
+    """
     path = lock_path(world_id)
-    holder = read_job(path)
-    if holder is not None and holder.get("job_id") == job_id:
-        path.unlink(missing_ok=True)
+    with SlotGuard(world_id, make=False):
+        holder = read_job(path)
+        if holder is not None and holder.get("job_id") == job_id:
+            path.unlink(missing_ok=True)
 
 
 def world_of(argv: Sequence[str]) -> str | None:
@@ -201,14 +317,15 @@ def launch(argv: Sequence[str], child: Sequence[str] | None = None) -> int:
         write_job(path, body)
 
         def close(status: str, error: str) -> None:
-            """엔진이 끝 상태를 남기지 않았을 때만, **자기 명령의 기록일 때만** 창구가 닫는다."""
-            latest = read_job(path)
-            if latest is None:
-                latest = body
-            if latest.get("job_id") != job_id or latest.get("status") in TERMINAL:
-                return
-            write_job(path, {**latest, "status": status, "error": error, "updated_at": now_iso(),
-                             "seconds": round(time.time() - started, 1), "closed_by": "lab_launch"})
+            """엔진이 끝 상태를 남기지 않았을 때만, **자기 명령의 기록일 때만** 창구가 닫는다 — 읽고 쓰는 사이는 보호 구간 안이다."""
+            with SlotGuard(world_id, make=False):
+                latest = read_job(path)
+                if latest is None:
+                    latest = body
+                if latest.get("job_id") != job_id or latest.get("status") in TERMINAL:
+                    return
+                write_job(path, {**latest, "status": status, "error": error, "updated_at": now_iso(),
+                                 "seconds": round(time.time() - started, 1), "closed_by": "lab_launch"})
 
         try:
             process = subprocess.Popen(engine, cwd=REPO_ROOT, stderr=subprocess.PIPE, text=True, encoding="utf-8",
