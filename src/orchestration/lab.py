@@ -138,13 +138,26 @@ class Job:
         self.working = False
         launcher = _launcher_pid()
         given = os.environ.get(lab_launch.JOB_ID_ENV)
-        accepted = None
+
+        def begin(accepted: Any) -> None:
+            self.body: dict[str, Any] = {
+                "lab": LAB, "world_id": world_id, "job_id": self.job_id, "command": command, "args": dict(args), "pid": os.getpid(),
+                "status": "running", "accepted_at": accepted, "started_at": now_iso(), "updated_at": now_iso(), "stage": "시작",
+                "log": [], "error": None, "progress": None,
+            }
+            self._t0 = time.time()
+            write_json(self.path, self.body)
+
         if launcher is not None:
-            # 창구가 접수 슬롯을 잡고 접수 기록을 써 뒀다. 그 기록이 **이 명령의 것**일 때만 이어받는다(식별자 대조).
-            previous = lab_launch.read_job(self.path)
-            if not lab_launch.valid_job_id(given) or previous is None or previous.get("job_id") != given:
+            # 창구가 접수 슬롯을 잡고 접수 기록을 써 뒀다. 슬롯과 그 기록이 **이 명령의 것**일 때만 이어받는다(식별자 대조).
+            # 확인 → 슬롯에 이 엔진의 PID 잇기 → 첫 기록 쓰기를 회수와 같은 보호 구간 안에서 한 번에 한다(`lab_launch.hand_over`).
+            # 그 사이 창구가 죽어 다른 명령이 슬롯을 회수했다면 여기서 아무것도 쓰지 않고 멈춘다(PR #380 리뷰 4차 P2).
+            if not lab_launch.valid_job_id(given):
                 raise LabError("접수 기록이 이 명령의 것이 아니다 — 이 세계에 다른 명령이 접수됐다")
-            self.job_id, self._owns_slot, accepted = given, False, previous.get("accepted_at")
+            self.job_id, self._owns_slot = given, False
+            refused = lab_launch.hand_over(world_id, given, os.getpid(), lambda previous: begin(previous.get("accepted_at")))
+            if refused is not None:
+                raise LabError(refused)
         else:
             # 창구 없이 바로 부른 경우(명령줄 · 시험) — 같은 슬롯을 여기서 잡는다. 끝낼 때 놓는다.
             self.job_id = lab_launch.new_job_id()
@@ -152,13 +165,7 @@ class Job:
             if busy is not None:
                 raise LabError(busy)
             self._owns_slot = True
-        self.body: dict[str, Any] = {
-            "lab": LAB, "world_id": world_id, "job_id": self.job_id, "command": command, "args": dict(args), "pid": os.getpid(),
-            "status": "running", "accepted_at": accepted, "started_at": now_iso(), "updated_at": now_iso(), "stage": "시작",
-            "log": [], "error": None, "progress": None,
-        }
-        self._t0 = time.time()
-        write_json(self.path, self.body)
+            begin(None)
 
     def stage(self, message: str) -> None:
         self.working = True

@@ -210,8 +210,8 @@ class Guard(LaunchCase):
 DEAD_PID = 2 ** 22 + 4321
 
 
-class SlotExclusivity(LaunchCase):
-    """PR #380 리뷰 3차 P2 — 접수 · 죽은 슬롯의 회수 · 놓기가 하나의 보호 구간 안에서 이루어진다.
+class SlotCase(LaunchCase):
+    """슬롯 시험의 바탕 — 보호 구간을 짧게 기다리게 하고, 잠금을 손으로 놓고 판단 구간에 끼어드는 도구를 준다.
 
     경합을 스레드로 흉내 내지 않는다. 판단 구간의 단계 사이에 끼어드는 자리(`launch._STEP`)에서 다른 명령의 접수를 직접 불러
     순서를 강제한다 — 같은 프로세스에서 따로 연 파일의 `flock` 도 서로를 막으므로 한 프로세스로 재현된다.
@@ -227,10 +227,10 @@ class SlotExclusivity(LaunchCase):
     def lock(self, world: str = "W-1") -> dict | None:
         return launch.read_job(launch.lock_path(world))
 
-    def put_lock(self, pid: int, job_id: str = "dead000000000000", command: str = "compare", world: str = "W-1") -> None:
+    def put_lock(self, pid: int, job_id: str = "dead000000000000", command: str = "compare", world: str = "W-1", **more) -> None:
         path = launch.lock_path(world)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"job_id": job_id, "pid": pid, "command": command}), encoding="utf-8")
+        path.write_text(json.dumps({"job_id": job_id, "pid": pid, "command": command, **more}), encoding="utf-8")
 
     def at_step(self, wanted: str, action) -> None:
         """판단 구간의 ``wanted`` 단계에서 한 번만 ``action`` 을 부른다."""
@@ -245,6 +245,10 @@ class SlotExclusivity(LaunchCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.fired = fired
+
+
+class SlotExclusivity(SlotCase):
+    """PR #380 리뷰 3차 P2 — 접수 · 죽은 슬롯의 회수 · 놓기가 하나의 보호 구간 안에서 이루어진다."""
 
     def test_a_takeover_never_vacates_the_slot_and_nobody_gets_in_between(self) -> None:
         """리뷰의 반례 — 회수자 R 이 죽은 X 를 읽은 뒤, 바꾸기 전에 Y 와 Z 가 접수를 시도한다.
@@ -357,6 +361,215 @@ class SlotExclusivity(LaunchCase):
             self.assertEqual(again.state, "held")
         with mock.patch.object(launch, "fcntl", None), launch.SlotGuard("W-1") as none:
             self.assertEqual(none.state, "unsupported")
+
+
+A, B = "a" * 16, "b" * 16
+
+
+class EngineHandover(SlotCase):
+    """PR #380 리뷰 4차 P2 — 창구가 엔진에 일을 넘기는 사이에 죽어도 새 접수의 소유권이 지켜진다.
+
+    접수 기록의 PID 는 엔진이 이어받기 전까지 창구의 것이다. 그래서 슬롯에 엔진의 PID 를 따로 잇고(`hand_over`), 엔진의 인수는
+    회수와 같은 보호 구간 안에서 슬롯 · 접수 기록의 명령 식별자를 대조한 뒤 그 자리에서 첫 기록을 쓴다.
+    """
+
+    def starting(self, job_id: str, pid: int = DEAD_PID, command: str = "compare") -> dict:
+        body = {"job_id": job_id, "status": "starting", "pid": pid, "command": command, "accepted_at": "2026-12-07T05:00:00+09:00"}
+        launch.write_job(launch.job_path("W-1"), body)
+        return body
+
+    def record(self) -> dict | None:
+        return launch.read_job(launch.job_path("W-1"))
+
+    def engine_first_write(self, job_id: str, pid: int):
+        """엔진의 첫 기록 쓰기 대역 — 자기 PID 와 ``running`` 을 쓴다."""
+        return lambda previous: launch.write_job(launch.job_path("W-1"), {**previous, "job_id": job_id, "status": "running", "pid": pid})
+
+    def test_a_dead_front_desk_whose_engine_is_still_loading_keeps_the_slot(self) -> None:
+        """리뷰의 전제 상태 — 창구는 죽었고 접수 기록은 아직 ``starting``(창구의 PID)이다. 슬롯에 이어진 엔진 PID 가 살아 있으면 내주지 않는다."""
+        self.put_lock(DEAD_PID, job_id=A, engine_pid=os.getpid())
+        accepted = self.starting(A)
+        refused = launch.acquire_slot("W-1", B, "advance")
+        self.assertIn("엔진이 아직 돌고 있다(compare", refused)
+        self.assertEqual((self.lock()["job_id"], self.record()), (A, accepted))
+        # 엔진도 죽었으면 회수한다
+        self.put_lock(DEAD_PID, job_id=A, engine_pid=DEAD_PID + 1)
+        self.assertIsNone(launch.acquire_slot("W-1", B, "advance"))
+
+    def test_a_newcomer_cannot_take_the_slot_while_the_engine_is_handing_over(self) -> None:
+        """반례 ① — 창구가 죽은 뒤 엔진 A 가 인수하는 도중에 B 가 접수를 시도한다.
+
+        전에는 A 가 접수 기록의 ID 를 읽은 뒤 B 가 슬롯을 회수해 자기 ``starting`` 을 쓰고, A 가 그 위에 ``running A`` 를 덮어
+        `job.lock=B` · `job.json=A` 가 됐다. 이제 A 의 확인과 쓰기는 한 구간이고 B 는 그 밖에서 거절된다.
+        """
+        self.put_lock(DEAD_PID, job_id=A)          # 창구는 엔진 PID 를 잇기 전에 죽었다
+        self.starting(A)
+        seen: dict[str, object] = {}
+
+        def intrude() -> None:
+            seen["b"] = launch.acquire_slot("W-1", B, "advance")
+            seen["lock"], seen["record"] = self.lock(), self.record()
+
+        self.at_step("handover-verified", intrude)
+        self.assertIsNone(launch.hand_over("W-1", A, os.getpid(), self.engine_first_write(A, os.getpid())))
+        self.assertEqual(self.fired, ["handover-verified"])
+        self.assertIn("접수 판단이 다른 명령에 붙잡혀 있다", seen["b"])
+        self.assertEqual((seen["lock"]["job_id"], seen["record"]["job_id"], seen["record"]["status"]), (A, A, "starting"))
+        # 인수가 끝난 뒤 — 슬롯과 기록이 같은 명령의 것이고, B 는 살아 있는 엔진을 본다
+        self.assertEqual((self.lock()["job_id"], self.lock()["engine_pid"]), (A, os.getpid()))
+        self.assertEqual((self.record()["job_id"], self.record()["status"], self.record()["pid"]), (A, "running", os.getpid()))
+        self.assertIn("엔진이 아직 돌고 있다(compare", launch.acquire_slot("W-1", B, "advance"))
+        self.assertEqual((self.lock()["job_id"], self.record()["job_id"]), (A, A))
+
+    def test_an_engine_whose_slot_was_taken_over_refuses_before_writing_anything(self) -> None:
+        """반례 ② — B 가 먼저 회수했다. 뒤늦게 온 엔진 A 는 아무것도 쓰지 않고 거절하고, 엔진 B 의 인수는 통과한다.
+
+        전에는 A 가 미리 읽어 둔 ID 로 통과해 두 엔진의 접수 초기화가 모두 지나갔다.
+        """
+        self.put_lock(DEAD_PID, job_id=A)
+        self.starting(A)
+        self.assertIsNone(launch.acquire_slot("W-1", B, "advance"))     # 창구도 엔진도 슬롯에 살아 있지 않다 — B 가 회수한다
+        accepted_b = self.starting(B, pid=os.getpid(), command="advance")
+        lock_b = self.lock()
+        wrote: list[object] = []
+        refused = launch.hand_over("W-1", A, DEAD_PID + 7, wrote.append)
+        self.assertIn("접수 슬롯이 이 명령의 것이 아니다", refused)
+        self.assertEqual((wrote, self.lock(), self.record()), ([], lock_b, accepted_b))   # 잠금에도 기록에도 손대지 않았다
+        self.assertIsNone(launch.hand_over("W-1", B, os.getpid(), self.engine_first_write(B, os.getpid())))
+        self.assertEqual((self.lock()["job_id"], self.lock()["engine_pid"], self.record()["status"]), (B, os.getpid(), "running"))
+
+    def test_a_slot_and_a_record_of_different_commands_are_not_handed_over(self) -> None:
+        """슬롯은 이 명령의 것인데 접수 기록이 다른 명령의 것이면(어긋난 상태) 이어받지 않는다 — 엔진 PID 도 잇지 않는다."""
+        self.put_lock(os.getppid(), job_id=A)
+        other = self.starting(B)
+        before = self.lock()
+        wrote: list[object] = []
+        self.assertIn("접수 기록이 이 명령의 것이 아니다", launch.hand_over("W-1", A, os.getpid(), wrote.append))
+        self.assertEqual((wrote, self.lock(), self.record()), ([], before, other))
+        launch.job_path("W-1").unlink()
+        self.assertIn("접수 기록이 이 명령의 것이 아니다", launch.hand_over("W-1", A, os.getpid(), wrote.append))
+        launch.lock_path("W-1").unlink()
+        self.assertIn("접수 슬롯이 이 명령의 것이 아니다", launch.hand_over("W-1", A, os.getpid(), wrote.append))
+        self.assertEqual(wrote, [])
+
+    def test_a_handover_that_cannot_check_the_slot_writes_nothing(self) -> None:
+        self.put_lock(os.getppid(), job_id=A)
+        accepted = self.starting(A, pid=os.getppid())
+        before = self.lock()
+        wrote: list[object] = []
+        with launch.SlotGuard("W-1"):
+            self.assertIn("슬롯을 확인하지 못했다", launch.hand_over("W-1", A, os.getpid(), wrote.append))
+        self.assertEqual((wrote, self.lock(), self.record()), ([], before, accepted))
+        # 파일 잠금이 없는 환경 — 그곳에서는 걸린 슬롯을 아무도 회수하지 않으므로 구간 없이 같은 확인으로 이어받는다
+        with mock.patch.object(launch, "fcntl", None):
+            self.assertIsNone(launch.hand_over("W-1", A, os.getpid(), self.engine_first_write(A, os.getpid())))
+            self.assertIn("접수 슬롯이 이 명령의 것이 아니다", launch.hand_over("W-1", B, os.getpid(), wrote.append))
+        self.assertEqual((self.lock()["engine_pid"], self.record()["status"], wrote), (os.getpid(), "running", []))
+
+    def test_the_front_desk_links_the_engine_to_the_slot_right_after_starting_it(self) -> None:
+        script = ("import json,os,sys,time;"
+                  f"p=os.path.join({str(self.root)!r},'W-1','job.lock');"
+                  "ok=False\n"
+                  "for _ in range(300):\n"
+                  "    b=json.load(open(p,encoding='utf-8'))\n"
+                  "    ok=b.get('engine_pid')==os.getpid() and b.get('pid')==int(os.environ['AIROI_LAB_LAUNCH_PID'])\n"
+                  "    if ok: break\n"
+                  "    time.sleep(0.01)\n"
+                  "sys.stderr.write('linked '+str(ok)+'\\n'); sys.exit(1)")
+        code, err = self.run_launch(["advance", "--world", "W-1"], script)
+        self.assertEqual(code, 1)
+        self.assertIn("linked True", err)
+        self.assertIsNone(self.lock())                                   # 엔진이 끝난 것을 확인한 뒤 놓았다
+
+
+class RelayFailure(SlotCase):
+    """PR #380 리뷰 4차 P2 — 출력 전달이 실패해도 살아 있는 엔진의 슬롯을 놓지 않는다."""
+
+    class Broken(io.StringIO):
+        def write(self, text: str) -> int:   # 창구의 표준 오류가 닫혔다
+            raise BrokenPipeError(32, "Broken pipe")
+
+    def engine(self, exit_code: int) -> str:
+        """엔진 대역 — 자기 PID 로 ``running`` 을 남기고, 한 줄을 내보낸 뒤에도 슬롯이 그대로인지 적어 두고 끝난다."""
+        return ("import json,os,sys,time;"
+                f"root=os.path.join({str(self.root)!r},'W-1');"
+                "p=os.path.join(root,'job.json');"
+                "b=json.load(open(p,encoding='utf-8'));"
+                "b.update(status='running',pid=os.getpid());"
+                "json.dump(b,open(p,'w',encoding='utf-8'));"
+                "sys.stderr.write('첫 줄\\n'); sys.stderr.flush();"
+                "time.sleep(0.4);"
+                "held=os.path.exists(os.path.join(root,'job.lock')) and json.load(open(os.path.join(root,'job.lock'),encoding='utf-8'))['job_id']==b['job_id'];"
+                "open(os.path.join(root,'seen.txt'),'w').write('held' if held else 'released');"
+                "sys.stderr.write('마지막 줄 — 엔진의 사유\\n');"
+                f"sys.exit({exit_code})")
+
+    def test_a_broken_output_pipe_does_not_release_the_slot_of_a_live_engine(self) -> None:
+        """리뷰의 반례 — 전에는 전달 중의 `BrokenPipeError` 가 창구를 `finally` 로 보내 엔진이 살아 있는데 슬롯을 놓았다."""
+        with contextlib.redirect_stderr(self.Broken()):
+            code = launch.launch(["advance", "--world", "W-1"], child=child(self.engine(1)))
+        self.assertEqual(code, 1)                                         # 엔진이 끝날 때까지 기다렸다
+        self.assertEqual((self.root / "W-1" / "seen.txt").read_text(), "held")   # 전달이 깨진 뒤에도 슬롯은 엔진의 명령 것이었다
+        body = self.job()
+        self.assertEqual((body["status"], body["closed_by"]), ("failed", "lab_launch"))
+        self.assertIn("마지막 줄 — 엔진의 사유", body["error"])            # 전달은 못 했어도 끝부분은 읽어 기록에 남겼다
+        self.assertIsNone(self.lock())                                    # 끝난 것을 확인한 뒤에는 놓는다
+        self.assertIsNone(launch.acquire_slot("W-1", B, "compare"))
+
+    def test_relay_reads_to_the_end_and_never_raises(self) -> None:
+        class Lines:
+            def __init__(self, lines, fail_at=None):
+                self.lines, self.fail_at, self.closed = lines, fail_at, False
+
+            def __iter__(self):
+                for i, line in enumerate(self.lines):
+                    if i == self.fail_at:
+                        raise OSError(5, "Input/output error")
+                    yield line
+
+            def close(self):
+                self.closed = True
+
+        process = mock.Mock(stderr=Lines(["하나\n", "둘\n", "셋\n"]))
+        with contextlib.redirect_stderr(self.Broken()):
+            self.assertEqual(launch._relay(process), "하나\n둘\n셋\n")
+        broken = Lines(["하나\n", "둘\n"], fail_at=1)
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            self.assertEqual(launch._relay(mock.Mock(stderr=broken)), "하나\n")
+        self.assertEqual((out.getvalue(), broken.closed), ("하나\n", True))
+
+    def test_the_slot_is_kept_when_the_front_desk_leaves_while_the_engine_is_alive(self) -> None:
+        """창구가 예외로 빠져나가도(끊김 등) 띄운 엔진이 살아 있으면 슬롯을 놓지 않는다 — 슬롯에는 엔진 PID 가 이어져 있다."""
+        started: list = []
+        real = launch.subprocess.Popen
+
+        def popen(*args, **kwargs):
+            started.append(real(*args, **kwargs))
+            return started[-1]
+
+        script = "import sys,time; time.sleep(30)"
+        with mock.patch.object(launch.subprocess, "Popen", popen), \
+                mock.patch.object(launch, "_relay", side_effect=KeyboardInterrupt), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(KeyboardInterrupt):
+                launch.launch(["advance", "--world", "W-1"], child=child(script))
+        engine = started[0]
+        try:
+            self.assertIsNone(engine.poll())                              # 엔진은 아직 살아 있다
+            lock = self.lock()
+            self.assertEqual(lock["engine_pid"], engine.pid)              # 슬롯은 남아 있고 엔진에 이어져 있다
+            self.assertEqual(self.job()["status"], "starting")            # 살아 있는 엔진의 기록을 창구가 닫지 않았다
+        finally:
+            engine.kill()
+            engine.wait()
+            if engine.stderr is not None:
+                engine.stderr.close()
+        # 엔진이 끝난 뒤 — 창구(이 시험 프로세스)가 살아 있는 동안은 여전히 창구의 슬롯이다.
+        self.assertIn("다른 명령이 돌고 있다(advance", launch.acquire_slot("W-1", B, "compare"))
+        # 창구까지 끝난 것으로 바꾸면(잠금 · 접수 기록의 창구 PID 가 죽은 PID) 다음 명령이 죽은 슬롯으로 회수한다.
+        self.put_lock(DEAD_PID, job_id=lock["job_id"], command="advance", engine_pid=engine.pid)
+        launch.write_job(launch.job_path("W-1"), {**self.job(), "pid": DEAD_PID})
+        self.assertIsNone(launch.acquire_slot("W-1", B, "compare"))
 
 
 if __name__ == "__main__":

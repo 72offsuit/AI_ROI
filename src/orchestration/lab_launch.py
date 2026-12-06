@@ -17,6 +17,10 @@
 명령 식별자(``job_id``)를 확인한다 — 다음 명령의 기록을 앞 명령의 창구가 닫는 일이 없다. 슬롯은 엔진이 끝나고 기록을 닫은 뒤에 놓는다.
 슬롯을 잡고 · 죽은 명령의 슬롯을 회수하고 · 놓는 판단은 모두 **하나의 보호 구간**(`SlotGuard` — 세계 폴더의 고정 파일에 건 `flock`)
 안에서 한다. 살아 있는 잠금이 자리를 비우는 순간이 없다(PR #380 리뷰 3차 P2).
+슬롯에는 창구의 PID 와 함께 **엔진의 PID** 를 잇는다(`hand_over`) — 창구가 엔진을 띄운 직후에, 그리고 엔진이 접수를 이어받을 때
+같은 보호 구간 안에서 슬롯이 아직 이 명령의 것인지 확인하면서. 창구가 먼저 죽어도 살아 있는 엔진의 슬롯은 회수되지 않고, 그 사이
+슬롯이 다른 명령에 넘어갔으면 뒤늦은 엔진은 아무것도 쓰지 않고 거절한다. 창구는 띄운 엔진이 **실제로 끝난 것을 확인한 뒤에만**
+슬롯을 놓는다(4차 P2).
 
 이 모듈은 무거운 것을 import 하지 않는다(시뮬레이터 · pandas · 실행 루프 어느 것도). 엔진의 규칙을 다시 판정하지도 않는다 —
 허용 값은 엔진이 정하고, 여기서는 「이미 돌고 있는 명령이 있는가」만 본다(남의 진행 기록을 덮어쓰지 않으려고).
@@ -207,8 +211,12 @@ def _held_by(world_id: str, holder: Mapping[str, Any] | None) -> str | None:
     """지금 걸린 잠금이 살아 있는 명령의 것이면 그 사유, 죽은 명령이 남긴 것이면 None."""
     if holder is not None and pid_alive(holder.get("pid")):
         return f"이 세계에서 다른 명령이 돌고 있다({holder.get('command')} · pid {holder.get('pid')})"
-    # 창구는 죽었어도 그 창구가 띄운 엔진이 아직 세계를 쓰고 있을 수 있다 — 같은 명령의 진행 기록이 살아 있는 프로세스의 것이면
-    # 회수하지 않는다. 회수하면 그 엔진을 멈출 방법이 없어 두 명령이 같은 세계를 쓴다.
+    # 창구는 죽었어도 그 창구가 띄운 엔진이 아직 세계를 쓰고 있을 수 있다. 회수하면 그 엔진을 멈출 방법이 없어 두 명령이 같은
+    # 세계를 쓴다. 슬롯에 이어진 엔진 PID(`hand_over`)가 살아 있으면 회수하지 않는다 — 접수 기록의 PID 는 엔진이 이어받기
+    # 전까지 창구의 것이라, 그것만 보면 「창구는 죽고 엔진은 아직 불러오는 중」인 슬롯을 내주게 된다(리뷰 4차의 반례).
+    if holder is not None and pid_alive(holder.get("engine_pid")):
+        return f"이 세계의 창구는 끝났지만 그 명령의 엔진이 아직 돌고 있다({holder.get('command')} · pid {holder.get('engine_pid')})"
+    # 엔진 PID 가 슬롯에 없는 기록(이 규칙 전에 띄운 명령)은 같은 명령의 진행 기록으로 본다.
     record = read_job(job_path(world_id))
     if (holder is not None and record is not None and valid_job_id(holder.get("job_id"))
             and record.get("job_id") == holder.get("job_id") and record.get("status") in ACTIVE and pid_alive(record.get("pid"))):
@@ -270,6 +278,69 @@ def release_slot(world_id: str, job_id: str) -> None:
             path.unlink(missing_ok=True)
 
 
+def hand_over(world_id: str, job_id: str, engine_pid: int, write_first: Any = None) -> str | None:
+    """이 명령의 슬롯에 엔진을 잇는다. 이었으면 None, 슬롯이 이 명령의 것이 아니면 거절 사유(PR #380 리뷰 4차 P2).
+
+    부르는 곳은 둘이다 — 창구가 엔진을 띄운 직후(``write_first`` 없이), 그리고 엔진이 접수를 이어받을 때(`lab.Job`).
+    회수(`acquire_slot`)와 **같은 보호 구간** 안에서 한 번에 한다.
+
+      1. 지금 걸린 잠금이 이 명령의 것인지 본다. 아니면 그 사이에 다른 명령이 슬롯을 회수한 것이다 — 아무것도 쓰지 않고 거절한다.
+      2. ``write_first`` 가 있으면 접수 기록(`job.json`)도 이 명령의 것인지 본다. 아니면 마찬가지로 거절한다.
+      3. 잠금에 엔진의 PID 를 적는다. 이때부터 창구가 죽어도 이 슬롯은 엔진이 살아 있는 동안 회수되지 않는다(`_held_by`).
+      4. ``write_first(접수 기록)`` 을 부른다 — 엔진이 자기 PID 와 ``running`` 을 쓰는 첫 기록이다. 확인과 쓰기 사이에 구간을 놓지
+         않으므로, 확인한 뒤에 다른 명령이 접수 기록을 바꿔 놓고 그 위에 덮어쓰는 순서가 없다.
+
+    보호 구간을 기다려도 못 잡으면 거절한다(확인하지 못한 채 쓰지 않는다). 파일 잠금이 없는 환경에서는 구간 없이 같은 확인을 한다 —
+    그 환경에서는 걸려 있는 슬롯을 아무도 회수하지 않으므로 확인과 쓰기 사이에 소유자가 바뀌지 않는다.
+    """
+    path = lock_path(world_id)
+    with SlotGuard(world_id, make=False) as guard:
+        if guard.state == "busy":
+            return "이 세계의 접수 판단이 다른 명령에 붙잡혀 있어 슬롯을 확인하지 못했다 — 잠시 뒤 다시 실행한다"
+        holder = read_job(path)
+        if holder is None or holder.get("job_id") != job_id:
+            return "접수 슬롯이 이 명령의 것이 아니다 — 이 세계에 다른 명령이 접수됐다"
+        previous = None
+        if write_first is not None:
+            previous = read_job(job_path(world_id))
+            if previous is None or previous.get("job_id") != job_id:
+                return "접수 기록이 이 명령의 것이 아니다 — 이 세계에 다른 명령이 접수됐다"
+        _step("handover-verified")
+        tmp = path.with_name(f".{LOCK_NAME}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({**holder, "engine_pid": int(engine_pid)}, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+        if write_first is not None:
+            write_first(previous)
+        return None
+
+
+def _relay(process: Any) -> str:
+    """엔진의 표준 오류를 그대로 흘려보내고 그 끝부분을 돌려준다.
+
+    전달은 부가 기능이다. 이쪽 출력이 닫혀 쓰지 못해도(`BrokenPipeError` 등) 전달만 그만두고 엔진의 출력은 끝까지 읽는다 —
+    읽지 않으면 엔진이 꽉 찬 파이프에 막힌다. 읽기 자체가 실패하면 이쪽 끝을 닫는다. 어느 쪽이든 예외를 올리지 않는다:
+    전달이 실패했다고 엔진의 종료를 기다리지 않은 채 슬롯을 놓으면 안 된다(PR #380 리뷰 4차 P2).
+    """
+    tail = ""
+    relaying = True
+    stream = process.stderr
+    try:
+        for line in stream:
+            tail = (tail + line)[-STDERR_TAIL_CHARS:]
+            if relaying:
+                try:
+                    sys.stderr.write(line)
+                    sys.stderr.flush()
+                except (OSError, ValueError):
+                    relaying = False
+    except (OSError, ValueError):
+        try:
+            stream.close()
+        except OSError:
+            pass
+    return tail
+
+
 def world_of(argv: Sequence[str]) -> str | None:
     """``--world X`` · ``--world=X`` 의 X. 없으면 None(그때는 접수 기록 없이 엔진에 그대로 넘긴다)."""
     for i, token in enumerate(argv):
@@ -306,6 +377,7 @@ def launch(argv: Sequence[str], child: Sequence[str] | None = None) -> int:
         print(f"실행하지 않았다: {busy}", file=sys.stderr)   # 남의 진행 기록은 건드리지 않는다
         return REFUSED_EXIT
     path = job_path(world_id)
+    process: Any = None
     try:
         started = time.time()
         accepted = now_iso()
@@ -335,13 +407,12 @@ def launch(argv: Sequence[str], child: Sequence[str] | None = None) -> int:
             close("failed", f"엔진을 시작하지 못했다 — {type(error).__name__}: {error}")
             print(f"엔진을 시작하지 못했다: {error}", file=sys.stderr)
             return 1
-        tail = ""
-        assert process.stderr is not None
-        for line in process.stderr:   # 엔진의 출력을 그대로 흘려보내고 끝부분만 들고 있는다
-            sys.stderr.write(line)
-            sys.stderr.flush()
-            tail = (tail + line)[-STDERR_TAIL_CHARS:]
-        code = process.wait()
+        try:
+            hand_over(world_id, job_id, process.pid)   # 슬롯에 엔진 PID 를 잇는다 — 창구가 먼저 죽어도 살아 있는 엔진의 슬롯은 남는다
+        except OSError:
+            pass                                       # 잇지 못해도 엔진이 이어받을 때 스스로 잇는다
+        tail = _relay(process)                         # 전달이 실패해도 예외로 빠지지 않는다
+        code = process.wait()                          # 엔진이 실제로 끝난 것을 확인한다
         if code == 0:
             close("failed", "엔진이 끝 상태를 남기지 않고 끝났다(종료 코드 0) — 단계가 기록됐는지는 세계 기록에서 확인한다")
         elif code == REFUSED_EXIT:
@@ -352,7 +423,10 @@ def launch(argv: Sequence[str], child: Sequence[str] | None = None) -> int:
             close("failed", f"엔진이 종료 코드 {code} 로 끝났다" + (f" — {detail}" if detail else " — 출력 없음"))
         return code
     finally:
-        release_slot(world_id, job_id)   # 엔진이 끝나고 기록을 닫은 뒤에야 다음 명령을 받는다
+        # 엔진이 끝나고 기록을 닫은 뒤에야 다음 명령을 받는다. 띄운 엔진이 아직 살아 있으면(여기까지 예외로 왔다) 슬롯을 놓지 않는다 —
+        # 잠금에 엔진 PID 가 이어져 있어, 엔진이 끝난 뒤의 다음 명령이 죽은 슬롯으로 회수한다.
+        if process is None or process.poll() is not None:
+            release_slot(world_id, job_id)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
