@@ -64,7 +64,7 @@ from typing import Any, Callable, Iterator, Mapping
 from src.decision.config import load_experiment_config, load_model_config
 from src.decision.observation_contract import (
     outcome_observation_status as _contract_observation_status,
-    event_content_hash, event_content_digest, verify_event_run,
+    event_content_hash, event_content_digest, roster_fingerprint, verify_event_run,
 )
 from src.measurement import contracts as mc
 from src.orchestration.provenance import (  # #262 · #264
@@ -180,8 +180,6 @@ DECISION_API: dict[str, tuple[str, str]] = {
     "uplift_score": ("src.decision.segments", "uplift_score"),
     "is_new_from_signup_tier": ("src.decision.segments", "is_new_from_signup_tier"),
     "signup_tiers": ("src.decision.observed_tiers", "signup_tiers"),
-    # #221 리뷰 — 실행이 읽은 가입일 명부의 지문(끝난 실행의 명부를 다시 읽는 명령이 같은 명부인지 대조한다)
-    "roster_fingerprint": ("src.decision.observation_contract", "roster_fingerprint"),
     "quadrant_summary": ("src.decision.segments", "quadrant_summary"),
     "new_segment_shift": ("src.decision.segments", "new_segment_shift"),
     "segment_table": ("src.decision.segments", "segment_table"),
@@ -912,9 +910,9 @@ def record_signup_roster(ctx: dict[str, Any], origin: str, signups: Mapping[str,
     실행은 계속한다. 사유를 남기고, 그때 그 명령은 명부를 대조하지 못한 것으로 적는다(같다고 적지 않는다).
     """
     try:
-        record = {"status": "ok", "reason": None, **decision_fn("roster_fingerprint")(signups)}
-    except NotRun as reason:
-        record = {"status": "not_run", "reason": str(reason)}
+        # 선택 등록(`DECISION_API`)이 아니라 필수 관측 모듈의 순수 함수를 바로 부른다 — 모델 · 로더 import 를 막은 실행에서도
+        # 명부는 읽히므로 지문도 남아야 하고, 선택 등록 항목은 그때 전부 NotRun 이어야 한다는 격리 계약을 건드리지 않는다.
+        record = {"status": "ok", "reason": None, **roster_fingerprint(signups)}
     except Exception as error:  # noqa: BLE001 — 삼키지 않는다, 사유를 남긴다
         record = {"status": "failed", "reason": f"{type(error).__name__}: {error}"[:300]}
     ctx.setdefault("signup_rosters", {})[origin] = record

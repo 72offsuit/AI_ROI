@@ -326,7 +326,7 @@ def window_rejections(root: Path, run_rejections: Mapping[str, int], lo: pd.Time
     """검증된 사슬의 실행 가운데 쓰기 거부가 있고 **창 시작(``lo``)보다 앞서 끝났다고 보일 수 없는** 것을 고른다(리뷰 P2).
 
     실행 기록은 거부된 건수만 적는다 — 거부된 이벤트가 언제 것인지는 알 수 없다. 실행은 시간 순으로 이어지므로, 어떤 실행의
-    **다음 실행**이 창 시작 이틀 전보다 앞선 날짜에 파일을 썼다면 그 실행은 창보다 앞서 끝난 것이다(날짜 폴더의 시간대 차이를 하루
+    **다음 실행**이 창 시작 이틀 전 당일이나 그 이전 날짜(KST 날짜 폴더)에 파일을 썼다면 그 실행은 창보다 앞서 끝난 것이다(날짜 폴더의 시간대 차이를 하루
     여유로 본다). 그렇게 보일 수 없는 실행 — 사슬의 마지막 실행, 다음 실행이 파일을 쓰지 않았거나 창 근처에서 시작한 실행 — 의 거부는
     창 안일 수 있다. 실행 기록 자체(파일 · 다이제스트 · 행 수)는 `verify_stream` 이 이미 대조했다.
     """
@@ -349,7 +349,7 @@ def window_rejections(root: Path, run_rejections: Mapping[str, int], lo: pd.Time
             may_overlap.append(entry)
     return {"chain_rejected_total": int(sum(run_rejections.values())), "may_overlap_window": may_overlap,
             "ended_before_window": before,
-            "rule": "거부가 있는 실행의 다음 실행이 창 시작 이틀 전보다 앞선 날짜에 파일을 썼으면 창보다 앞서 끝난 것으로 본다"}
+            "rule": "거부가 있는 실행의 다음 실행이 창 시작 이틀 전 당일이나 그 이전 날짜(KST 날짜 폴더)에 파일을 썼으면 창보다 앞서 끝난 것으로 본다"}
 
 
 def pre_window_observation(start: pd.Timestamp, t1: pd.Timestamp, days: int, *, first_event_at: pd.Timestamp | None,
