@@ -7,6 +7,8 @@ import json
 import tempfile
 import unittest
 from datetime import date
+from types import SimpleNamespace
+from unittest import mock
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -19,6 +21,7 @@ if DEPS:
     from src.decision import cohort_journey as cj
     from src.decision import cohort_report as cr
     from src.decision.features.sprint_table import build_outcomes
+    from src.decision.observation_contract import roster_fingerprint
 
 KST = "Asia/Seoul"
 OBS_START = "2025-01-01T00:00:00+09:00"
@@ -276,6 +279,17 @@ class TestReportGuards(unittest.TestCase):
         self.assertNotIn("retention", body)
         self.assertEqual(body["report"], cr.REPORT)
 
+    @unittest.skipUnless(find_spec("matplotlib"), "BLOCKED: matplotlib 미설치")
+    def test_picture_is_written_into_a_new_folder_with_its_digest(self) -> None:
+        """출력 폴더가 아직 없어도 그림을 쓴다(전에는 예외로 죽었다). 보고서에 그림의 지문을 남긴다(리뷰 P3)."""
+        retention = {"max_offset": 2, "cohorts": [{"cohort": "2025-03", "size": 2, "retention": {"1": 0.5, "2": None}}]}
+        path = self.dir / "새 폴더" / cr.PICTURE
+        record = cr.draw_retention(retention, path)
+        self.assertEqual((record["file"], record["status"]), (cr.PICTURE, "ok"))
+        data = path.read_bytes()
+        self.assertEqual((record["sha256"], record["bytes"]), (hashlib.sha256(data).hexdigest(), len(data)))
+        self.assertEqual([p.name for p in path.parent.iterdir()], [cr.PICTURE])   # 임시 파일을 남기지 않는다
+
     def test_roster_digest_must_match(self) -> None:
         text = "customer_id,origin,rct_arm\na,t1,T0\nb,t1,T2\n"
         (self.dir / cr.ROSTER_FILE).write_text(text, encoding="utf-8")
@@ -329,6 +343,230 @@ class TestReportGuards(unittest.TestCase):
             cr.read_stream(root, {"events/date=2025-10-20/part-0000.jsonl": [stat.st_size, stat.st_mtime_ns]},
                            t1=pd.Timestamp(T1), window=(pd.Timestamp("2025-10-10T00:00:00+09:00"), pd.Timestamp(T1)),
                            first_seen=True)
+
+
+T2 = "2025-12-21T00:00:00+09:00"
+
+
+@unittest.skipUnless(DEPS, REASON)
+class TestJourneyOrder(unittest.TestCase):
+    """리뷰 P2 — 가입일보다 앞선 주문이 있는 고객은 여정의 전환 · 체류에 쓰지 않는다."""
+
+    def test_purchase_before_signup_is_not_a_first_purchase(self) -> None:
+        signups = {"a": date(2025, 3, 1), "x": date(2025, 3, 10), "n": date(2025, 3, 1)}
+        p = purchases([("a", "2025-03-11 00:00", "a1"),
+                       ("x", "2025-03-09 00:00", "x0"),   # 가입 하루 전 주문 — 순서가 맞지 않는다
+                       ("x", "2025-03-20 00:00", "x1")])
+        out = cj.journey_funnel(signups, p, outcomes({"a": 0, "x": 1, "n": 1}), OBS_START, T1)
+        self.assertEqual((out["n_signed_in_window"], out["n_population"], out["n_purchase_before_signup"]), (3, 2, 1))
+        self.assertEqual(out["purchase_before_signup"]["n_customers"], 1)
+        stages = {r["stage"]: r for r in out["stages"]}
+        self.assertEqual((stages["signup"]["n"], stages["first_purchase"]["n"]), (2, 1))   # x 는 분모 · 분자 어디에도 없다
+        self.assertEqual(stages["first_purchase"]["conversion_from_previous"], 0.5)
+        dwell = stages["first_purchase"]["days_from_previous"]
+        self.assertEqual((dwell["n"], dwell["mean_days"], dwell["median_days"]), (1, 10.0, 10.0))   # −1일이 섞이지 않는다
+        self.assertEqual(sum(r["n"] for r in out["churn_by_last_stage"]), 2)
+        # 앞선 주문만 지우고 둘째 주문을 「첫 구매」로 세지도 않는다
+        self.assertEqual(stages["repurchase"]["n"], 0)
+
+    def test_same_day_purchase_is_in_order(self) -> None:
+        out = cj.journey_funnel({"s": date(2025, 3, 1)}, purchases([("s", "2025-03-01 09:00", "s1")]),
+                                outcomes({"s": 0}), OBS_START, T1)
+        self.assertEqual((out["n_population"], out["n_purchase_before_signup"]), (1, 0))
+        dwell = {r["stage"]: r for r in out["stages"]}["first_purchase"]["days_from_previous"]
+        self.assertAlmostEqual(dwell["mean_days"], 9 / 24)
+
+
+@unittest.skipUnless(DEPS, REASON)
+class TestPreChurnWindowObservation(unittest.TestCase):
+    """리뷰 P2 — 이탈 직전 30일 창이 통째로 관측되지 않았으면 「활동 없음」 · 빈도 0 을 내지 않는다."""
+
+    def test_window_must_be_observed_from_its_start(self) -> None:
+        t1 = pd.Timestamp(T1)
+        lo = t1 - pd.Timedelta(days=30)
+        full = cr.pre_window_observation(pd.Timestamp(OBS_START), t1, pd.Timestamp("2025-01-01T08:00:00+09:00"), 30)
+        self.assertEqual((full["status"], full["reason"]), ("ok", None))
+        self.assertEqual(cr.pre_window_observation(lo, t1, lo, 30)["status"], "ok")   # 창 시작과 같은 순간부터면 통째다
+
+        short_start = t1 - pd.Timedelta(days=6)
+        short = cr.pre_window_observation(short_start, t1, short_start + pd.Timedelta(hours=1), 30)
+        self.assertEqual(short["status"], "not_run")
+        self.assertAlmostEqual(short["observed_days"], 6 - 1 / 24)
+        self.assertIn("기록이 없다", short["reason"])
+
+        # 실행은 일찍 시작했다고 적었지만 창이 시작되기 전의 이벤트가 하나도 없다 — 창 전체를 덮었는지 확인할 수 없다
+        late = cr.pre_window_observation(pd.Timestamp(OBS_START), t1, t1 - pd.Timedelta(days=3), 30)
+        self.assertEqual(late["status"], "not_run")
+        self.assertEqual(late["observed_from"], (t1 - pd.Timedelta(days=3)).isoformat())
+        self.assertEqual(cr.pre_window_observation(pd.Timestamp(OBS_START), t1, None, 30)["status"], "not_run")
+
+
+@unittest.skipUnless(DEPS, REASON)
+class TestRosterLink(unittest.TestCase):
+    """리뷰 P2 — 가입일 명부가 이 실행이 읽은 명부인지 실행 기록과 대조한다."""
+
+    SIGNUPS = {"a": date(2025, 1, 10), "b": date(2025, 1, 20), "c": date(2025, 6, 1)}
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _ctx(self, meta: dict) -> dict:
+        return {"t1": pd.Timestamp(T1), "t2": pd.Timestamp(T2), "meta": meta}
+
+    def _split_roster(self, signups: dict) -> dict:
+        """실행이 쓴 명부 — a · b 는 t1, a 는 t2 에도 있다. c 는 Eligible 이 아니어서 없고, z 는 가입일을 몰랐다(빈 칸)."""
+        t1, t2 = date(2025, 11, 9), date(2025, 12, 21)
+        rows = [("a", "t1", "T0", float((t1 - signups["a"]).days)), ("b", "t1", "T2", float((t1 - signups["b"]).days)),
+                ("a", "t2", "", float((t2 - signups["a"]).days)), ("z", "t2", "", "")]
+        text = "customer_id,origin,rct_arm,tenure_days\n" + "".join(f"{c},{o},{arm},{d}\n" for c, o, arm, d in rows)
+        (self.dir / cr.ROSTER_FILE).write_text(text, encoding="utf-8")
+        return {"split_roster": {"status": "ok", "file": cr.ROSTER_FILE,
+                                 "file_sha256": hashlib.sha256(text.encode()).hexdigest()}}
+
+    def test_fingerprint_ignores_order_and_sees_a_changed_date(self) -> None:
+        a = roster_fingerprint(self.SIGNUPS)
+        b = roster_fingerprint(dict(reversed(list(self.SIGNUPS.items()))))
+        self.assertEqual((a["n_customers"], a["sha256"]), (3, b["sha256"]))
+        moved = roster_fingerprint({**self.SIGNUPS, "b": date(2024, 12, 20)})   # 고객 ID · 행 수는 같다
+        self.assertEqual(moved["n_customers"], 3)
+        self.assertNotEqual(moved["sha256"], a["sha256"])
+        with self.assertRaises(TypeError):
+            roster_fingerprint({"a": "2025-01-10"})
+        with self.assertRaises(TypeError):
+            roster_fingerprint({"a": pd.Timestamp("2025-01-10")})   # 시각은 날짜가 아니다
+
+    def test_recorded_fingerprint_links_every_customer(self) -> None:
+        meta = {"signup_rosters": {"t2": {"status": "ok", "reason": None, **roster_fingerprint(self.SIGNUPS)}}}
+        link = cr.verify_signups(self.SIGNUPS, pd.Timestamp(T2), self._ctx(meta), self.dir)
+        self.assertEqual((link["status"], link["method"], link["n_checked"], link["n_unchecked"]), ("ok", "fingerprint", 3, 0))
+        # 리뷰의 반례 — 고객 ID · 행 수가 같고 가입일만 다른 묶음(1월 → 12월)
+        with self.assertRaises(cr.Stop) as caught:
+            cr.verify_signups({**self.SIGNUPS, "b": date(2024, 12, 20)}, pd.Timestamp(T2), self._ctx(meta), self.dir)
+        self.assertIn("지문 불일치", str(caught.exception))
+        # Eligible 이 아니어서 실행의 명부 행에 없는 고객(c)도 지문은 덮는다
+        with self.assertRaises(cr.Stop):
+            cr.verify_signups({**self.SIGNUPS, "c": date(2025, 5, 31)}, pd.Timestamp(T2), self._ctx(meta), self.dir)
+
+    def test_bundle_must_be_the_one_written_at_t2(self) -> None:
+        meta = {"signup_rosters": {"t2": {"status": "ok", "reason": None, **roster_fingerprint(self.SIGNUPS)}}}
+        for stamp in (pd.Timestamp(T1), pd.Timestamp("2025-12-21T00:00:01+09:00"), pd.Timestamp("2025-12-21 00:00:00")):
+            with self.subTest(stamp=str(stamp)), self.assertRaises(cr.Stop) as caught:
+                cr.verify_signups(self.SIGNUPS, stamp, self._ctx(meta), self.dir)
+            self.assertIn("t2", str(caught.exception))
+
+    def test_run_without_fingerprint_is_checked_by_tenure_and_says_partial(self) -> None:
+        meta = self._split_roster(self.SIGNUPS)
+        link = cr.verify_signups(self.SIGNUPS, pd.Timestamp(T2), self._ctx(meta), self.dir)
+        self.assertEqual((link["status"], link["method"]), ("partial", "tenure_days"))
+        self.assertEqual((link["n_customers"], link["n_checked"], link["n_unchecked"]), (3, 2, 1))   # c 는 대조하지 못했다
+        self.assertIn("대조하지 못했다", link["reason"])
+        with self.assertRaises(cr.Stop) as caught:   # 명부 행의 고객은 가입일이 달라지면 걸린다
+            cr.verify_signups({**self.SIGNUPS, "b": date(2024, 12, 20)}, pd.Timestamp(T2), self._ctx(meta), self.dir)
+        self.assertIn("tenure_days", str(caught.exception))
+        self.assertIn("b", str(caught.exception))
+        with self.assertRaises(cr.Stop):             # 명부 행에 있던 고객이 지금 명부에 없다
+            cr.verify_signups({k: v for k, v in self.SIGNUPS.items() if k != "a"}, pd.Timestamp(T2), self._ctx(meta), self.dir)
+
+    def test_failed_fingerprint_record_is_not_taken_as_a_match(self) -> None:
+        meta = {**self._split_roster(self.SIGNUPS),
+                "signup_rosters": {"t2": {"status": "failed", "reason": "TypeError: 가입일이 날짜가 아니다"}}}
+        link = cr.verify_signups(self.SIGNUPS, pd.Timestamp(T2), self._ctx(meta), self.dir)
+        self.assertEqual(link["status"], "partial")
+        self.assertIn("'failed'", link["reason"])
+
+    def test_nothing_to_check_against_stops(self) -> None:
+        with self.assertRaises(cr.Stop) as caught:
+            cr.verify_signups(self.SIGNUPS, pd.Timestamp(T2), self._ctx({}), self.dir)
+        self.assertIn("대조할 근거가 없다", str(caught.exception))
+        # 명부 파일은 있어도 가입일을 되짚을 열이 없으면 마찬가지다
+        text = "customer_id,origin,rct_arm\na,t1,T0\n"
+        (self.dir / cr.ROSTER_FILE).write_text(text, encoding="utf-8")
+        meta = {"split_roster": {"status": "ok", "file": cr.ROSTER_FILE, "file_sha256": hashlib.sha256(text.encode()).hexdigest()}}
+        with self.assertRaises(cr.Stop):
+            cr.verify_signups(self.SIGNUPS, pd.Timestamp(T2), self._ctx(meta), self.dir)
+
+
+@unittest.skipUnless(DEPS, REASON)
+class TestBuildWiring(unittest.TestCase):
+    """리뷰 P2 — 위 두 판정이 보고서의 절 상태 · 전체 상태로 이어진다. 파일 읽기와 실행 기록 대조는 시험 대역이다."""
+
+    SIGNUPS = {"a": date(2025, 3, 1), "b": date(2025, 3, 5), "old": date(2025, 1, 1)}
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _build(self, *, start: str = OBS_START, first_event_at: str = "2025-01-01T08:00:00+09:00",
+               signups: dict | None = None, meta: dict | None = None) -> dict:
+        t1, t2 = pd.Timestamp(T1), pd.Timestamp(T2)
+        if meta is None:
+            meta = {"signup_rosters": {"t2": {"status": "ok", "reason": None, **roster_fingerprint(self.SIGNUPS)}}}
+        ctx = {"run_id": "R", "meta": {"rct": {"n_population": 2}, **meta}, "comparison": {},
+               "start": pd.Timestamp(start), "t1": t1, "t2": t2, "end": pd.Timestamp("2026-02-01T00:00:00+09:00"),
+               "window_days": 42, "main_root": self.dir / "raw" / "main", "main_evidence": {}, "s0_root": None,
+               "s0_evidence": None}
+        window = events([("a", "2025-11-01 10:00", "add_to_cart", "s1"), ("b", "2025-11-05 10:00", "page_view", "s2")])
+        main = {"purchases": purchases([("a", "2025-03-11 00:00", "a1"), ("b", "2025-03-06 00:00", "b1")]),
+                "window": window.assign(order_id=None, order_amount=pd.NA),
+                "first_seen": window[["event_id", "customer_id", "timestamp", "event_type"]],
+                "raw_rows": 4, "n_files": 1, "duplicate_event_ids": {"purchase": 0, "window": 0},
+                "first_event_at": pd.Timestamp(first_event_at)}
+        bundle = SimpleNamespace(signup_dates=self.SIGNUPS if signups is None else signups, generated_at=t2.to_pydatetime())
+        with mock.patch.object(cr, "read_run", return_value=ctx), \
+                mock.patch.object(cr, "verify_stream", return_value={"fingerprints": {}, "verified_run_ids": ["R"]}), \
+                mock.patch.object(cr, "read_stream", return_value=main), \
+                mock.patch("src.measurement.exchange.read_exchange", return_value=bundle), \
+                mock.patch.object(cr, "read_roster", return_value={"a": "T0", "b": "T0"}), \
+                mock.patch.object(cr, "_observation", return_value={}), \
+                mock.patch("src.decision.features.sprint_table.build_outcomes", return_value=outcomes({"a": 1, "b": 0})):
+            return cr.build(self.dir)
+
+    def test_fully_observed_and_linked_run_is_ok(self) -> None:
+        body = self._build()
+        self.assertEqual((body["status"], body["status_reasons"]), ("partial", ["S0 분기 읽기 근거가 없어 잔존율의 관측 끝이 t2 다"]))
+        for key in ("retention", "cohort_churn", "pre_churn_patterns", "pre_churn_frequency", "journey_funnel"):
+            self.assertEqual(body[key]["status"], "ok", key)
+        self.assertEqual(body["inputs"]["roster"]["run_link"]["status"], "ok")
+        self.assertEqual(body["inputs"]["pre_churn_window"]["status"], "ok")
+
+    def test_short_observation_withholds_only_the_two_pre_churn_sections(self) -> None:
+        """리뷰의 반례 — t1 전 6일과 t1 뒤 완전한 42일. 전에는 두 절이 ok 였고 「30일 동안 활동 없음」 · 빈도 0 이 나갔다."""
+        body = self._build(start="2025-11-03T00:00:00+09:00", first_event_at="2025-11-03T09:00:00+09:00")
+        self.assertEqual(body["status"], "partial")
+        for key in ("pre_churn_patterns", "pre_churn_frequency"):
+            self.assertEqual(body[key]["status"], "not_run", key)
+            self.assertIn("기록이 없다", body[key]["reason"])
+            self.assertNotIn("items", body[key])
+            self.assertNotIn("patterns", body[key])
+        for key in ("cohort_churn", "journey_funnel"):   # 라벨 · 가입일만 쓰는 절은 그대로 낸다
+            self.assertEqual(body[key]["status"], "ok", key)
+        self.assertTrue(any("이탈 직전 행동" in reason for reason in body["status_reasons"]))
+        self.assertEqual(body["inputs"]["pre_churn_window"]["status"], "not_run")
+
+    def test_rewritten_roster_stops_the_report(self) -> None:
+        with self.assertRaises(cr.Stop) as caught:
+            self._build(signups={**self.SIGNUPS, "b": date(2025, 2, 5)})   # 고객 ID · 행 수는 같고 가입일만 다르다
+        self.assertIn("지문 불일치", str(caught.exception))
+
+    def test_unlinked_customers_make_the_report_partial(self) -> None:
+        t1 = date(2025, 11, 9)
+        text = "customer_id,origin,rct_arm,tenure_days\n" + "".join(
+            f"{c},t1,T0,{float((t1 - self.SIGNUPS[c]).days)}\n" for c in ("a", "b"))
+        (self.dir / cr.ROSTER_FILE).write_text(text, encoding="utf-8")
+        meta = {"split_roster": {"status": "ok", "file": cr.ROSTER_FILE, "file_sha256": hashlib.sha256(text.encode()).hexdigest()}}
+        body = self._build(meta=meta)
+        self.assertEqual(body["status"], "partial")
+        link = body["inputs"]["roster"]["run_link"]
+        self.assertEqual((link["status"], link["n_checked"], link["n_unchecked"]), ("partial", 2, 1))
+        self.assertTrue(any("가입일 명부를 실행 기록과 전부 대조하지 못했다" in reason for reason in body["status_reasons"]))
+        self.assertEqual(body["retention"]["status"], "ok")   # 값은 내되 전체 상태와 사유가 대조 범위를 말한다
 
 
 if __name__ == "__main__":

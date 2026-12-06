@@ -9,13 +9,15 @@
  */
 import type { Metadata } from "next";
 
-import { loadSprint, loadSprintImage, sprintSource } from "@/lib/artifacts/sprint";
+import { SPRINT_DIR, loadSprint, loadSprintImage, pinSprintDir, sprintSource } from "@/lib/artifacts/sprint";
 import type { CohortJourney } from "@/lib/artifacts/sprint-types";
 import { fmtDec, fmtInt, fmtPct } from "@/lib/format/sprint";
 import {
   NOT_OBSERVED_TEXT,
   ana001Cells,
+  cohortDescription,
   cohortName,
+  curveVerdict,
   offsetName,
   retentionOffsets,
   averageCells,
@@ -54,7 +56,9 @@ function days(value: unknown): string | null {
 
 export default async function CohortPage() {
   const source = sprintSource();
-  const loaded = await loadSprint("cohort_journey");
+  // 한 요청은 한 실행 폴더에서 읽는다 — 표(JSON)와 그림(PNG)이 `latest` 가 바뀌는 순간에 두 실행으로 갈리지 않게 한다.
+  const dir = pinSprintDir();
+  const loaded = await loadSprint("cohort_journey", dir);
 
   if (loaded.kind !== "ok") {
     return (
@@ -77,7 +81,11 @@ export default async function CohortPage() {
   const rows = retentionRows(retention);
   const average = averageCells(retention);
   const curveName = a.retention_curve?.status === "ok" && typeof a.retention_curve.file === "string" ? a.retention_curve.file : null;
-  const curve = curveName === null ? null : await loadSprintImage(curveName);
+  const curve = curveName === null ? null : await loadSprintImage(curveName, dir);
+  const curveShown =
+    curve !== null && curve.kind === "ok"
+      ? curveVerdict({ pinned: dir !== SPRINT_DIR, expected: a.retention_curve?.sha256, actual: curve.sha256 })
+      : null;
   const flagged = new Set(retention?.flagged_months ?? []);
   const churn = a.cohort_churn ?? null;
   const patterns = a.pre_churn_patterns ?? null;
@@ -88,7 +96,7 @@ export default async function CohortPage() {
     <div className="flex flex-col gap-lg">
       <SprintHeader
         title="코호트 · 여정"
-        description="가입한 달로 고객을 묶어 몇 달 뒤에도 사는지, 떠난 고객이 떠나기 전 30일에 무엇을 했는지, 가입부터 이탈까지 어느 단계에서 빠지는지 봅니다. 모든 수치는 가상 고객 시뮬레이션의 관측 기록입니다."
+        description={cohortDescription(source)}
         source={source}
         header={a}
       />
@@ -182,6 +190,13 @@ export default async function CohortPage() {
             )}
             {curve === null ? (
               <p className="text-caption text-text-secondary">결과 폴더에 저장된 잔존 곡선 그림이 없습니다(ANA-003).</p>
+            ) : curve.kind === "ok" && curveShown !== null && !curveShown.show ? (
+              <div className="flex flex-col gap-xs">
+                <StateChip state="not_run" label="잔존 곡선 그림을 싣지 않음" />
+                <p className="text-body-sm text-text">
+                  {curveShown.reason} 파일 <code className="font-mono">{curve.path}</code>
+                </p>
+              </div>
             ) : curve.kind === "ok" ? (
               <figure className="flex flex-col gap-xs">
                 {/* 명령이 결과 폴더에 쓴 그림을 그대로 싣는다(data URI) — 코호트별 곡선은 이 그림에 있다. */}
@@ -193,6 +208,7 @@ export default async function CohortPage() {
                 />
                 <figcaption className="text-caption text-text-secondary">
                   코호트별 잔존 곡선 · 결과 폴더에 저장된 그림(ANA-003) · 파일 <code className="font-mono">{curve.path}</code>
+                  {curveShown !== null && curveShown.show ? ` · ${curveShown.basis}` : null}
                 </figcaption>
               </figure>
             ) : (

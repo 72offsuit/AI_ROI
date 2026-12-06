@@ -23,6 +23,7 @@
  *   3. run_id equals run_meta's   -> otherwise "run-id-mismatch"; values of two runs are
  *                                    never put on one screen
  */
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
 import { runMetaVerdict, sprintImageName } from "../format/sprint-run";
@@ -243,20 +244,23 @@ export async function loadSprint<K extends SprintFileName>(
  * ★ The bytes are shown as they are. The size cap and the PNG signature check only refuse a file
  *   that is not what the result file said it was — they do not alter it.
  * ★ Mock sets carry no pictures, so mock mode reports "missing" instead of reading from disk (DG-1).
+ * ★ `dir` is the folder to read from — `latest` unless the caller pinned the request (`pinSprintDir`), so a picture
+ *   and the JSON that names it come from one run folder. `sha256` is the digest of the bytes read; a screen whose
+ *   JSON carries the picture's digest compares the two (#376 review P3).
  */
 export type SprintImage =
-  | { kind: "ok"; path: string; dataUri: string }
+  | { kind: "ok"; path: string; dataUri: string; sha256: string }
   | { kind: "missing"; path: string }
   | { kind: "unavailable"; path: string; message: string };
 
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
-export async function loadSprintImage(name: string): Promise<SprintImage> {
+export async function loadSprintImage(name: string, dir: string = SPRINT_DIR): Promise<SprintImage> {
   const source = sprintSource();
   const safe = sprintImageName(name);
   if (source === "mock") return { kind: "missing", path: `${mockSet().dir}/${name}` };
-  const path = `${SPRINT_DIR}/${name}`;
+  const path = `${dir}/${name}`;
   if (safe === null) {
     return { kind: "unavailable", path, message: "그림 파일 이름이 허용 형식(이름.png)이 아닙니다." };
   }
@@ -273,5 +277,10 @@ export async function loadSprintImage(name: string): Promise<SprintImage> {
   if (!PNG_SIGNATURE.every((byte, i) => bytes[i] === byte)) {
     return { kind: "unavailable", path, message: "PNG 파일이 아닙니다." };
   }
-  return { kind: "ok", path, dataUri: `data:image/png;base64,${bytes.toString("base64")}` };
+  return {
+    kind: "ok",
+    path,
+    dataUri: `data:image/png;base64,${bytes.toString("base64")}`,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  };
 }
