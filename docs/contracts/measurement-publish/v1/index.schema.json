@@ -244,7 +244,7 @@
             "METRICS_UNAVAILABLE",
             "ALL_CLEAR"
           ],
-          "description": "무엇이 최상위인가. 화면은 코드→문구 매핑만 하고 순위를 정하지 않는다 (DB-012). 우선순위는 위 enum 의 나열 순서이며 앞이 높다: 1 CONTRACT_VIOLATION(게시물이 계약을 어겼다) > 2 FREEZE_MISMATCH(봉인 불일치) > 3 QUALITY_VIOLATION(품질 검사 fail) > 4 REJECTED_EVENTS(수집 거부 발생) > 5 SINK_EMPTY(수집 0건) > 6 CHECKS_NOT_RUN(검사 미실행) > 7 METRICS_UNAVAILABLE(지표 계산 불가) > 8 ALL_CLEAR. ★ counts.rejected_events > 0 이면 ALL_CLEAR 를 고를 수 없다 — 아래 allOf 가 강제한다. ★ SINK_EMPTY 의 입력은 ingestion_report.totals.events_ingested 이며, 그 status 가 ok 가 아니면 SINK_EMPTY 를 고르지 않는다(모르는 것을 0 으로 읽지 않는다). 구현은 publish.choose_headline_code() 한 곳이다."
+          "description": "무엇이 최상위인가. 화면은 코드→문구 매핑만 하고 순위를 정하지 않는다 (DB-012). 우선순위는 위 enum 의 나열 순서이며 앞이 높다: 1 CONTRACT_VIOLATION(게시물이 계약을 어겼다) > 2 FREEZE_MISMATCH(봉인 불일치) > 3 QUALITY_VIOLATION(품질 검사 fail) > 4 REJECTED_EVENTS(수집 거부 발생) > 5 SINK_EMPTY(수집 0건) > 6 CHECKS_NOT_RUN(검사 미실행 — 데이터 품질 검사 미실행 · 차단, 봉인 대조 미실행(freeze_status.verification = not_run) 포함) > 7 METRICS_UNAVAILABLE(지표 계산 불가) > 8 ALL_CLEAR. ★ counts.rejected_events > 0 이면 ALL_CLEAR 를 고를 수 없다 — 아래 allOf 가 강제한다. ★ SINK_EMPTY 의 입력은 ingestion_report.totals.events_ingested 이며, 그 status 가 ok 가 아니면 SINK_EMPTY 를 고르지 않는다(모르는 것을 0 으로 읽지 않는다). 구현은 publish.choose_headline_code() 한 곳이다."
         },
         "headline_detail": {
           "type": "string",
