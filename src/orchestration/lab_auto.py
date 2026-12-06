@@ -128,7 +128,7 @@ def run_branch(world_id: str, index: int, attempt: str, tag: str, strategy: str,
     except rs.NotRun as reason:
         entry.update(status="not_run", reason=str(reason))
         return entry, None, {}
-    entry.update(lab.strategy_entry(strategy, assignments, point["costs"]))
+    entry.update(lab.strategy_entry(strategy, assignments, point["costs"], point["at"]))
     root = lab.branch_root(world_id, index, attempt, f"{tag}{strategy}")
     roots.append(root)
     sim.restore(snapshot, output_root=root)
@@ -232,8 +232,38 @@ def _same_number(a: Any, b: Any) -> bool | None:
         return None
 
 
+def _same_time(a: Any, b: Any) -> bool | None:
+    """두 시각 기록이 같은 순간인가 — 하나라도 없거나 읽지 못하면 ``None``."""
+    if not isinstance(a, str) or not isinstance(b, str) or not a or not b:
+        return None
+    try:
+        return lab.parse_stamp(a) == lab.parse_stamp(b)
+    except (TypeError, ValueError):
+        return None
+
+
+def _same_costs(a: Any, b: Any) -> bool | None:
+    """처치별 비용 가정이 같은가 — 처치마다 견준다(합이 같은 10/20 과 11/19 는 다르다). 기록이 없거나 비면 ``None``."""
+    if not isinstance(a, Mapping) or not isinstance(b, Mapping) or not a or not b:
+        return None
+    if set(a) != set(b):
+        return False
+    each = [_same_number(a[arm], b[arm]) for arm in a]
+    if any(same is False for same in each):
+        return False
+    return None if any(same is None for same in each) else True
+
+
+def _same_assignment(a: Any, b: Any) -> bool | None:
+    """배정 식별값(`lab.assignment_id`)이 같은가 — 한쪽이라도 기록이 없으면 ``None``(옛 기록은 대조하지 못한다)."""
+    if not isinstance(a, str) or not isinstance(b, str) or not a or not b:
+        return None
+    return a == b
+
+
 def applied_as_measured(source: Mapping[str, Any], advance: Mapping[str, Any], strategy: str | None) -> dict[str, Any]:
-    """적용이 그 자동 실험과 **같은 조건** 이었나 — 기간 · 예측 모델 · 예산 상한 · 쿠폰 비용 가정 · 고를 수 있는 처치 · 배정.
+    """적용이 그 자동 실험과 **같은 조건** 이었나 — 기간 · 시작 시각 · 예측 모델 · 예산 상한 · 처치별 비용 가정 · 고를 수 있는 처치 ·
+    배정(수 · 구성 · 비용과, 누구에게 무엇을 배정했는지의 식별값).
 
     ``verified`` 는 True(전부 같다) · False(다른 것이 있다) · None(기록이 없어 대조하지 못했다). 금액이 같다는 것만으로는
     같은 실험이었다고 말할 수 없다 — 그래서 장부의 일치 판정과 합계는 이 값이 True 인 결정만 쓴다.
@@ -248,7 +278,8 @@ def applied_as_measured(source: Mapping[str, Any], advance: Mapping[str, Any], s
             differs.append(label)
 
     judge("기간", None if source.get("days") is None or advance.get("days") is None else source.get("days") == advance.get("days"))
-    if strategy not in (None, "S0"):                      # 보내지 않는 진행은 기간만 같으면 된다
+    judge("시작 시각", _same_time(source.get("at"), advance.get("at")))     # 길이가 같아도 다른 날 시작한 진행은 그 실험이 아니다
+    if strategy not in (None, "S0"):                      # 보내지 않는 진행은 기간과 시작 시각만 같으면 된다
         applied = advance.get("applied") if isinstance(advance.get("applied"), Mapping) else {}
         wanted = source.get("conditions") if isinstance(source.get("conditions"), Mapping) else {}
         used = applied.get("conditions") if isinstance(applied.get("conditions"), Mapping) else {}
@@ -258,6 +289,7 @@ def applied_as_measured(source: Mapping[str, Any], advance: Mapping[str, Any], s
               else wanted.get("churn_model") == used.get("churn_model"))
         judge("고를 수 있는 처치", None if not wanted.get("arms") or not used.get("arms") else list(wanted["arms"]) == list(used["arms"]))
         judge("예산 상한", _same_number((wanted.get("budget") or {}).get("planning_krw"), (used.get("budget") or {}).get("planning_krw")))
+        judge("처치별 비용 가정", _same_costs(wanted.get("costs"), applied.get("costs")))   # 합이 같아도 처치별 단가가 다르면 다른 실험이다
         if row is None or row.get("status") != "ok":
             unknown.append("그 실험의 배정")
         else:
@@ -266,6 +298,8 @@ def applied_as_measured(source: Mapping[str, Any], advance: Mapping[str, Any], s
             judge("처치 구성", None if row.get("treatment_mix") is None or applied.get("treatment_mix") is None
                   else dict(row["treatment_mix"]) == dict(applied["treatment_mix"]))
             judge("계획 비용", _same_number(row.get("planned_cost_krw"), applied.get("planned_cost_krw")))
+            # 수와 합이 같아도 고객이 바뀌었거나 처치를 맞바꾼 배정은 다른 배정이다 — 식별값(누구에게 · 무엇을 · 언제)을 견준다
+            judge("고객별 배정", _same_assignment(row.get("assignment_id"), applied.get("assignment_id")))
     if differs:
         return {"verified": False, "reason": "그 자동 실험과 다른 것: " + " · ".join(differs)}
     if unknown:
@@ -575,18 +609,62 @@ def _cycle_checks(source: Mapping[str, Any], strategy: str | None) -> Any:
                      and _same_number(row.get("planned_cost_krw"), applied.get("planned_cost_krw")) is True)
         if not same_plan:
             raise lab.LabError(f"지금 만든 배정이 그 자동 실험의 배정과 다르다(대상 {applied.get('n_targeted')}명 대 {row.get('n_targeted')}명) — {again}")
+        # 수 · 구성 · 비용 합이 같아도 고객이 바뀌었거나 처치를 맞바꿨을 수 있다 — 누구에게 무엇을 배정했는지의 식별값을 견준다
+        same_people = _same_assignment(row.get("assignment_id"), applied.get("assignment_id"))
+        if same_people is None:
+            lacking = "그 자동 실험의 기록" if not row.get("assignment_id") else "지금 만든 배정"
+            raise lab.LabError(f"{lacking}에 고객별 배정의 식별값이 없어 같은 배정인지 확인할 수 없다 — {again}")
+        if same_people is False:
+            raise lab.LabError(f"지금 만든 배정이 그 자동 실험의 배정과 다르다(대상 수와 비용은 같지만 고객 또는 처치가 다르다) — {again}")
 
     return check
+
+
+APPLY_UNSAVED = ("본선에 적용 · 진행을 시작한 뒤 세계 기록을 저장하기 전에 멈췄다 — 본선(이벤트 · 저장된 상태)이 세계 기록보다 "
+                 "앞서 있을 수 있다")
+
+
+def apply_state(world_id: str, job_id: str, progress: Mapping[str, Any] | None) -> dict[str, Any]:
+    """이 명령의 적용이 세계 기록에 저장됐나 — 실패로 닫을 때 「어디까지 남았나」를 가르는 근거(#381 리뷰).
+
+    저장 완료의 근거는 **세계 기록 안에 이 명령의 ``job_id`` 를 가진 진행 단계가 있는 것** 하나다(단계 · 결정 · 장부는 한 번의
+    교체로 함께 저장된다). 그 단계가 없을 때는 본선을 바꾸기 시작했는지(`lab.cmd_advance` 가 진행 기록에 적는 ``main_line``)로 가른다.
+
+      ``applied``      그 단계가 있다 — 적용은 저장됐다.
+      ``not_applied``  그 단계가 없고 본선을 바꾸기 전에 멈췄다 — 아무것도 적용되지 않았다.
+      ``unknown``      세계 기록을 읽지 못했거나, 본선을 바꾸기 시작한 뒤 기록을 저장하기 전에 멈췄다 — 세계가 그대로라고 말할 수 없다.
+    """
+    try:
+        world = lab.read_world(world_id)
+    except Exception as error:  # noqa: BLE001 — 읽지 못한 것 자체가 답이다
+        return {"state": "unknown", "reason": f"세계 기록을 읽지 못했다 — {type(error).__name__}: {error}"}
+    steps = world.get("steps") if isinstance(world.get("steps"), list) else []
+    step = next((s for s in steps if isinstance(s, Mapping) and s.get("kind") == "advance" and s.get("job_id") == job_id), None)
+    if step is not None:
+        return {"state": "applied", "reason": None, "step": step.get("index"), "at": step.get("at"), "end": step.get("end")}
+    if isinstance(progress, Mapping) and progress.get("main_line") is not None:
+        return {"state": "unknown", "reason": APPLY_UNSAVED}
+    return {"state": "not_applied", "reason": None}
 
 
 def cmd_cycle(args: argparse.Namespace) -> str:
     """결정한 전략을 본선에 적용해 시간을 보낸 뒤 다시 표준 묶음을 돈다.
 
     적용은 **그 자동 실험이 기록한 기간과 조건** 으로만 한다 — 기간 · 고를 수 있는 처치 · 예산 방식 · 이탈 예측 모델 종류를
-    그 단계의 기록에서 읽고, 적용 직전에 예측 모델 · 비용 가정 · 예산 상한 · 배정이 그 실험과 같은지 확인한다. 다르면 아무것도
-    적용하지 않고 멈춘다. 진행 단계와 결정의 출처 · 장부는 한 번의 쓰기로 함께 저장한다.
+    그 단계의 기록에서 읽고, 적용 직전에 예측 모델 · 비용 가정 · 예산 상한 · 배정(누구에게 무엇을)이 그 실험과 같은지 확인한다.
+    다르거나 확인할 근거가 없으면 아무것도 적용하지 않고 멈춘다. 진행 단계와 결정의 출처 · 장부 · 이 명령의 ``job_id`` 는 한 번의
+    쓰기로 함께 저장한다. 실패로 닫을 때는 그 닫는 기록에 적용이 저장됐는지(`apply_state`)를 함께 적는다 — 저장된 적용을
+    「남지 않았다」고도, 확인하지 못한 것을 「세계가 그대로」라고도 말하지 않기 위해서다.
     """
     job = lab.Job(args.world, "cycle", {"from_step": args.from_step, "strategy": args.strategy, "days": getattr(args, "days", None)})
+
+    def closing(_error: BaseException) -> None:
+        progress = job.body.get("progress") or {}
+        if (progress.get("apply_state") or {}).get("state") == "applied":
+            return                          # 적용이 저장된 것을 이미 안다 — 뒤의 실패가 그 사실을 바꾸지 않는다
+        job.body["progress"] = {**progress, "apply_state": apply_state(args.world, job.job_id, progress)}
+
+    job.before_fail = closing
     board = Board(job, PHASES_CYCLE, "cycle")
     try:
         world = lab.read_world(args.world)
@@ -622,14 +700,19 @@ def cmd_cycle(args: argparse.Namespace) -> str:
                                      rule_min_days=28, rule_max_days=90, rule_min_orders=2, rule_action="T3",
                                      churn_model=wanted.get("churn_model") or "hist_gb", note=note)
 
+        kept: dict[str, Any] = {}
+
         def attach(record: dict[str, Any], step: dict[str, Any]) -> None:
+            step["job_id"] = job.job_id            # 저장 완료의 근거 — 이 명령이 이 단계를 만들었다
             step["decided"] = decision_entry(source, step, strategy)
             record["ledger"] = build_ledger(record["steps"])
+            kept.update(step=step.get("index"), at=step.get("at"), end=step.get("end"))   # 쓰기 직전 — 아직 저장된 것은 아니다
 
         lab.cmd_advance(advance, outer=job, before_apply=_cycle_checks(source, strategy) if strategy is not None else None, before_save=attach)
-        # 적용은 여기서 끝나 단계로 남았다 — 뒤의 자동 실험이 실패해도 화면이 그 사실을 말할 수 있게 적어 둔다
-        done = lab.read_world(args.world)["steps"][-1]
-        job.progress(applied={"step": done.get("index"), "strategy": strategy or "S0", "at": done.get("at"), "end": done.get("end"), "days": days})
+        # `cmd_advance` 가 예외 없이 돌아왔다 = 단계가 저장됐다. 세계를 다시 읽지 않고(그 읽기가 실패해도 적용은 끝난 것이다)
+        # 쓰기 직전에 잡아 둔 값으로 적는다 — 뒤의 자동 실험이 실패해도 화면이 「적용은 끝났다」고 말할 수 있게.
+        job.progress(applied={"step": kept.get("step"), "strategy": strategy or "S0", "at": kept.get("at"), "end": kept.get("end"), "days": days},
+                     apply_state={"state": "applied", "reason": None, "step": kept.get("step"), "at": kept.get("at"), "end": kept.get("end")})
         explore(args.world, job, board, days)
         job.finish("done")
     except Exception as error:

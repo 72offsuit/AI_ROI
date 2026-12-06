@@ -5,7 +5,7 @@
  * thing: the file's id (S0 … S6 · RULE) is always printed next to the plain name. A name is a gloss,
  * not a result (DG-3) — an id that is not listed is shown as written.
  */
-import type { LabDecision, LabJob, LabRule, LabStep } from "@/lib/artifacts/lab-types";
+import type { LabDecision, LabJob, LabRule, LabStep, LabWorld } from "@/lib/artifacts/lab-types";
 // Relative with the extension on purpose: scripts/check-state-map.mjs loads this file with plain Node,
 // which resolves neither the "@/…" alias nor an extensionless path.
 import { armGloss } from "./sprint-customers.ts";
@@ -139,11 +139,34 @@ export interface JobNotice {
 const count = (value: unknown): number | null => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null);
 
 /**
+ * Whether this command's application is in the record, and as which step (#381 re-review). Two proofs, in this order:
+ * the engine's own note that the step was saved (`progress.applied` — written the moment the save returned), or a step
+ * in the world record that carries this command's id (looked up, not computed — it survives a failure that happened
+ * before the note could be written). Anything else is not proof, and returns null.
+ */
+function appliedBy(job: LabJob, world?: LabWorld | null): { step: number; strategy: string | null; at?: string; end?: string } | null {
+  const noted = typeof job.progress?.applied === "object" && job.progress.applied !== null ? job.progress.applied : null;
+  if (noted !== null && count(noted.step) !== null) {
+    return { step: noted.step as number, strategy: typeof noted.strategy === "string" ? noted.strategy : null, at: noted.at, end: noted.end };
+  }
+  // 실패로 닫을 때 엔진이 세계 기록에서 이 명령의 단계를 찾아 적은 것 — 위의 메모를 쓰기 전에 멈춘 경우의 근거다.
+  const closed = typeof job.progress?.apply_state === "object" && job.progress.apply_state !== null ? job.progress.apply_state : null;
+  if (closed !== null && closed.state === "applied" && count(closed.step) !== null) {
+    const asked = job.args?.strategy;
+    return { step: closed.step as number, strategy: typeof asked === "string" ? asked : "S0", at: closed.at, end: closed.end };
+  }
+  if (typeof job.job_id !== "string" || job.job_id.length === 0) return null;
+  const step = (world?.steps ?? []).find((s) => s.kind === "advance" && s.job_id === job.job_id);
+  if (step === undefined || count(step.index) === null) return null;
+  return { step: step.index, strategy: typeof step.applied?.id === "string" ? step.applied.id : "S0", at: step.at, end: step.end };
+}
+
+/**
  * What the screen says about the last command (#380 review P2). A failure says what was recorded and where it
  * stopped, from the engine's own progress record — it does not claim "nothing changed" when earlier segments of a
  * schedule are already in the record. A refusal is not a failure: nothing ran.
  */
-export function jobNotice(job: LabJob | null | undefined): JobNotice | null {
+export function jobNotice(job: LabJob | null | undefined, world?: LabWorld | null): JobNotice | null {
   if (job === null || job === undefined) return null;
   const error = typeof job.error === "string" && job.error.length > 0 ? job.error : "사유가 기록되지 않았습니다";
   if (job.status === "starting") {
@@ -195,11 +218,11 @@ export function jobNotice(job: LabJob | null | undefined): JobNotice | null {
     return { tone: "failed", title: "전략 비교가 실패했습니다", lines };
   }
   if (progress?.kind === "auto") {
-    const applied = typeof progress.applied === "object" && progress.applied !== null ? progress.applied : null;
     const removed = count(progress.cleanup?.removed);
-    if (applied !== null && count(applied.step) !== null) {
+    const applied = appliedBy(job, world);
+    if (applied !== null) {
       // 결정의 적용은 끝나 단계로 남았고, 그 뒤의 자동 실험만 실패했다 — 「남지 않았다」고 말하면 거짓이다.
-      const what = typeof applied.strategy === "string" && applied.strategy !== "S0" ? strategyTitle(applied.strategy) : "보내지 않고 진행";
+      const what = applied.strategy !== null && applied.strategy !== "S0" ? strategyTitle(applied.strategy) : "보내지 않고 진행";
       const out = [
         `고른 방법의 적용은 끝나 단계 ${applied.step} 로 남았습니다 — ${what} · ${fmtStamp(applied.at) ?? "미표기"} ~ ${fmtStamp(applied.end) ?? "미표기"}. 세계의 지금은 ${fmtStamp(applied.end) ?? "미표기"} 입니다.`,
         `그 뒤의 자동 실험이 실패했습니다: ${error}`,
@@ -207,6 +230,19 @@ export function jobNotice(job: LabJob | null | undefined): JobNotice | null {
       if (removed !== null && removed > 0) out.push(`실패한 실험이 만든 분기 ${removed}개는 지웠습니다.`);
       out.push("적용을 다시 할 필요는 없습니다. 지금 시점에서 자동 실험만 다시 돌릴 수 있습니다.");
       return { tone: "failed", title: "적용은 끝났고, 다음 자동 실험이 실패했습니다", lines: out };
+    }
+    const state = typeof progress.apply_state === "object" && progress.apply_state !== null ? progress.apply_state : null;
+    if ((progress.command ?? job.command) === "cycle" && state?.state !== "not_applied") {
+      // 결정을 적용하던 명령인데 적용이 저장됐다는 근거도, 적용 전에 멈췄다는 기록도 없다 — 「세계가 그대로」라고 말하지 않는다.
+      if (typeof state?.reason === "string" && state.reason.length > 0) lines.push(state.reason);
+      lines.push("고른 방법의 적용이 세계 기록에 저장됐는지 확인하지 못했습니다 — 세계의 시간이 그대로인지도 알 수 없습니다.");
+      lines.push("같은 결정을 바로 다시 누르지 않습니다. 세계 기록의 마지막 단계와 시각을 확인한 뒤 진행합니다.");
+      return { tone: "failed", title: "적용이 저장됐는지 확인하지 못했습니다", lines };
+    }
+    if (state?.state === "not_applied") {
+      lines.push("고른 방법을 적용하기 전에 멈췄습니다 — 아무것도 적용되지 않았고, 세계의 시간도 그대로입니다.");
+      lines.push("다시 실행할 수 있습니다.");
+      return { tone: "failed", title: "적용하지 못했습니다", lines };
     }
     lines.push("자동 실험은 일곱 방법이 전부 끝나야 단계로 남습니다 — 이번 실험은 기록에 남지 않았고, 세계의 시간도 그대로입니다.");
     if (removed !== null && removed > 0) lines.push(`이번 시도가 만든 분기 ${removed}개는 지웠습니다.`);

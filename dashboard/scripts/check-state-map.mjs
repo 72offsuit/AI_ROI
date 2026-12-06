@@ -1102,7 +1102,7 @@ ok("lab job: a request that was accepted always has something to show — waitin
   assert.deepEqual(bare.lines, ["사유가 기록되지 않았습니다", "이 명령은 단계로 남지 않았습니다. 조건을 바꿔 다시 실행할 수 있습니다."]);
 
   const views = codeOnly("../src/components/lab/views.tsx");
-  assert.ok(views.includes("const notice = jobNotice(job);"), "진행 배너가 같은 문구 함수를 쓰지 않는다");
+  assert.ok(views.includes("const notice = jobNotice(job, world);"), "진행 배너가 같은 문구 함수를 쓰지 않는다");
   assert.ok(!views.includes("실패 전 상태 그대로"), "실패 배너가 기록을 보지 않고 「그대로」라고 말한다");
   const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
   assert.ok(page.includes('if (jobLoad.kind !== "ok") notFound();') && page.includes("<JobBanner job={pending} />"), "세계 기록이 아직 없을 때 접수 기록을 보이지 않는다");
@@ -1274,7 +1274,55 @@ ok("auto failure: an applied decision is never reported as lost when only the ne
   assert.equal(lost.title, "자동 실험이 실패했습니다");
   assert.ok(lost.lines.join("\n").includes("세계의 시간도 그대로"), "적용이 없던 실패에서 세계가 그대로임을 말하지 않는다");
   const nothing = jobNotice({ status: "failed", error: "x", progress: { kind: "auto", command: "cycle", applied: { strategy: "S3" } } });
-  assert.equal(nothing.title, "자동 실험이 실패했습니다", "단계 번호가 없는 적용 기록을 끝난 적용으로 읽는다");
+  assert.notEqual(nothing.title, "적용은 끝났고, 다음 자동 실험이 실패했습니다", "단계 번호가 없는 적용 기록을 끝난 적용으로 읽는다");
+});
+ok("auto failure: applied, not applied and unconfirmed are three different sentences, each from its own proof (#381)", () => {
+  const APPLIED = "적용은 끝났고, 다음 자동 실험이 실패했습니다";
+  const NOT_APPLIED = "적용하지 못했습니다";
+  const UNKNOWN = "적용이 저장됐는지 확인하지 못했습니다";
+  const cycle = (progress, extra = {}) => ({ status: "failed", error: "세계 기록을 읽지 못했다", job_id: "job-1", command: "cycle", args: { from_step: 3, strategy: "S3" }, progress: { kind: "auto", command: "cycle", ...progress }, ...extra });
+  const said = (n) => n.lines.join("\n");
+
+  // ① 재리뷰 반례 — 단계는 저장됐는데 그 뒤 읽기가 실패해 엔진의 메모(progress.applied)가 없다. 세계 기록에 이 명령의 단계가 있으면 적용이다.
+  const world = { steps: [{ index: 3, kind: "explore" }, { index: 4, kind: "advance", job_id: "job-1", at: "2026-01-01T00:00:00+09:00", end: "2026-01-08T00:00:00+09:00", applied: { id: "S3" } }] };
+  const found = jobNotice(cycle({}), world);
+  assert.equal(found.title, APPLIED);
+  assert.ok(said(found).includes("단계 4 로 남았습니다") && said(found).includes("2026-01-08"), said(found));
+  assert.ok(!said(found).includes("세계의 시간도 그대로") && !said(found).includes("다시 실행할 수 있습니다"), "저장된 적용을 두고 세계가 그대로라고 말한다");
+  // 엔진이 닫으면서 찾아 적은 경우(세계 기록 없이도)
+  const closed = jobNotice(cycle({ apply_state: { state: "applied", reason: null, step: 4, at: "2026-01-01T00:00:00+09:00", end: "2026-01-08T00:00:00+09:00" } }));
+  assert.equal(closed.title, APPLIED);
+  assert.ok(said(closed).includes("단계 4 로 남았습니다"), said(closed));
+  // 다른 명령이 만든 단계는 근거가 아니다
+  const others = jobNotice(cycle({}), { steps: [{ index: 4, kind: "advance", job_id: "job-9" }, { index: 5, kind: "explore", job_id: "job-1" }] });
+  assert.equal(others.title, UNKNOWN, "다른 명령의 단계나 진행 단계가 아닌 것을 적용의 근거로 읽는다");
+
+  // ② 적용 전에 멈췄다고 엔진이 적었을 때만 「세계의 시간도 그대로」
+  const before = jobNotice(cycle({ apply_state: { state: "not_applied", reason: null } }), { steps: [{ index: 3, kind: "explore" }] });
+  assert.equal(before.title, NOT_APPLIED);
+  assert.ok(said(before).includes("세계의 시간도 그대로입니다") && said(before).includes("다시 실행할 수 있습니다"), said(before));
+
+  // ③ 근거가 없으면 확인하지 못했다고 말한다 — 엔진이 unknown 이라 적었거나, 아무 기록도 남기지 못하고 끝났거나
+  const reason = "본선에 적용 · 진행을 시작한 뒤 세계 기록을 저장하기 전에 멈췄다";
+  for (const n of [jobNotice(cycle({ apply_state: { state: "unknown", reason } }), { steps: [] }), jobNotice(cycle({})), jobNotice(cycle({}), null)]) {
+    assert.equal(n.title, UNKNOWN);
+    assert.ok(!said(n).includes("세계의 시간도 그대로입니다"), "확인하지 못한 적용을 두고 세계가 그대로라고 말한다");
+    assert.ok(!said(n).includes("다시 실행할 수 있습니다"), "확인하지 못했는데 다시 실행을 권한다");
+    assert.ok(said(n).includes("같은 결정을 바로 다시 누르지 않습니다") && said(n).includes("마지막 단계와 시각을 확인"), said(n));
+  }
+  assert.ok(said(jobNotice(cycle({ apply_state: { state: "unknown", reason } }))).includes(reason), "엔진이 적은 사유를 보이지 않는다");
+
+  // 세 제목은 서로 다르고, 결정을 적용하지 않는 명령(자동 실험만)은 이 갈래에 들지 않는다
+  assert.equal(new Set([APPLIED, NOT_APPLIED, UNKNOWN]).size, 3);
+  const exploreOnly = jobNotice({ status: "failed", error: "x", job_id: "job-1", command: "explore", progress: { kind: "auto", command: "explore" } });
+  assert.equal(exploreOnly.title, "자동 실험이 실패했습니다");
+  // 거절은 실패가 아니다 — 아무것도 실행되지 않았다
+  assert.equal(jobNotice({ status: "refused", error: "x", command: "cycle", progress: { kind: "auto", command: "cycle", apply_state: { state: "not_applied" } } }).title, "실행하지 않았습니다");
+
+  const views = codeOnly("../src/components/lab/views.tsx");
+  assert.ok(views.includes("const notice = jobNotice(job, world);"), "실패 배너가 세계 기록을 넘기지 않는다");
+  const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
+  assert.ok(page.includes("<JobBanner job={job} world={world} />"), "세계 화면이 실패 배너에 세계 기록을 넘기지 않는다");
 });
 ok("auto decision: its period and conditions come from the experiment's record, never from the request (#381)", () => {
   const route = codeOnly("../src/app/api/lab/worlds/[world]/steps/route.ts");
