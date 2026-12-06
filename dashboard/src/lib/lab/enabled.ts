@@ -18,3 +18,18 @@ export function labEnabledFor(env: Readonly<Record<string, string | undefined>>)
   const host = typeof env.AIROI_DASHBOARD_HOST === "string" ? env.AIROI_DASHBOARD_HOST.trim() : "";
   return LOCAL_HOSTS.has(host);
 }
+
+/**
+ * Whether the briefing agent can be asked without a click once an automatic experiment is done.
+ *
+ * It can only when the key is in this server's environment (`ANTHROPIC_API_KEY`; the dashboard never reads, shows or
+ * stores its value — only whether it is there) and the lab itself is on. `AIROI_LAB_AUTO_BRIEF=0` keeps the agent
+ * on request only.
+ */
+export function autoBriefFor(env: Readonly<Record<string, string | undefined>>): boolean {
+  if (!labEnabledFor(env)) return false;
+  const key = typeof env.ANTHROPIC_API_KEY === "string" ? env.ANTHROPIC_API_KEY.trim() : "";
+  if (key === "") return false;
+  const flag = typeof env.AIROI_LAB_AUTO_BRIEF === "string" ? env.AIROI_LAB_AUTO_BRIEF.trim() : "";
+  return flag !== "0";
+}

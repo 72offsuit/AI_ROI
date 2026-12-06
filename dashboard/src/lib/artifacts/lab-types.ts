@@ -79,11 +79,57 @@ export interface LabStrategyRow {
   metrics?: { revenue?: LabMetric; contribution_profit?: LabMetric; marketing_cost?: LabMetric };
   churn_rate?: LabMetric;
   incremental_profit?: LabMetric;
+  // derived by the engine for automatic experiments — never computed on screen
+  vs_no_action?: LabMetric;
+  conversion_rate?: LabMetric;
+  saved_customers?: LabMetric;
+  return_per_won?: LabMetric;
+  /** budget scenario rows only: the share of the rule's planned cost, and the budget it gives */
+  share?: number;
+  budget_krw?: number;
+  source?: string;
+}
+
+/** One check of the pre-agreed decision rule. `pass` is null when it could not be judged — that is not a pass. */
+export interface LabDecisionCheck {
+  key?: string;
+  label?: string;
+  pass?: boolean | null;
+  value?: number | null;
+  limit?: number | null;
+  unit?: string;
+  detail?: string;
+}
+
+/** The engine's recommendation for an automatic experiment (`kind: "explore"`). The rule text is the engine's. */
+export interface LabDecision {
+  /** `candidate` (all four checks passed) · `keep_rule` · `review` · `not_run`. Never "recommended" — one run only. */
+  verdict?: string;
+  pick?: string | null;
+  best?: string | null;
+  runner_up?: string | null;
+  baseline?: string;
+  ranking?: string[];
+  checks?: LabDecisionCheck[];
+  reason?: string;
+  rule?: string;
+  cautions?: string[];
+  not_ok?: string[];
+}
+
+export interface LabTargetRow {
+  customer_id?: string;
+  churn_probability?: number | null;
+  uplift_score?: number | null;
+  clv?: number | null;
+  segment?: string | null;
+  priority_score?: number | null;
+  recommended_action?: string | null;
 }
 
 export interface LabStep {
   index: number;
-  kind: "create" | "compare" | "advance" | string;
+  kind: "create" | "compare" | "advance" | "explore" | string;
   at?: string;
   end?: string;
   days?: number;
@@ -110,6 +156,28 @@ export interface LabStep {
   attempt?: string;
   /** The model bundle this step actually loaded (read from its manifest at that moment), not the one noted when the world was made. */
   models?: { path?: string | null; kinds?: string[]; trained_run?: string | null };
+  // explore — the standard portfolio run in one go, with the engine's recommendation
+  decision?: LabDecision;
+  /** On an advance step that came from a decision: what the experiment measured for the chosen strategy and what then happened. */
+  decided?: LabDecided;
+  budget_scenarios?: {
+    status?: string;
+    strategy?: string | null;
+    c_rule_krw?: number | null;
+    reason?: string | null;
+    rows?: LabStrategyRow[];
+    definitions?: Record<string, string>;
+  };
+  targets?: {
+    status?: string;
+    reason?: string | null;
+    strategy?: string;
+    n?: number;
+    file?: string;
+    order?: string;
+    preview?: LabTargetRow[];
+    missing?: Record<string, string>;
+  };
   // advance
   applied?: {
     id?: string | null;
@@ -121,6 +189,30 @@ export interface LabStep {
   };
   world_advanced?: boolean;
   measure?: string;
+}
+
+/** One decision in the world's ledger — the engine's pick, the person's choice, the measured and the realized value. */
+export interface LabDecided {
+  from_step?: number;
+  advance_step?: number;
+  at?: string;
+  end?: string;
+  engine_pick?: string | null;
+  verdict?: string;
+  applied?: string;
+  /** Whether the person chose what the engine picked; null when the engine had no pick. */
+  followed?: boolean | null;
+  measured?: { incremental_profit?: LabMetric; vs_no_action?: LabMetric; saved_customers?: LabMetric; n_targeted?: number; contribution_profit?: LabMetric };
+  realized?: { contribution_profit?: LabMetric; matches_experiment?: boolean | null; note?: string };
+}
+
+/** The running total of a world's decisions. The engine adds; the screen only shows. `basis` says what the total is — and is not. */
+export interface LabLedger {
+  n_decisions?: number;
+  n_followed?: number;
+  totals?: { vs_rule?: LabMetric; vs_no_action?: LabMetric };
+  basis?: string;
+  entries?: LabDecided[];
 }
 
 export interface LabWorld {
@@ -135,6 +227,7 @@ export interface LabWorld {
   models?: { path?: string | null; kinds?: string[]; trained_run?: string | null };
   note?: string;
   steps?: LabStep[];
+  ledger?: LabLedger;
 }
 
 /**
@@ -158,6 +251,10 @@ export interface LabJobProgress {
   steps_recorded?: number[];
   /** compare: the strategy id being run · schedule: the segment being run. */
   current?: string | { number?: number; days?: number; strategy?: string | null } | null;
+  // auto (`auto` · `explore` · `cycle`): the phase board and the parallel-world counter
+  command?: string;
+  phases?: { key?: string; label?: string; status?: string; detail?: string | null }[];
+  branches?: { total?: number; done?: string[]; current?: string | null };
 }
 
 export interface LabJob {

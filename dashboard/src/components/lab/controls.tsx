@@ -11,7 +11,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
-import { LAB_ARMS, LAB_STRATEGIES, armTitle, strategyTitle } from "@/lib/format/lab";
+import { AUTO_SIZES, LAB_ARMS, LAB_STRATEGIES, armTitle, strategyTitle } from "@/lib/format/lab";
 
 const FIELD = "h-control-md rounded-md border border-border-control bg-surface px-md text-body-md text-text";
 const LABEL = "text-label-md text-text";
@@ -128,6 +128,215 @@ export function CreateWorldForm({ disabled }: { disabled: boolean }) {
       </div>
       <Refusal message={refusal} />
     </form>
+  );
+}
+
+/**
+ * One-click start: the button is the screen. A size is already picked; the engine makes the customers, lets them
+ * live through twelve months, runs the seven strategies in parallel worlds and writes what it would pick.
+ * Name, seed and the length of the past are one small step down for whoever wants them — not in the way.
+ */
+export function AutoStartForm({ disabled }: { disabled: boolean }) {
+  const router = useRouter();
+  const [customers, setCustomers] = useState<number>(2000);
+  const [name, setName] = useState("");
+  const [days, setDays] = useState("365");
+  const [seed, setSeed] = useState("7");
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const size = AUTO_SIZES.find((item) => item.customers === customers);
+
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    const [d, s] = [toInt(days), toInt(seed)];
+    if (d === null || s === null) return setRefusal("과거 기간 · seed 는 숫자로 적습니다");
+    setBusy(true);
+    setRefusal(null);
+    // 이름을 비워 두면 ID 대신 읽을 수 있는 이름을 붙인다 — 고른 인원과 기간을 그대로 적은 것이다.
+    const label = name.trim().length > 0 ? name.trim() : `가상 고객 ${size?.people ?? `${customers}명`} · ${d === 365 ? "12개월" : `${d}일`}`;
+    const result = await post("/api/lab/worlds", { auto: true, name: label, customers, warmup_days: d, seed: s });
+    if (!result.ok) {
+      setBusy(false);
+      return setRefusal(result.message);
+    }
+    router.push(`/lab/${String(result.data.world_id)}`);
+  }
+
+  return (
+    <form onSubmit={submit} className="flex flex-col gap-md">
+      {/* `max-w-xl` 은 이 토큰 체계에서 간격 값(xl)이라 쓰지 않는다 — 폭은 rem 으로 적는다 */}
+      <button type="submit" className={`${PRIMARY} h-16 w-full max-w-[36rem] px-xl text-headline-sm`} disabled={busy || disabled}>
+        {busy ? "시작하는 중…" : `자동 실험 시작 — ${size?.people ?? `${customers}명`} · ${size?.time ?? "시간 미측정"}`}
+      </button>
+      <fieldset className="flex flex-wrap items-center gap-sm">
+        <legend className="sr-only">가상 고객 수</legend>
+        <span className={LABEL}>고객 수</span>
+        {AUTO_SIZES.map((item) => {
+          const on = customers === item.customers;
+          return (
+            <label key={item.customers} className={chip(on)}>
+              <input type="radio" name="size" className="sr-only" checked={on} onChange={() => setCustomers(item.customers)} />
+              {item.people}
+              {item.customers === 20000 ? <span className="ml-xs text-body-sm">과제 규모</span> : null}
+            </label>
+          );
+        })}
+        <span className={HELP}>모두 12개월의 생활 기록을 만듭니다.</span>
+      </fieldset>
+      <details className="text-body-sm text-text-secondary">
+        <summary className="cursor-pointer">직접 정하기</summary>
+        <div className="mt-sm grid max-w-[48rem] grid-cols-1 gap-md md:grid-cols-3">
+          <label className="flex flex-col gap-xs">
+            <span className={LABEL}>이름</span>
+            <input className={FIELD} value={name} onChange={(e) => setName(e.target.value)} placeholder="예: 12월 발표용" maxLength={60} />
+          </label>
+          <label className="flex flex-col gap-xs">
+            <span className={LABEL}>과거 기간(일)</span>
+            <input className={FIELD} inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} />
+          </label>
+          <label className="flex flex-col gap-xs">
+            <span className={LABEL}>seed</span>
+            <input className={FIELD} inputMode="numeric" value={seed} onChange={(e) => setSeed(e.target.value)} />
+          </label>
+        </div>
+        <p className={`${HELP} mt-sm`}>seed 는 가상 고객을 만드는 난수의 시작값입니다. 같은 seed · 인원 · 기간이면 같은 고객들이 다시 만들어집니다.</p>
+      </details>
+      <Refusal message={refusal} />
+    </form>
+  );
+}
+
+/**
+ * The decision: one press applies a strategy to the main line, lets the weeks pass and runs the next automatic
+ * experiment. Nothing is decided here — the button sends the step number the decision rests on and the strategy id.
+ */
+export function DecideButton({
+  worldId,
+  from,
+  strategy,
+  label,
+  tone = "primary",
+  disabled,
+}: {
+  worldId: string;
+  from: number;
+  strategy: string | null;
+  label: string;
+  tone?: "primary" | "secondary" | "quiet";
+  disabled: boolean;
+}) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+
+  async function go() {
+    setBusy(true);
+    setRefusal(null);
+    const result = await post(`/api/lab/worlds/${worldId}/steps`, { command: "cycle", from, strategy });
+    setBusy(false);
+    if (!result.ok) return setRefusal(result.message);
+    router.replace(`/lab/${worldId}`);
+    router.refresh();
+  }
+
+  const look =
+    tone === "primary"
+      ? `${PRIMARY} h-control-lg px-xl text-body-md font-semibold`
+      : tone === "secondary"
+        ? "obs-transition inline-flex h-control-lg items-center justify-center rounded-md border border-primary bg-surface px-lg text-label-md text-primary hover:bg-surface-selected disabled:cursor-not-allowed disabled:border-border disabled:text-disabled-text"
+        : "obs-transition inline-flex h-control-sm items-center justify-center rounded-md border border-border-control bg-surface px-md text-body-sm text-text hover:bg-surface-muted disabled:cursor-not-allowed disabled:text-disabled-text";
+  return (
+    <span className="inline-flex flex-col gap-xs">
+      <button type="button" className={look} onClick={go} disabled={busy || disabled}>
+        {busy ? "시작하는 중…" : label}
+      </button>
+      <Refusal message={refusal} />
+    </span>
+  );
+}
+
+/** Runs the standard portfolio at the present time without moving the world — for a world that has no pending decision. */
+export function ExploreButton({ worldId, disabled, label = "지금 자동 실험 돌리기" }: { worldId: string; disabled: boolean; label?: string }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+
+  async function go() {
+    setBusy(true);
+    setRefusal(null);
+    const result = await post(`/api/lab/worlds/${worldId}/steps`, { command: "explore" });
+    setBusy(false);
+    if (!result.ok) return setRefusal(result.message);
+    router.replace(`/lab/${worldId}`);
+    router.refresh();
+  }
+
+  return (
+    <span className="inline-flex flex-col gap-xs">
+      <button type="button" className={`${PRIMARY} h-control-lg px-xl text-body-md font-semibold`} onClick={go} disabled={busy || disabled}>
+        {busy ? "시작하는 중…" : label}
+      </button>
+      <Refusal message={refusal} />
+    </span>
+  );
+}
+
+/**
+ * Asks the briefing agent once, without a click, for the automatic experiment that was just finished — then re-reads
+ * the page until its record shows up. The page renders this only when the key is configured and no briefing exists
+ * for the current step count; `sessionStorage` keeps a reload (or the dev double-mount) from asking twice.
+ */
+export function AutoBrief({ worldId, stepCount }: { worldId: string; stepCount: number }) {
+  const router = useRouter();
+  const [state, setState] = useState<"asking" | "waiting" | "stopped">("asking");
+  const [refusal, setRefusal] = useState<string | null>(null);
+
+  useEffect(() => {
+    const mark = `airoi-brief:${worldId}:${stepCount}`;
+    let alive = true;
+    const run = async () => {
+      let asked = false;
+      try {
+        asked = window.sessionStorage.getItem(mark) !== null;
+        if (!asked) window.sessionStorage.setItem(mark, "1");
+      } catch {
+        asked = false;
+      }
+      if (!asked) {
+        const result = await post(`/api/lab/worlds/${worldId}/agent`, {});
+        if (!alive) return;
+        if (!result.ok) {
+          setRefusal(result.message);
+          return setState("stopped");
+        }
+      }
+      setState("waiting");
+    };
+    void run();
+    const timer = setInterval(() => router.refresh(), 2500);
+    const stop = setTimeout(() => {
+      clearInterval(timer);
+      if (alive) setState("stopped");
+    }, 150000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      clearTimeout(stop);
+    };
+  }, [worldId, stepCount, router]);
+
+  if (state === "stopped") {
+    return (
+      <p className="text-body-sm text-text-secondary">
+        브리핑이 아직 오지 않았습니다{refusal === null ? "" : ` — ${refusal}`}. 아래 「분석 요청」으로 다시 요청할 수 있습니다.
+      </p>
+    );
+  }
+  return (
+    <p className="text-body-md text-text" aria-live="polite">
+      <span className="mr-sm inline-block h-2 w-2 animate-pulse rounded-full bg-primary" aria-hidden="true" />
+      이 결정을 풀어 쓰는 중입니다… 결과는 이미 위에 있습니다 — 브리핑을 기다릴 필요는 없습니다.
+    </p>
   );
 }
 
@@ -457,7 +666,13 @@ export function AgentButton({ worldId, latestIndex, disabled }: { worldId: strin
   return (
     <div className="flex flex-col gap-sm">
       <input className={FIELD} value={question} onChange={(e) => setQuestion(e.target.value)} maxLength={300} placeholder="묻고 싶은 것 (선택) — 예: 예산을 줄이면?" aria-label="에이전트에게 물을 것" />
-      <button type="button" className={PRIMARY} onClick={ask} disabled={disabled || waiting}>
+      {/* 화면의 주 버튼은 「결정」 하나다 — 브리핑 요청은 테두리 버튼으로 둔다. */}
+      <button
+        type="button"
+        className="obs-transition inline-flex h-control-md items-center justify-center rounded-md border border-primary bg-surface px-lg text-label-md text-primary hover:bg-surface-selected disabled:cursor-not-allowed disabled:border-border disabled:text-disabled-text"
+        onClick={ask}
+        disabled={disabled || waiting}
+      >
         {waiting ? "분석하는 중…" : "분석 요청"}
       </button>
       <Refusal message={refusal} />

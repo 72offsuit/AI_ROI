@@ -102,6 +102,36 @@ def world_fixture() -> dict:
     }
 
 
+def explore_step() -> dict:
+    """자동 실험 단계 — 엔진(`lab_auto.explore`)이 쓰는 모양. 대상 목록의 고객 번호 · 파일 이름을 일부러 넣어 둔다."""
+    base = world_fixture()["steps"][1]
+
+    def derived(row, vs_nothing, kept, rate, per_won):
+        return {**row, "vs_no_action": cell(vs_nothing), "saved_customers": cell(kept), "conversion_rate": cell(rate),
+                "return_per_won": cell(per_won) if per_won is not None else cell(None, status="not_run", reason="쓴 마케팅비가 0 이다")}
+
+    rows = [derived(r, v, k, c, w) for r, (v, k, c, w) in zip(base["strategies"][:3], ((0.0, 0, 0.413, None), (503320.0, 20, 0.439, 1.23),
+                                                                                         (1209093.0, 66, 0.499, 9.4)))]
+    scenario = lambda share, inc, n: {**rows[2], "share": share, "budget_krw": 1630960.0 * share, "n_targeted": n,   # noqa: E731
+                                      "incremental_profit": cell(inc), "source": "budget"}
+    return {
+        "index": 3, "kind": "explore", "at": "2025-12-21T00:00:00+09:00", "end": "2026-02-01T00:00:00+09:00", "days": 42,
+        "portfolio": "standard-v1", "conditions": base["conditions"], "prediction": base["prediction"],
+        "prediction_check": base["prediction_check"], "baseline": "S1", "strategies": rows,
+        "decision": {"verdict": "candidate", "pick": "S5", "best": "S5", "runner_up": "S1", "ranking": ["S5", "S1", "S0", "S9"],
+                     "reason": "네 가지 확인을 모두 통과했다", "rule": "후보 = 기존 규칙(S1)과 무처치(S0)를 뺀 전략 중 …",
+                     "baseline": "S1", "cautions": ["한 세계에서 한 번 돌린 결과입니다."], "not_ok": [],
+                     "checks": [{"key": "beats_rule", "label": "기존 규칙보다 더 남겼나", "pass": True, "value": 705773.0, "unit": "krw"},
+                                {"key": "prediction_sound", "label": "예측이 실제와 맞았나", "pass": None, "value": None, "limit": 0.587,
+                                 "unit": "rate", "detail": f"대조하지 못했다 — {LEAK_PATH}"}]},
+        "budget_scenarios": {"status": "ok", "strategy": "S5", "c_rule_krw": 1630960.0,
+                             "rows": [scenario(0.5, 301000.0, 240), scenario(1.0, 705773.0, 481), scenario(2.0, 811000.0, 640)],
+                             "definitions": {"saved_customers": "…"}},
+        "targets": {"status": "ok", "strategy": "S5", "n": 481, "file": "targets-step03.csv",
+                    "preview": [{"customer_id": LEAK_CUSTOMER, "churn_probability": 0.8, "recommended_action": "T3"}]},
+    }
+
+
 GOOD_PROPOSAL = {"command": "compare", "strategies": ["S1", "S5", "RULE"], "days": 42, "budget_krw": None,
                  "arms": ["T4", "T1", "T2", "T3"],
                  "rule": {"min_days_since_last_purchase": 28, "max_days_since_last_purchase": 120,
@@ -253,6 +283,43 @@ class DigestTest(LabAgentCase):
         self.assertEqual(by_id["S4"]["status"], "not_run")
         self.assertNotIn("contribution_profit_krw", by_id["S4"], "실행되지 않은 전략에 값 칸을 만들었다")
         self.assertEqual((advance["applied"]["id"], advance["world_advanced"]), ("S5", True))
+
+    def test_an_automatic_experiment_carries_the_engines_verdict_not_a_new_one(self) -> None:
+        world = world_fixture()
+        world["steps"].append(explore_step())
+        step = agent.build_digest(world)["steps"][3]
+        self.assertEqual((step["kind"], step["automatic"], step["world_advanced"]), ("explore", True, False))
+        decision = step["decision"]
+        self.assertEqual((decision["verdict"], decision["pick"], decision["highest"], decision["runner_up"]), ("candidate", "S5", "S5", "S1"))
+        self.assertEqual(decision["ranking_by_profit_vs_baseline"], ["S5", "S1", "S0"], "엔진에 없는 전략 ID 를 옮겼다")
+        self.assertEqual(decision["checks"][0], {"label": "기존 규칙보다 더 남겼나", "pass": True, "value": 705773.0, "limit": None, "unit": "krw"})
+        self.assertIsNone(decision["checks"][1]["pass"], "판정하지 못한 확인을 통과 · 실패로 바꿨다")
+        by_id = {row["id"]: row for row in step["strategies"]}
+        self.assertEqual(by_id["S5"]["profit_vs_no_action_krw"], {"status": "ok", "value": 1209093.0})
+        self.assertEqual(by_id["S5"]["customers_kept_vs_no_action"], {"status": "ok", "value": 66})
+        self.assertEqual(by_id["S0"]["profit_vs_no_action_per_won_spent"]["status"], "not_run")
+        scenarios = step["budget_scenarios"]
+        self.assertEqual((scenarios["status"], scenarios["strategy"], scenarios["baseline_budget_krw"]), ("ok", "S5", 1630960.0))
+        self.assertEqual([row["budget_share"] for row in scenarios["rows"]], [0.5, 1.0, 2.0])
+        self.assertEqual(scenarios["rows"][0]["incremental_profit_vs_baseline_krw"]["value"], 301000.0)
+        self.assertEqual(step["target_list"], {"strategy": "S5", "n_customers": 481})
+        text = json.dumps(step, ensure_ascii=False)
+        for leak in (LEAK_CUSTOMER, LEAK_PATH, "targets-step03.csv", "preview"):
+            self.assertNotIn(leak, text, f"모델 입력에 {leak} 가 들어갔다")
+        # 직접 실험의 줄에는 자동 실험의 칸을 만들지 않는다
+        self.assertNotIn("profit_vs_no_action_krw", agent.build_digest(world)["steps"][1]["strategies"][0])
+
+    def test_a_verdict_the_engine_does_not_have_is_not_passed_on(self) -> None:
+        self.assertEqual(agent._decision({"verdict": "recommended", "pick": "S5"})["verdict"], "not_run")
+        self.assertIsNone(agent._decision({"verdict": "candidate", "pick": "S9"})["pick"])
+        self.assertIsNone(agent._decision(None))
+        failed = agent._budget_scenarios({"status": "not_run", "reason": f"{LEAK_PATH} 가 없다"})
+        self.assertEqual(failed["status"], "not_run")
+        self.assertNotIn(LEAK_PATH, failed["reason"])
+
+    def test_the_prompt_says_the_verdict_is_the_engines(self) -> None:
+        for phrase in ("자동 실험", "바꾸지 않고 풀어 설명", "「적용 권장」이 아닙니다", "표준 묶음에 없는 것"):
+            self.assertIn(phrase, agent.SYSTEM_PROMPT)
 
     def test_a_missing_value_stays_missing_with_its_reason(self) -> None:
         advance = agent.build_digest(world_fixture())["steps"][2]
