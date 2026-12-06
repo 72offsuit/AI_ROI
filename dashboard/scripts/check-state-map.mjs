@@ -853,6 +853,14 @@ ok("later cycle: sidebar has no disabled group and no 「이후 사이클」", (
   }
   assert.ok(sidebar.includes("SPRINT_ROUTES.map("), "사이드바가 스프린트 결과 화면 목록을 그리지 않는다");
 });
+ok("verdict banner: a code with two possible causes names neither and links to both screens (#352)", () => {
+  const banner = codeOnly("../src/components/VerdictBanner.tsx");
+  const entry = banner.slice(banner.indexOf("CHECKS_NOT_RUN: {"), banner.indexOf("SINK_EMPTY: {"));
+  assert.ok(!/text: "[^"]*(데이터 품질|봉인)[^"]*"/.test(entry), "CHECKS_NOT_RUN 의 문구가 원인 하나를 단정한다 — 원인은 headline_detail 이 말한다");
+  assert.ok(entry.includes('href: "/quality"') && entry.includes('href: "/freeze"'), "CHECKS_NOT_RUN 이 두 화면(품질 · 봉인)으로 모두 이어지지 않는다");
+  assert.ok(entry.includes("통과로 볼 수 없습니다"), "미실행을 통과와 구분하는 문장이 빠졌다");
+  assert.ok(banner.includes("{verdict.headline_detail}"), "판정의 근거 문장을 그리지 않는다");
+});
 ok("later cycle: overview notice, verdict banner, triggers and action lines say what is there now", () => {
   for (const rel of [
     "../src/components/ProvenanceBar.tsx",
