@@ -19,9 +19,10 @@ import {
   EM_DASH,
   NOT_RUN_TEXT,
   PENDING_CONTRACT_TEXT,
+  actionFor,
   formatMetricValue,
 } from "../src/lib/format/metric.ts";
-import { fmtPp, fmtSigned, outcomeName } from "../src/lib/format/sprint.ts";
+import { fmtId, fmtPp, fmtSigned, outcomeName } from "../src/lib/format/sprint.ts";
 import { readFileSync } from "node:fs";
 
 import {
@@ -199,6 +200,19 @@ ok("missing outcome -> null label, never 이탈률", () => {
   for (const n of [undefined, null, "", "  ", 0, {}]) {
     assert.deepEqual(outcomeName(n, 42), { label: null, kind: "missing" });
   }
+});
+
+/* ── Identifiers are not quantities (2026-12-06) ── seed 20260910 was shown as "20,260,910". */
+ok("fmtId: a seed prints as digits only, never with a thousands separator", () => {
+  assert.equal(fmtId(20260910), "20260910");
+  assert.equal(fmtId(42), "42");
+  assert.equal(fmtId(0), "0");
+  for (const v of [null, undefined, "20260910", 1.5, NaN, Infinity]) assert.equal(fmtId(v), null, String(v));
+});
+ok("fmtId: the overview's seed cell uses fmtId, not fmtInt (wiring)", () => {
+  const page = readFileSync(new URL("../src/app/(sprint)/sprint/page.tsx", import.meta.url), "utf8");
+  assert.ok(page.includes("fmtId(meta.artifact.seed)"), "개요의 seed 칸이 fmtId 를 쓰지 않는다");
+  assert.ok(!page.includes("fmtInt(meta.artifact.seed)"), "개요의 seed 칸이 천 단위 쉼표로 찍힌다");
 });
 
 /* ── Seal wording of the sprint screens (2026-12-05) ────────────────────────
@@ -697,6 +711,42 @@ ok("customers page joins through runSupplement, on one pinned folder (wiring)", 
   assert.equal((code.match(/load(?:SegmentRows|CateRows)\(/g) ?? []).length, 2);
   const loader = readFileSync(new URL("../src/lib/artifacts/sprint.ts", import.meta.url), "utf8");
   assert.ok(loader.includes("runMetaVerdict("), "loadSprint 가 runMetaVerdict 를 쓰지 않는다 — 위 시험의 viaLoader 와 어긋난다");
+});
+
+/* ── No "later cycle" on screen (2026-12-06) ────────────────────────────────
+ * The project ends with the 12/10 presentation. The sidebar once listed a disabled
+ * 「결과 화면군 · 이후 사이클」 group and the observability screens said the models were
+ * for a later cycle while the sprint screens showed them. These pin that no user-facing
+ * text says so again. Comments are stripped first — history in comments is fine. */
+const LATER_WORDS = ["이후 사이클", "다음 사이클", "시뮬레이터 미구현"];
+function codeOnly(rel) {
+  return readFileSync(new URL(rel, import.meta.url), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\{\/\*[\s\S]*?\*\/\}/g, "")
+    .replace(/^\s*\/\/.*$/gm, "");
+}
+ok("later cycle: sidebar has no disabled group and no 「이후 사이클」", () => {
+  const sidebar = codeOnly("../src/components/Sidebar.tsx");
+  for (const word of [...LATER_WORDS, "결과 화면군", "aria-disabled"]) {
+    assert.ok(!sidebar.includes(word), `사이드바에 「${word}」 가 남아 있다`);
+  }
+  assert.ok(sidebar.includes("SPRINT_ROUTES.map("), "사이드바가 스프린트 결과 화면 목록을 그리지 않는다");
+});
+ok("later cycle: overview notice, verdict banner, triggers and action lines say what is there now", () => {
+  for (const rel of [
+    "../src/components/ProvenanceBar.tsx",
+    "../src/components/VerdictBanner.tsx",
+    "../src/app/(observability)/triggers/page.tsx",
+    "../src/lib/format/metric.ts",
+  ]) {
+    const code = codeOnly(rel);
+    for (const word of LATER_WORDS) assert.ok(!code.includes(word), `${rel} 의 화면 문구에 「${word}」 가 남아 있다`);
+  }
+  for (const code of ["NEEDS_MODEL_OUTPUT", "NEEDS_TWO_STRATEGIES"]) {
+    const line = actionFor(code);
+    assert.match(line, /^조치: /); // V-8 — 빈칸이 아니다
+    assert.match(line, /스프린트 결과/, `${code} 조치 줄이 결과가 있는 화면을 가리키지 않는다: ${line}`);
+  }
 });
 
 console.log(`\n${passed} assertions passed.`);

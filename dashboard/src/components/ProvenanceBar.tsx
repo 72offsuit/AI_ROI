@@ -81,17 +81,22 @@ export function RefreshLink({ route }: { route: string }) {
   );
 }
 
-/** Cycle notice — states that today's mostly-uncomputable screen is the correct state. */
+/**
+ * How to read the observability screens. It once said "커머스 이벤트 0건 · 시뮬레이터 미구현 ·
+ * 결과 화면군은 이후 사이클" — true in the C1 cycle, false since (2026-12-06). It now states only
+ * what holds for any publication: what these screens read, what 계산 불가 means here, and where
+ * the model · strategy results are.
+ */
 export function CycleNotice() {
   return (
     <section
-      aria-label="현재 사이클 기대 상태"
+      aria-label="관측 화면 읽는 법"
       className="rounded-lg bg-(--obs-unconnected-surface) px-base py-md text-(--obs-unconnected-ink)"
     >
-      <p className="text-label-md">C1 관측 사이클 — 계산 불가 지표가 많은 것이 정상입니다.</p>
+      <p className="text-label-md">관측 화면은 측정 계층 게시물(index.json)만 읽습니다.</p>
       <p className="mt-xs text-body-sm">
-        커머스 이벤트 0건(Ecommerce #28 미착수) · 시뮬레이터 미구현 · 결과 화면군은 이후
-        사이클입니다.
+        계산 불가로 표시된 지표는 이 게시물에 값이 없다는 뜻이고, 이유는 칸마다 적혀 있습니다. 모델 ·
+        전략 결과는 사이드바의 「스프린트 결과」 화면에 있습니다.
       </p>
     </section>
   );
