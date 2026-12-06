@@ -11,15 +11,18 @@
  * only `@/…` imports in the modules under test are type-only, so they erase cleanly.
  */
 import assert from "node:assert/strict";
+// Seal wording of the sprint screens — its own module, so it is imported on its own line.
+import { SPRINT_GROUP_CAPTION, sealNotice } from "../src/lib/format/sprint-seal.ts";
 
 import { deriveCheckState, deriveMetricState } from "../src/lib/format/state.ts";
 import {
   EM_DASH,
   NOT_RUN_TEXT,
   PENDING_CONTRACT_TEXT,
+  actionFor,
   formatMetricValue,
 } from "../src/lib/format/metric.ts";
-import { fmtPp, fmtSigned, outcomeName } from "../src/lib/format/sprint.ts";
+import { fmtId, fmtPp, fmtSigned, outcomeName } from "../src/lib/format/sprint.ts";
 import { readFileSync } from "node:fs";
 
 import {
@@ -206,6 +209,105 @@ ok("unknown outcome -> shown as written, flagged", () => {
 ok("missing outcome -> null label, never 이탈률", () => {
   for (const n of [undefined, null, "", "  ", 0, {}]) {
     assert.deepEqual(outcomeName(n, 42), { label: null, kind: "missing" });
+  }
+});
+
+/* ── Identifiers are not quantities (2026-12-06) ── seed 20260910 was shown as "20,260,910". */
+ok("fmtId: a seed prints as digits only, never with a thousands separator", () => {
+  assert.equal(fmtId(20260910), "20260910");
+  assert.equal(fmtId(42), "42");
+  assert.equal(fmtId(0), "0");
+  for (const v of [null, undefined, "20260910", 1.5, NaN, Infinity]) assert.equal(fmtId(v), null, String(v));
+});
+ok("fmtId: the overview's seed cell uses fmtId, not fmtInt (wiring)", () => {
+  const page = readFileSync(new URL("../src/app/(sprint)/sprint/page.tsx", import.meta.url), "utf8");
+  assert.ok(page.includes("fmtId(meta.artifact.seed)"), "개요의 seed 칸이 fmtId 를 쓰지 않는다");
+  assert.ok(!page.includes("fmtInt(meta.artifact.seed)"), "개요의 seed 칸이 천 단위 쉼표로 찍힌다");
+});
+
+/* ── Seal wording of the sprint screens (2026-12-05) ────────────────────────
+ * `sealed` is a constant the run loop writes into every sprint result file (`_header` → false).
+ * The screens once read it as "봉인 전 · 잠정 결과 … 파라미터·라벨 정의가 확정되기 전의 잠정 값이며,
+ * 최종 성능 주장에 쓰지 않습니다" — claims the file cannot support, and false for the final
+ * evaluation run. These pin what is said now: no seal verdict in this record, still in the warning
+ * tone, and nothing more. */
+
+/** Words the seal display must never use again: each is a claim about the run the file cannot back. */
+const SEAL_OVERCLAIMS = ["잠정", "봉인 전", "확정되기 전", "확정 전", "최종 성능 주장", "주장에 쓰지"];
+function assertNoOverclaim(text) {
+  for (const word of SEAL_OVERCLAIMS) assert.ok(!text.includes(word), `봉인 표시에 「${word}」 가 남아 있다: ${text}`);
+}
+function sealText(n) {
+  return [n.chip.label, ...(n.note === null ? [] : [n.note.label, ...n.note.lines])].join("\n");
+}
+
+ok("seal: sealed:false (results) -> no verdict recorded, read as observations, warning tone kept", () => {
+  const n = sealNotice(false, "results");
+  assert.deepEqual(n.chip, { state: "provisional", label: "봉인 판정 기록 없음 · sealed:false — 관찰 결과" });
+  assert.equal(n.note.state, "provisional"); // 판정이 없다는 사실은 계속 경고 톤으로 보인다
+  assert.equal(n.note.label, "봉인 판정 기록 없음 · sealed:false");
+  assert.match(n.note.lines[0], /봉인\(GATE\) 판정이 없습니다\(sealed:false\)/);
+  assert.match(n.note.lines[0], /관찰한 결과/);
+  assert.match(n.note.lines[1], /적혀 있지 않아, 이 화면은 그 상태를 적지 않습니다/);
+  assertNoOverclaim(sealText(n));
+});
+ok("seal: sealed:false (mock) -> no verdict recorded, not called an observation", () => {
+  const n = sealNotice(false, "mock");
+  assert.deepEqual(n.chip, { state: "provisional", label: "봉인 판정 기록 없음 · sealed:false" });
+  assert.ok(!sealText(n).includes("관찰"), "목업을 관찰 결과라 부른다");
+  assert.match(n.note.lines.join(" "), /목업/);
+  assertNoOverclaim(sealText(n));
+});
+ok("seal: only a literal true is sealed — no note", () => {
+  for (const source of ["results", "mock"]) {
+    assert.deepEqual(sealNotice(true, source), { chip: { state: "ok", label: "봉인됨 · sealed:true" }, note: null });
+  }
+});
+ok("seal: a value that is not a boolean -> unstated, never sealed and never 'sealed:false'", () => {
+  for (const v of [undefined, null, "true", "false", 1, 0, {}, []]) {
+    const n = sealNotice(v, "results");
+    assert.equal(n.chip.state, "provisional");
+    assert.match(n.chip.label, /sealed 표기 없음/);
+    assert.ok(!sealText(n).includes("sealed:false"), `${JSON.stringify(v)} 을 sealed:false 로 적는다`);
+    assert.ok(n.note !== null);
+    assertNoOverclaim(sealText(n));
+  }
+});
+ok("seal: sidebar caption names no run's status, no source and makes no overclaim", () => {
+  assert.equal(SPRINT_GROUP_CAPTION, "sprint-v0 · 실행 화면 — 봉인 여부는 화면 머리에");
+  assertNoOverclaim(SPRINT_GROUP_CAPTION);
+  assert.ok(!SPRINT_GROUP_CAPTION.includes("sealed:"), "파일을 읽지 않는 사이드바가 sealed 값을 적는다");
+  // 사이드바는 결과 · 목업 어느 쪽에서도 같은 글자를 낸다 — 출처를 말하는 낱말을 쓰지 않는다 (#367 리뷰)
+  for (const word of ["관찰", "목업", "실측", "결과"]) {
+    assert.ok(!SPRINT_GROUP_CAPTION.includes(word), `출처를 모르는 사이드바가 「${word}」 라고 적는다`);
+  }
+});
+/* #367 review: in mock mode the sidebar said "관찰 결과" next to the badge "목업 — 실제 실행 결과가
+ * 아닙니다". What one mock screen shows is checked together — sidebar caption + mock badge + the
+ * header chip and overview note built from that set's own `run_meta` — for both hand-made sets. */
+const MOCK_BADGE_TEXT = "목업 — 실제 실행 결과가 아닙니다"; // StateChip.tsx MockBadge
+ok("seal: both mock sets — sidebar, badge, chip and note never call hand-made values observations", () => {
+  const badge = readFileSync(new URL("../src/components/StateChip.tsx", import.meta.url), "utf8");
+  assert.ok(badge.includes(MOCK_BADGE_TEXT), "MockBadge 문구가 바뀌었다 — 이 검사의 기준을 같이 고칠 것");
+  for (const set of ["sprint-v0", "sprint-v0-loaded"]) {
+    const meta = JSON.parse(readFileSync(new URL(`../fixtures/${set}/run_meta.json`, import.meta.url), "utf8"));
+    const screen = [SPRINT_GROUP_CAPTION, MOCK_BADGE_TEXT, sealText(sealNotice(meta.sealed, "mock"))].join("\n");
+    assert.ok(!screen.includes("관찰"), `${set} 목업 화면이 손으로 만든 값을 관찰 결과라 부른다: ${screen}`);
+    assertNoOverclaim(screen);
+  }
+});
+ok("seal: header chip, overview note and sidebar take their words from sprint-seal.ts (wiring)", () => {
+  const read = (rel) =>
+    readFileSync(new URL(rel, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  const frame = read("../src/components/sprint/SprintFrame.tsx");
+  const overview = read("../src/app/(sprint)/sprint/page.tsx");
+  const sidebar = read("../src/components/Sidebar.tsx");
+  assert.ok(frame.includes("sealNotice("), "SprintHeader 가 sealNotice 를 부르지 않는다");
+  assert.ok(overview.includes("sealNotice("), "개요 화면이 sealNotice 를 부르지 않는다");
+  assert.ok(sidebar.includes("{SPRINT_GROUP_CAPTION}"), "사이드바가 SPRINT_GROUP_CAPTION 을 쓰지 않는다");
+  for (const [name, code] of [["SprintFrame.tsx", frame], ["sprint/page.tsx", overview], ["Sidebar.tsx", sidebar]]) {
+    assert.ok(!/\.sealed\s*\?/.test(code) && !/!\s*header\.sealed/.test(code), `${name} 가 sealed 를 화면에서 직접 판정한다`);
+    assertNoOverclaim(code);
   }
 });
 
@@ -688,6 +790,42 @@ ok("cohort: both mock sets carry the file for their own run, and the screen is w
   assert.ok(routes.includes('"/sprint/cohort"'), "사이드바 경로 목록에 코호트 화면이 없다");
   const loader = readFileSync(new URL("../src/lib/artifacts/sprint.ts", import.meta.url), "utf8");
   assert.match(loader, /"cohort_journey",\n\]\);/, "cohort_journey 가 run_id 대조 대상(RUN_FILES)이 아니다");
+});
+
+/* ── No "later cycle" on screen (2026-12-06) ────────────────────────────────
+ * The project ends with the 12/10 presentation. The sidebar once listed a disabled
+ * 「결과 화면군 · 이후 사이클」 group and the observability screens said the models were
+ * for a later cycle while the sprint screens showed them. These pin that no user-facing
+ * text says so again. Comments are stripped first — history in comments is fine. */
+const LATER_WORDS = ["이후 사이클", "다음 사이클", "시뮬레이터 미구현"];
+function codeOnly(rel) {
+  return readFileSync(new URL(rel, import.meta.url), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\{\/\*[\s\S]*?\*\/\}/g, "")
+    .replace(/^\s*\/\/.*$/gm, "");
+}
+ok("later cycle: sidebar has no disabled group and no 「이후 사이클」", () => {
+  const sidebar = codeOnly("../src/components/Sidebar.tsx");
+  for (const word of [...LATER_WORDS, "결과 화면군", "aria-disabled"]) {
+    assert.ok(!sidebar.includes(word), `사이드바에 「${word}」 가 남아 있다`);
+  }
+  assert.ok(sidebar.includes("SPRINT_ROUTES.map("), "사이드바가 스프린트 결과 화면 목록을 그리지 않는다");
+});
+ok("later cycle: overview notice, verdict banner, triggers and action lines say what is there now", () => {
+  for (const rel of [
+    "../src/components/ProvenanceBar.tsx",
+    "../src/components/VerdictBanner.tsx",
+    "../src/app/(observability)/triggers/page.tsx",
+    "../src/lib/format/metric.ts",
+  ]) {
+    const code = codeOnly(rel);
+    for (const word of LATER_WORDS) assert.ok(!code.includes(word), `${rel} 의 화면 문구에 「${word}」 가 남아 있다`);
+  }
+  for (const code of ["NEEDS_MODEL_OUTPUT", "NEEDS_TWO_STRATEGIES"]) {
+    const line = actionFor(code);
+    assert.match(line, /^조치: /); // V-8 — 빈칸이 아니다
+    assert.match(line, /스프린트 결과/, `${code} 조치 줄이 결과가 있는 화면을 가리키지 않는다: ${line}`);
+  }
 });
 
 console.log(`\n${passed} assertions passed.`);

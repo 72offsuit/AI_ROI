@@ -208,9 +208,9 @@ export function actionFor(reasonCode: ReasonCode | undefined): string {
     case "NO_SOURCE_EVENT":
       return "조치: 이벤트 연결 — Ecommerce_Service #28 (이벤트 기록 미구현)";
     case "NEEDS_TWO_STRATEGIES":
-      return "조치: 없음 — 비교 전략 2종은 이후 사이클 범위입니다";
+      return "조치: 없음 — 측정 계층 게시물 범위 밖 · 전략 비교는 「스프린트 결과 › 전략·ROI」 화면";
     case "NEEDS_MODEL_OUTPUT":
-      return "조치: 없음 — 모델 산출물은 이후 사이클 범위입니다";
+      return "조치: 없음 — 측정 계층 게시물 범위 밖 · 모델 결과는 「스프린트 결과」 화면";
     case "PRECONDITION_MISSING":
       return "조치: 선행 산출물 게시 후 재확인";
     case "PARAM_UNCONFIRMED":
