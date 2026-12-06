@@ -26,7 +26,15 @@ import { StateChip } from "./StateChip";
  * is kept here even while the schema still lists seven codes: an index.json that never
  * emits it never reaches this branch, and the day it does the screen is already right.
  */
-const HEADLINE: Record<HeadlineCode, { state: VisualState; text: string; route?: string }> = {
+interface Headline {
+  state: VisualState;
+  text: string;
+  route?: string;
+  /** More than one screen can hold the cause — each gets its own named link instead of one generic one. */
+  routes?: { href: string; label: string }[];
+}
+
+const HEADLINE: Record<HeadlineCode, Headline> = {
   CONTRACT_VIOLATION: {
     state: "violation",
     text: "계약 위반 — 게시물이 기준을 누락했습니다",
@@ -38,10 +46,16 @@ const HEADLINE: Record<HeadlineCode, { state: VisualState; text: string; route?:
     route: "/freeze",
   },
   REJECTED_EVENTS: { state: "violation", text: "거부된 이벤트가 있습니다", route: "/rejections" },
+  // The publisher emits this code for two different causes — a data quality check that did not run, or a
+  // freeze verification that did not run (#352). The screen cannot tell which from the code, and must not guess:
+  // the wording names neither, `headline_detail` below says which, and both screens are one click away.
   CHECKS_NOT_RUN: {
     state: "not_run",
-    text: "데이터 품질 검사 미실행 — 통과로 볼 수 없습니다",
-    route: "/quality",
+    text: "실행하지 못한 확인이 있습니다 — 통과로 볼 수 없습니다",
+    routes: [
+      { href: "/quality", label: "데이터 품질 검사 보기" },
+      { href: "/freeze", label: "봉인 대조 보기" },
+    ],
   },
   SINK_EMPTY: {
     // info, not warning: an empty sink is today's expected state (F-3).
@@ -77,6 +91,12 @@ export function VerdictBanner({ verdict }: { verdict: Verdict }) {
           route: undefined,
         }
       : headline;
+  const links: { href: string; label: string }[] =
+    "routes" in resolved && Array.isArray(resolved.routes)
+      ? resolved.routes
+      : resolved.route === undefined
+        ? []
+        : [{ href: resolved.route, label: "해당 화면으로 이동" }];
 
   return (
     <section
@@ -87,10 +107,14 @@ export function VerdictBanner({ verdict }: { verdict: Verdict }) {
         <div className="flex flex-wrap items-center gap-sm">
           <StateChip state={resolved.state} label={resolved.text} />
         </div>
-        {resolved.route === undefined ? null : (
-          <Link href={resolved.route} className="text-label-md text-primary underline">
-            해당 화면으로 이동
-          </Link>
+        {links.length === 0 ? null : (
+          <span className="flex flex-wrap items-center gap-md">
+            {links.map((link) => (
+              <Link key={link.href} href={link.href} className="text-label-md text-primary underline">
+                {link.label}
+              </Link>
+            ))}
+          </span>
         )}
       </div>
 
