@@ -659,8 +659,13 @@ def cmd_compare(args: argparse.Namespace) -> str:
     return args.world
 
 
-def cmd_advance(args: argparse.Namespace, outer: Job | None = None) -> str:
-    """본선의 시간을 보낸다. ``outer`` 는 일정 실행(`schedule`)이 넘기는 진행 기록이다 — 있으면 이 단계가 끝내지 않는다."""
+def cmd_advance(args: argparse.Namespace, outer: Job | None = None, before_apply: Any = None, before_save: Any = None) -> str:
+    """본선의 시간을 보낸다. ``outer`` 는 일정 실행(`schedule`)이 넘기는 진행 기록이다 — 있으면 이 단계가 끝내지 않는다.
+
+    ``before_apply(applied, point)`` 는 배정을 만든 뒤 · 본선에 적용하기 **전** 에 불린다 — 여기서 예외를 올리면 아무것도
+    적용되지 않는다(자동 실험의 결정이 그 실험과 같은 조건인지 확인하는 자리). ``before_save(world, step)`` 는 새 단계를
+    세계 기록에 붙인 뒤 · 쓰기 **전** 에 불린다 — 단계와 함께 한 번에 저장할 것(결정의 출처 · 장부)을 여기서 붙인다.
+    """
     if not (1 <= args.days <= MAX_STEP_DAYS):
         raise LabError(f"진행 기간은 1 ~ {MAX_STEP_DAYS} 일 사이로 고른다")
     conditions = parse_conditions(args, single=True) if args.strategy else None
@@ -683,6 +688,8 @@ def cmd_advance(args: argparse.Namespace, outer: Job | None = None) -> str:
             applied = {**strategy_entry(strategy, assignments, point["costs"]),
                        "conditions": {**conditions, "budget": point["budget"]}, "models": point["models"]}
             prediction = point["prediction"]
+            if before_apply is not None:
+                before_apply(applied, point)
             if assignments:
                 job.stage(f"{strategy} 적용 — {len(assignments):,}명")
                 sim.apply_treatment(assignments)
@@ -695,12 +702,15 @@ def cmd_advance(args: argparse.Namespace, outer: Job | None = None) -> str:
         state_id = sim.save_state()
         world["timeline"]["now"] = iso(summary.end)
         world["state"].update(state_id=state_id, main_run_id=summary.run_id)
-        world["steps"].append({
+        step = {
             "index": len(world["steps"]), "kind": "advance", "at": iso(at), "end": iso(summary.end), "days": args.days,
             "note": args.note or None, "applied": applied, "prediction": prediction, "event_count": summary.event_count,
             "metrics": metrics, "world_advanced": True, "measure": MEASURE_NOTE, "created_at": now_iso(),
             "seconds": round(time.time() - t0, 1),
-        })
+        }
+        world["steps"].append(step)
+        if before_save is not None:
+            before_save(world, step)          # 단계와 같은 쓰기에 실려야 하는 것 — 따로 쓰면 한쪽만 남을 수 있다
         write_json(world_dir(args.world) / "world.json", world)
         if outer is None:
             job.finish("done")
@@ -818,7 +828,7 @@ def build_parser() -> argparse.ArgumentParser:
     auto.add_argument("--models", help="저장 모델 폴더(models/<run_id>). 기본: AIROI_LAB_MODELS")
     auto.add_argument("--days", type=int, default=rs.LABEL_WINDOW_DAYS)
 
-    explore = sub.add_parser("explore", help="지금 시점에서 표준 묶음을 돌고 권고를 낸다(본선은 그대로)")
+    explore = sub.add_parser("explore", help="지금 시점에서 표준 묶음을 돌고 판정을 낸다(본선은 그대로)")
     explore.add_argument("--world", required=True)
     explore.add_argument("--days", type=int, default=rs.LABEL_WINDOW_DAYS)
 
@@ -826,7 +836,8 @@ def build_parser() -> argparse.ArgumentParser:
     cycle.add_argument("--world", required=True)
     cycle.add_argument("--from-step", type=int, required=True, help="결정의 근거가 된 자동 실험 단계 번호")
     cycle.add_argument("--strategy", help="적용할 전략(S1 ~ S6). 비우거나 S0 이면 처치 없이 진행")
-    cycle.add_argument("--days", type=int, default=rs.LABEL_WINDOW_DAYS)
+    cycle.add_argument("--days", type=int, default=None,
+                       help="적지 않는다 — 기간은 그 자동 실험의 기록에서 온다. 적으면 그 기간과 같은지만 확인한다")
     return parser
 
 

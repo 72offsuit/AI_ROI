@@ -12,7 +12,7 @@
  * or recomputes. The verdict is the engine's, by a rule fixed before the results (`decision.rule`); the strongest
  * word it has is 적용 후보 — one run of one world is not a recommendation to ship, and the screen says so.
  */
-import type { LabDecisionCheck, LabJob, LabLedger, LabMetric, LabStep, LabStrategyRow } from "@/lib/artifacts/lab-types";
+import type { LabDecided, LabDecisionCheck, LabJob, LabLedger, LabMetric, LabStep, LabStrategyRow } from "@/lib/artifacts/lab-types";
 import { armTitle, jobNotice, phaseWord, strategyPlain, strategyTitle, strategyWho, verdictMark, verdictWords } from "@/lib/format/lab";
 import { fmtDec, fmtInt, fmtKrw, fmtPct, fmtSeconds, fmtStamp, isNum } from "@/lib/format/sprint";
 import { StateChip } from "@/components/StateChip";
@@ -485,33 +485,46 @@ export function LedgerStrip({ ledger }: { ledger: LabLedger | null | undefined }
         <span aria-hidden="true" className="text-text-secondary">·</span>
         <span>아무것도 하지 않을 때보다 <span className="text-label-md"><Val text={fmtKrw(okValue(nothing), true)} /></span></span>
       </p>
-      {okValue(rule) === null && rule?.reason ? <p className="text-body-sm text-text-secondary">{rule.reason}</p> : null}
+      {okValue(rule) === null && rule?.reason ? <p className="text-body-sm text-text">기존 규칙 대비 합계 — {rule.reason}</p> : null}
+      {okValue(nothing) === null && nothing?.reason && nothing.reason !== rule?.reason ? <p className="text-body-sm text-text">아무것도 하지 않을 때 대비 합계 — {nothing.reason}</p> : null}
       <p className="text-body-sm text-text-secondary"><Txt text={ledger.basis} /></p>
     </section>
   );
 }
 
-/** One automatic experiment as one line of the decision log — when, what was applied, and what that experiment measured. */
-export function DecisionLogLine({ step, applied }: { step: LabStep; applied: LabStep | null }) {
+/**
+ * One automatic experiment as one line of the decision log — when, what was applied, and what that experiment measured.
+ * `entry` is the ledger's line for the applied step (re-derived by the engine from the step records); a decision applied
+ * under other conditions than its experiment, or one that could not be checked, says so instead of being called the same.
+ */
+export function DecisionLogLine({ step, applied, entry }: { step: LabStep; applied: LabStep | null; entry: LabDecided | null }) {
   const pick = step.decision?.pick ?? null;
-  const decided = applied?.decided;
+  const decided = entry ?? applied?.decided ?? null;
   const took = decided?.applied ?? applied?.applied?.id ?? null;
   const shown = applied === null ? pick : took;
   const row = (step.strategies ?? []).find((r) => r.id === shown);
+  const verified = decided?.conditions?.verified;
   return (
     <li className="flex flex-wrap items-center gap-x-md gap-y-xs border-t border-border py-sm text-body-sm text-text first:border-t-0">
       <span className="whitespace-nowrap text-label-md">
         <Txt text={fmtStamp(step.at)} />{applied === null ? null : <> ~ <Txt text={fmtStamp(applied.end)} /></>}
       </span>
-      <span>{typeof shown === "string" && shown.length > 0 ? strategyTitle(shown) : "보내지 않고 진행"}{applied === null ? "" : " 적용"}</span>
+      <span>{typeof shown === "string" && shown.length > 0 && shown !== "S0" ? strategyTitle(shown) : shown === "S0" ? "S0 · 보내지 않고 진행" : "선택 없음"}{applied === null ? "" : " 적용"}</span>
       <span className="whitespace-nowrap text-text-secondary">기존 규칙보다 <Val text={fmtKrw(okValue(row?.incremental_profit), true)} /></span>
       {applied === null ? (
         <StateChip state="provisional" label="결정 대기" />
       ) : decided?.followed === false ? (
         <span className="text-text-secondary">엔진이 고른 것은 {typeof pick === "string" ? strategyTitle(pick) : "없음"}</span>
       ) : null}
-      {decided?.realized?.matches_experiment === false ? <StateChip state="violation" label="적용 결과가 실험에서 잰 값과 다름" /> : null}
-      {decided?.realized?.matches_experiment === true ? <span className="text-text-secondary">· 적용 결과는 실험에서 잰 값과 같음</span> : null}
+      {applied === null || decided === null ? null : verified === false ? (
+        <span className="flex flex-wrap items-center gap-xs"><StateChip state="violation" label="그 실험과 다른 조건으로 적용됨" /> <Txt text={decided.conditions?.reason} /></span>
+      ) : verified !== true ? (
+        <span className="flex flex-wrap items-center gap-xs"><StateChip state="not_run" label="적용 조건을 대조하지 못함" /> <Txt text={decided.conditions?.reason} /></span>
+      ) : decided.realized?.matches_experiment === false ? (
+        <StateChip state="violation" label="적용 결과가 실험에서 잰 값과 다름" />
+      ) : decided.realized?.matches_experiment === true ? (
+        <span className="text-text-secondary">· 적용 결과는 실험에서 잰 값과 같음</span>
+      ) : null}
     </li>
   );
 }

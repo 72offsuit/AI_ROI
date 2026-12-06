@@ -194,6 +194,25 @@ export function jobNotice(job: LabJob | null | undefined): JobNotice | null {
     lines.push("같은 조건으로 다시 실행할 수 있습니다.");
     return { tone: "failed", title: "전략 비교가 실패했습니다", lines };
   }
+  if (progress?.kind === "auto") {
+    const applied = typeof progress.applied === "object" && progress.applied !== null ? progress.applied : null;
+    const removed = count(progress.cleanup?.removed);
+    if (applied !== null && count(applied.step) !== null) {
+      // 결정의 적용은 끝나 단계로 남았고, 그 뒤의 자동 실험만 실패했다 — 「남지 않았다」고 말하면 거짓이다.
+      const what = typeof applied.strategy === "string" && applied.strategy !== "S0" ? strategyTitle(applied.strategy) : "보내지 않고 진행";
+      const out = [
+        `고른 방법의 적용은 끝나 단계 ${applied.step} 로 남았습니다 — ${what} · ${fmtStamp(applied.at) ?? "미표기"} ~ ${fmtStamp(applied.end) ?? "미표기"}. 세계의 지금은 ${fmtStamp(applied.end) ?? "미표기"} 입니다.`,
+        `그 뒤의 자동 실험이 실패했습니다: ${error}`,
+      ];
+      if (removed !== null && removed > 0) out.push(`실패한 실험이 만든 분기 ${removed}개는 지웠습니다.`);
+      out.push("적용을 다시 할 필요는 없습니다. 지금 시점에서 자동 실험만 다시 돌릴 수 있습니다.");
+      return { tone: "failed", title: "적용은 끝났고, 다음 자동 실험이 실패했습니다", lines: out };
+    }
+    lines.push("자동 실험은 일곱 방법이 전부 끝나야 단계로 남습니다 — 이번 실험은 기록에 남지 않았고, 세계의 시간도 그대로입니다.");
+    if (removed !== null && removed > 0) lines.push(`이번 시도가 만든 분기 ${removed}개는 지웠습니다.`);
+    lines.push("다시 실행할 수 있습니다.");
+    return { tone: "failed", title: "자동 실험이 실패했습니다", lines };
+  }
   lines.push("이 명령은 단계로 남지 않았습니다. 조건을 바꿔 다시 실행할 수 있습니다.");
   return { tone: "failed", title: "마지막 명령이 실패했습니다", lines };
 }

@@ -217,10 +217,61 @@ def decide(rows: list[dict[str, Any]], check: Mapping[str, Any], budget: Mapping
 
 
 # ── 결정 장부 ───────────────────────────────────────────────────────────────
+def _same_number(a: Any, b: Any) -> bool | None:
+    if a is None or b is None or isinstance(a, bool) or isinstance(b, bool):
+        return None
+    try:
+        return abs(float(a) - float(b)) < 0.5
+    except (TypeError, ValueError):
+        return None
+
+
+def applied_as_measured(source: Mapping[str, Any], advance: Mapping[str, Any], strategy: str | None) -> dict[str, Any]:
+    """적용이 그 자동 실험과 **같은 조건** 이었나 — 기간 · 예측 모델 · 예산 상한 · 쿠폰 비용 가정 · 고를 수 있는 처치 · 배정.
+
+    ``verified`` 는 True(전부 같다) · False(다른 것이 있다) · None(기록이 없어 대조하지 못했다). 금액이 같다는 것만으로는
+    같은 실험이었다고 말할 수 없다 — 그래서 장부의 일치 판정과 합계는 이 값이 True 인 결정만 쓴다.
+    """
+    differs: list[str] = []
+    unknown: list[str] = []
+
+    def judge(label: str, same: bool | None) -> None:
+        if same is None:
+            unknown.append(label)
+        elif not same:
+            differs.append(label)
+
+    judge("기간", None if source.get("days") is None or advance.get("days") is None else source.get("days") == advance.get("days"))
+    if strategy not in (None, "S0"):                      # 보내지 않는 진행은 기간만 같으면 된다
+        applied = advance.get("applied") if isinstance(advance.get("applied"), Mapping) else {}
+        wanted = source.get("conditions") if isinstance(source.get("conditions"), Mapping) else {}
+        used = applied.get("conditions") if isinstance(applied.get("conditions"), Mapping) else {}
+        row = next((r for r in source.get("strategies", []) if isinstance(r, Mapping) and r.get("id") == strategy), None)
+        judge("예측 모델", None if not source.get("models") or not applied.get("models") else source.get("models") == applied.get("models"))
+        judge("이탈 예측 모델 종류", None if not wanted.get("churn_model") or not used.get("churn_model")
+              else wanted.get("churn_model") == used.get("churn_model"))
+        judge("고를 수 있는 처치", None if not wanted.get("arms") or not used.get("arms") else list(wanted["arms"]) == list(used["arms"]))
+        judge("예산 상한", _same_number((wanted.get("budget") or {}).get("planning_krw"), (used.get("budget") or {}).get("planning_krw")))
+        if row is None or row.get("status") != "ok":
+            unknown.append("그 실험의 배정")
+        else:
+            judge("대상 고객 수", None if row.get("n_targeted") is None or applied.get("n_targeted") is None
+                  else row.get("n_targeted") == applied.get("n_targeted"))
+            judge("처치 구성", None if row.get("treatment_mix") is None or applied.get("treatment_mix") is None
+                  else dict(row["treatment_mix"]) == dict(applied["treatment_mix"]))
+            judge("계획 비용", _same_number(row.get("planned_cost_krw"), applied.get("planned_cost_krw")))
+    if differs:
+        return {"verified": False, "reason": "그 자동 실험과 다른 것: " + " · ".join(differs)}
+    if unknown:
+        return {"verified": None, "reason": "기록이 없어 대조하지 못한 것: " + " · ".join(unknown)}
+    return {"verified": True, "reason": None}
+
+
 def decision_entry(source: Mapping[str, Any], advance: Mapping[str, Any], strategy: str | None) -> dict[str, Any]:
     """결정 한 번 — 엔진이 고른 것 · 사람이 고른 것 · 그 실험이 잰 값 · 적용 뒤 본선에서 실제로 나온 값.
 
-    잰 값은 그 자동 실험 단계의 줄에서 옮긴다(다시 계산하지 않는다). 실제 값은 진행 단계의 창 지표다.
+    잰 값은 그 자동 실험 단계의 줄에서 옮긴다(다시 계산하지 않는다). 실제 값은 진행 단계의 창 지표다. 적용이 그 실험과 같은
+    조건이었는지(`applied_as_measured`)를 함께 적고, 같다고 확인된 결정에서만 「실험에서 잰 값과 같은가」를 판정한다.
     """
     applied = strategy or "S0"
     row = next((r for r in source.get("strategies", []) if isinstance(r, Mapping) and r.get("id") == applied), None) or {}
@@ -230,34 +281,54 @@ def decision_entry(source: Mapping[str, Any], advance: Mapping[str, Any], strate
     expected = cell((row.get("metrics") or {}).get("contribution_profit"), missing)
     actual = cell((advance.get("metrics") or {}).get("contribution_profit"), "진행 단계의 이익을 재지 못했다")
     want, got = _value(expected), _value(actual)
+    conditions = applied_as_measured(source, advance, strategy)
     return {
         "from_step": source.get("index"), "advance_step": advance.get("index"), "at": advance.get("at"), "end": advance.get("end"),
         "engine_pick": decision.get("pick"), "verdict": decision.get("verdict"), "applied": applied,
         "followed": None if decision.get("pick") is None else decision.get("pick") == applied,
+        "conditions": conditions,
         "measured": {"incremental_profit": cell(row.get("incremental_profit"), missing), "vs_no_action": cell(row.get("vs_no_action"), missing),
                      "saved_customers": cell(row.get("saved_customers"), missing), "n_targeted": row.get("n_targeted"),
                      "contribution_profit": expected},
         "realized": {"contribution_profit": actual,
-                     "matches_experiment": None if want is None or got is None else abs(want - got) < 0.5,
+                     "matches_experiment": None if conditions["verified"] is not True or want is None or got is None else abs(want - got) < 0.5,
                      "note": REALIZED_NOTE},
     }
 
 
 def _total(entries: list[Mapping[str, Any]], key: str) -> dict[str, Any]:
-    """합계는 모든 결정에 값이 있을 때만 낸다 — 빠진 결정을 0 으로 치지 않는다."""
-    values = [_value((entry.get("measured") or {}).get(key)) for entry in entries]
-    lacking = sum(1 for value in values if value is None)
+    """합계는 모든 결정이 「그 실험과 같은 조건으로 적용됐고 값이 있다」일 때만 낸다 — 빠진 결정을 0 으로 치지 않는다."""
     if not entries:
         return _measure(None, "아직 내린 결정이 없다")
+    unverified = sum(1 for entry in entries if (entry.get("conditions") or {}).get("verified") is not True)
+    if unverified:
+        return _measure(None, f"결정 {len(entries)}번 중 {unverified}번은 적용 조건을 그 실험과 대조하지 못했거나 달라서 더하지 않았다")
+    values = [_value((entry.get("measured") or {}).get(key)) for entry in entries]
+    lacking = sum(1 for value in values if value is None)
     if lacking:
         return _measure(None, f"결정 {len(entries)}번 중 {lacking}번은 값을 재지 못해 더하지 않았다")
     return _measure(float(sum(values)), "")
 
 
 def build_ledger(steps: list[Mapping[str, Any]]) -> dict[str, Any]:
-    """세계의 결정 장부 — 진행 단계에 붙은 결정들을 차례로 모으고 합계를 낸다(화면이 더하지 않도록)."""
-    entries = [step["decided"] for step in steps if isinstance(step, Mapping) and step.get("kind") == "advance"
-               and isinstance(step.get("decided"), Mapping)]
+    """세계의 결정 장부 — 결정에서 나온 진행 단계마다, 그 출처 실험과 다시 대조해 한 줄씩 만든다(화면이 더하지 않도록).
+
+    저장된 줄을 믿지 않고 단계 기록에서 매번 다시 만든다 — 장부는 단계 기록의 요약이지 따로 쌓이는 값이 아니다.
+    출처 실험을 찾지 못한 결정은 「대조하지 못함」으로 남고 합계를 보류시킨다.
+    """
+    by_index = {step.get("index"): step for step in steps if isinstance(step, Mapping)}
+    entries: list[dict[str, Any]] = []
+    for step in steps:
+        stored = step.get("decided") if isinstance(step, Mapping) and step.get("kind") == "advance" else None
+        if not isinstance(stored, Mapping):
+            continue
+        source = by_index.get(stored.get("from_step"))
+        if isinstance(source, Mapping) and source.get("kind") == "explore":
+            applied = stored.get("applied")
+            entries.append(decision_entry(source, step, None if applied == "S0" else applied))
+        else:
+            entries.append({**stored, "conditions": {"verified": None, "reason": "출처 자동 실험 단계를 찾지 못했다"},
+                            "realized": {**(stored.get("realized") or {}), "matches_experiment": None}})
     followed = [entry for entry in entries if entry.get("followed") is True]
     return {"n_decisions": len(entries), "n_followed": len(followed),
             "totals": {"vs_rule": _total(entries, "incremental_profit"), "vs_no_action": _total(entries, "vs_no_action")},
@@ -477,12 +548,37 @@ def cmd_explore(args: argparse.Namespace) -> str:
     return args.world
 
 
+def _cycle_checks(source: Mapping[str, Any], strategy: str | None) -> Any:
+    """적용 직전에 부르는 확인 — 지금 만든 배정이 그 자동 실험의 것과 같은 조건 · 같은 배정이 아니면 적용하지 않는다."""
+    wanted = source.get("conditions") if isinstance(source.get("conditions"), Mapping) else {}
+    row = next((r for r in source.get("strategies", []) if isinstance(r, Mapping) and r.get("id") == strategy), None) or {}
+
+    def check(applied: Mapping[str, Any], point: Mapping[str, Any]) -> None:
+        again = "지금 시점에서 자동 실험을 다시 돌린 뒤 결정한다"
+        if source.get("models") != point.get("models"):
+            raise lab.LabError(f"그 자동 실험이 쓴 예측 모델과 지금 불러온 모델이 다르다 — {again}")
+        if wanted.get("costs") != point.get("costs"):
+            raise lab.LabError(f"쿠폰 비용 가정이 그 자동 실험과 다르다 — {again}")
+        if _same_number((wanted.get("budget") or {}).get("planning_krw"), (point.get("budget") or {}).get("planning_krw")) is not True:
+            raise lab.LabError(f"예산 상한이 그 자동 실험과 다르다 — {again}")
+        same_plan = (row.get("n_targeted") == applied.get("n_targeted") and dict(row.get("treatment_mix") or {}) == dict(applied.get("treatment_mix") or {})
+                     and _same_number(row.get("planned_cost_krw"), applied.get("planned_cost_krw")) is True)
+        if not same_plan:
+            raise lab.LabError(f"지금 만든 배정이 그 자동 실험의 배정과 다르다(대상 {applied.get('n_targeted')}명 대 {row.get('n_targeted')}명) — {again}")
+
+    return check
+
+
 def cmd_cycle(args: argparse.Namespace) -> str:
-    """결정한 전략을 본선에 적용해 시간을 보낸 뒤 다시 표준 묶음을 돈다. 전략은 그 자동 실험 단계가 쓴 조건으로 적용한다."""
+    """결정한 전략을 본선에 적용해 시간을 보낸 뒤 다시 표준 묶음을 돈다.
+
+    적용은 **그 자동 실험이 기록한 기간과 조건** 으로만 한다 — 기간 · 고를 수 있는 처치 · 예산 방식 · 이탈 예측 모델 종류를
+    그 단계의 기록에서 읽고, 적용 직전에 예측 모델 · 비용 가정 · 예산 상한 · 배정이 그 실험과 같은지 확인한다. 다르면 아무것도
+    적용하지 않고 멈춘다. 진행 단계와 결정의 출처 · 장부는 한 번의 쓰기로 함께 저장한다.
+    """
     job = lab.Job(args.world, "cycle", {"from_step": args.from_step, "strategy": args.strategy, "days": getattr(args, "days", None)})
     board = Board(job, PHASES_CYCLE, "cycle")
     try:
-        days = _days(args)
         world = lab.read_world(args.world)
         source = next((s for s in world.get("steps", []) if s.get("index") == args.from_step and s.get("kind") == "explore"), None)
         if source is None:
@@ -494,19 +590,36 @@ def cmd_cycle(args: argparse.Namespace) -> str:
             raise lab.LabError(f"적용할 수 없는 전략: {strategy!r}")
         if strategy == "S0":
             strategy = None
+        days = source.get("days")
+        if type(days) is not int or not (7 <= days <= lab.MAX_STEP_DAYS):
+            raise lab.LabError("그 자동 실험의 기간 기록이 없다 — 지금 시점에서 자동 실험을 다시 돌린 뒤 결정한다")
+        asked = getattr(args, "days", None)
+        if asked is not None and asked != days:
+            raise lab.LabError(f"그 자동 실험은 {days}일로 견줬다 — 다른 기간({asked}일)으로는 적용하지 않는다. 그 기간으로 자동 실험을 다시 돌린 뒤 결정한다")
+        wanted = source.get("conditions") if isinstance(source.get("conditions"), Mapping) else {}
+        budget = wanted.get("budget") if isinstance(wanted.get("budget"), Mapping) else {}
+        if strategy is not None:
+            row = next((r for r in source.get("strategies", []) if r.get("id") == strategy), None)
+            if row is None or row.get("status") != "ok":
+                raise lab.LabError(f"{strategy} 는 그 자동 실험에서 끝나지 않았다 — 끝난 전략만 적용한다")
+            if not wanted.get("arms") or not wanted.get("churn_model") or budget.get("mode") not in ("c_rule", "explicit"):
+                raise lab.LabError("그 자동 실험의 조건 기록이 온전하지 않다 — 지금 시점에서 자동 실험을 다시 돌린 뒤 결정한다")
         board.start("apply", f"{strategy or '처치 없이'} · {days}일")
         note = f"자동 실험 단계 {args.from_step} 의 결정"
-        advance = argparse.Namespace(world=args.world, days=days, strategy=strategy, strategies=None, arms=None, budget_krw=None,
+        advance = argparse.Namespace(world=args.world, days=days, strategy=strategy, strategies=None,
+                                     arms=",".join(wanted.get("arms") or []) or None,
+                                     budget_krw=budget.get("krw") if budget.get("mode") == "explicit" else None,
                                      rule_min_days=28, rule_max_days=90, rule_min_orders=2, rule_action="T3",
-                                     churn_model="hist_gb", note=note)
-        lab.cmd_advance(advance, outer=job)
-        # 방금 쓴 진행 단계에 「어느 실험의 결정이었고 무엇을 쟀었나」를 붙이고 장부를 다시 쓴다
-        world = lab.read_world(args.world)
-        last = world["steps"][-1]
-        if last.get("kind") == "advance":
-            last["decided"] = decision_entry(source, last, strategy)
-            world["ledger"] = build_ledger(world["steps"])
-            lab.write_json(lab.world_dir(args.world) / "world.json", world)
+                                     churn_model=wanted.get("churn_model") or "hist_gb", note=note)
+
+        def attach(record: dict[str, Any], step: dict[str, Any]) -> None:
+            step["decided"] = decision_entry(source, step, strategy)
+            record["ledger"] = build_ledger(record["steps"])
+
+        lab.cmd_advance(advance, outer=job, before_apply=_cycle_checks(source, strategy) if strategy is not None else None, before_save=attach)
+        # 적용은 여기서 끝나 단계로 남았다 — 뒤의 자동 실험이 실패해도 화면이 그 사실을 말할 수 있게 적어 둔다
+        done = lab.read_world(args.world)["steps"][-1]
+        job.progress(applied={"step": done.get("index"), "strategy": strategy or "S0", "at": done.get("at"), "end": done.get("end"), "days": days})
         explore(args.world, job, board, days)
         job.finish("done")
     except Exception as error:

@@ -181,7 +181,7 @@ export function AutoStartForm({ disabled }: { disabled: boolean }) {
             </label>
           );
         })}
-        <span className={HELP}>모두 12개월의 생활 기록을 만듭니다.</span>
+        <span className={HELP}>{days === "365" ? "12개월의 생활 기록을 만듭니다(기본값)." : `과거 ${days}일의 생활 기록을 만듭니다(직접 정한 값).`}</span>
       </fieldset>
       <details className="text-body-sm text-text-secondary">
         <summary className="cursor-pointer">직접 정하기</summary>

@@ -193,19 +193,40 @@ class Targets(unittest.TestCase):
         self.assertEqual(read[1], ["C1", "0.8", "", "1000.0", "", "", "T3"])
 
 
+MODELS = {"path": "models/SP-x", "trained_run": "SP-x"}
+CONDITIONS = {"strategies": ["S0", "S1", "S2", "S3", "S6"], "arms": ["T1", "T2", "T3", "T4"], "rule": None, "churn_model": "hist_gb",
+              "budget": {"mode": "c_rule", "krw": None, "c_rule_krw": 50.0, "planning_krw": 50.0}, "costs": {"T3": 7030.0}, "cost_source": "x"}
+
+
+def plan_rows():
+    """`standard_rows` 에 그 실험이 만든 배정(대상 수 · 처치 구성)을 붙인 것 — 적용이 같은 배정이었는지 대조할 재료."""
+    rows = standard_rows()
+    for item, (n, mix) in zip(rows, ((0, {}), (10, {"T3": 10}), (10, {"T3": 10}), (12, {"T2": 5, "T4": 7}), (10, {"T1": 10}))):
+        item.update(n_targeted=n, treatment_mix=mix)
+    return rows
+
+
 @unittest.skipUnless(HAS_DEPS, "pandas · PyYAML 이 없다 — 실행 루프를 불러올 수 없다")
 class Ledger(unittest.TestCase):
-    def source(self):
-        return {"index": 1, "kind": "explore", "strategies": standard_rows(), "decision": {"pick": "S3", "verdict": "candidate"}}
+    def source(self, index=1, days=42):
+        return {"index": index, "kind": "explore", "days": days, "strategies": plan_rows(), "conditions": dict(CONDITIONS), "models": dict(MODELS),
+                "decision": {"pick": "S3", "verdict": "candidate"}}
 
-    def advance(self, index, profit):
-        return {"index": index, "kind": "advance", "at": "2025-11-09T00:00:00+09:00", "end": "2025-12-21T00:00:00+09:00",
-                "metrics": {"contribution_profit": cell(profit)}}
+    def advance(self, index, profit, strategy="S3", *, days=42, models=None, arms=None, planning=50.0, n=None, mix=None, planned=None):
+        row = next(r for r in plan_rows() if r["id"] == (strategy or "S0"))
+        applied = {"id": None} if strategy is None else {
+            "id": strategy, "n_targeted": row["n_targeted"] if n is None else n, "treatment_mix": row["treatment_mix"] if mix is None else mix,
+            "planned_cost_krw": row["planned_cost_krw"] if planned is None else planned, "models": dict(MODELS if models is None else models),
+            "conditions": {"strategies": [strategy], "arms": list(CONDITIONS["arms"] if arms is None else arms), "rule": None,
+                           "churn_model": "hist_gb", "budget": {"mode": "c_rule", "krw": None, "c_rule_krw": planning, "planning_krw": planning}}}
+        return {"index": index, "kind": "advance", "days": days, "at": "2025-11-09T00:00:00+09:00", "end": "2025-12-21T00:00:00+09:00",
+                "applied": applied, "metrics": {"contribution_profit": cell(profit)}}
 
     def test_an_entry_copies_what_the_experiment_measured_and_what_then_happened(self):
         entry = lab_auto.decision_entry(self.source(), self.advance(2, 1200.0), "S3")
         self.assertEqual((entry["from_step"], entry["advance_step"], entry["engine_pick"], entry["applied"], entry["followed"]),
                          (1, 2, "S3", "S3", True))
+        self.assertEqual(entry["conditions"], {"verified": True, "reason": None})
         self.assertEqual(entry["measured"]["incremental_profit"]["value"], 200.0)
         self.assertEqual(entry["measured"]["vs_no_action"]["value"], 300.0)
         self.assertEqual(entry["realized"]["contribution_profit"]["value"], 1200.0)
@@ -213,22 +234,66 @@ class Ledger(unittest.TestCase):
         self.assertEqual(entry["realized"]["note"], lab_auto.REALIZED_NOTE)
 
     def test_a_different_choice_and_a_different_outcome_are_recorded_as_such(self):
-        other = lab_auto.decision_entry(self.source(), self.advance(2, 1000.0), "S1")
-        self.assertEqual((other["applied"], other["followed"]), ("S1", False))
+        other = lab_auto.decision_entry(self.source(), self.advance(2, 1000.0, "S1"), "S1")
+        self.assertEqual((other["applied"], other["followed"], other["conditions"]["verified"]), ("S1", False, True))
         self.assertEqual(other["measured"]["incremental_profit"]["value"], 0.0)
-        nothing = lab_auto.decision_entry(self.source(), self.advance(2, 950.0), None)       # 보내지 않고 진행
+        nothing = lab_auto.decision_entry(self.source(), self.advance(2, 950.0, None), None)   # 보내지 않고 진행 — 기간만 같으면 된다
         self.assertEqual((nothing["applied"], nothing["measured"]["incremental_profit"]["value"]), ("S0", -100.0))
-        self.assertIs(nothing["realized"]["matches_experiment"], False)                       # 실험은 900, 본선은 950
-        unknown = lab_auto.decision_entry(self.source(), self.advance(2, None), "S5")         # 그 실험에 없던 전략 · 재지 못한 본선
+        self.assertIs(nothing["conditions"]["verified"], True)
+        self.assertIs(nothing["realized"]["matches_experiment"], False)                         # 실험은 900, 본선은 950
+        unknown = lab_auto.decision_entry(self.source(), self.advance(2, None, "S3"), "S5")     # 그 실험에 없던 전략 · 재지 못한 본선
         self.assertEqual(unknown["measured"]["incremental_profit"]["status"], "not_run")
         self.assertIsNone(unknown["realized"]["matches_experiment"])
 
-    def test_totals_add_only_when_every_decision_has_a_value(self):
+    def test_an_application_under_other_conditions_is_never_called_the_same(self):
+        """리뷰 반례(#381): 7일 · 모델 A · 예산 100 · T2 로 견준 것을 42일 · 모델 B · 예산 200 · T3 으로 적용 — 두 금액이 같아도 일치가 아니다."""
+        source = self.source(days=7)
+        for item in source["strategies"]:
+            item["metrics"]["contribution_profit"] = cell(0.0)
+        cases = {
+            "기간": self.advance(2, 0.0, days=42),
+            "예측 모델": self.advance(2, 0.0, days=7, models={"path": "models/SP-y", "trained_run": "SP-y"}),
+            "예산 상한": self.advance(2, 0.0, days=7, planning=200.0),
+            "고를 수 있는 처치": self.advance(2, 0.0, days=7, arms=["T3"]),
+            "대상 고객 수": self.advance(2, 0.0, days=7, n=99),
+            "처치 구성": self.advance(2, 0.0, days=7, mix={"T3": 12}),
+            "계획 비용": self.advance(2, 0.0, days=7, planned=999.0),
+        }
+        for label, step in cases.items():
+            with self.subTest(differs=label):
+                entry = lab_auto.decision_entry(source, step, "S3")
+                self.assertIs(entry["conditions"]["verified"], False)
+                self.assertIn(label, entry["conditions"]["reason"])
+                self.assertIsNone(entry["realized"]["matches_experiment"], "조건이 다른 적용을 「실험에서 잰 값과 같음」으로 불렀다")
+                step["decided"] = entry
+                total = lab_auto.build_ledger([{"index": 0, "kind": "create"}, source, step])["totals"]["vs_rule"]
+                self.assertEqual((total["status"], total["value"]), ("not_run", None), "조건이 다른 적용의 금액을 합계에 넣었다")
+                self.assertIn("대조하지 못했거나 달라서", total["reason"])
+        same = lab_auto.decision_entry(source, self.advance(2, 0.0, days=7), "S3")
+        self.assertIs(same["conditions"]["verified"], True)
+        self.assertIs(same["realized"]["matches_experiment"], True)
+
+    def test_what_cannot_be_checked_is_left_unjudged(self):
+        bare = {"index": 2, "kind": "advance", "days": 42, "applied": {"id": "S3"}, "metrics": {"contribution_profit": cell(1200.0)}}
+        entry = lab_auto.decision_entry(self.source(), bare, "S3")             # 적용 조건 기록이 없는 진행 단계
+        self.assertIsNone(entry["conditions"]["verified"])
+        self.assertIn("대조하지 못한 것", entry["conditions"]["reason"])
+        self.assertIsNone(entry["realized"]["matches_experiment"])
+        bare["decided"] = entry
+        ledger = lab_auto.build_ledger([self.source(), bare])
+        self.assertEqual(ledger["totals"]["vs_rule"]["status"], "not_run")
+        orphan = dict(bare, decided={**entry, "from_step": 77})                 # 출처 단계가 없는 결정
+        lost = lab_auto.build_ledger([orphan])
+        self.assertEqual(lost["entries"][0]["conditions"], {"verified": None, "reason": "출처 자동 실험 단계를 찾지 못했다"})
+        self.assertEqual(lost["totals"]["vs_rule"]["status"], "not_run")
+
+    def test_totals_add_only_when_every_decision_is_verified_and_has_a_value(self):
         first = self.advance(2, 1200.0)
         first["decided"] = lab_auto.decision_entry(self.source(), first, "S3")
-        second = self.advance(4, 1010.0)
-        second["decided"] = lab_auto.decision_entry(self.source(), second, "S2")
-        steps = [{"index": 0, "kind": "create"}, self.source(), first, {"index": 3, "kind": "explore"}, second,
+        second_source = self.source(index=3)
+        second = self.advance(4, 1010.0, "S2")
+        second["decided"] = lab_auto.decision_entry(second_source, second, "S2")
+        steps = [{"index": 0, "kind": "create"}, self.source(), first, second_source, second,
                  {"index": 5, "kind": "advance", "metrics": {}}]                              # 직접 진행 — 결정이 아니다
         ledger = lab_auto.build_ledger(steps)
         self.assertEqual((ledger["n_decisions"], ledger["n_followed"]), (2, 1))
@@ -236,14 +301,37 @@ class Ledger(unittest.TestCase):
         self.assertEqual(ledger["totals"]["vs_no_action"]["value"], 410.0)
         self.assertEqual(ledger["basis"], lab_auto.LEDGER_BASIS)
         self.assertIn("기존 규칙만 쓴 세계와의 차이와는 다를 수 있습니다", lab_auto.LEDGER_BASIS)
+        self.assertEqual(lab_auto.build_ledger(steps), ledger, "같은 단계 목록에서 장부가 달라진다")
 
-        third = self.advance(6, None)
-        third["decided"] = lab_auto.decision_entry(self.source(), third, "S5")                # 값이 없는 결정
-        partial = lab_auto.build_ledger(steps + [third])
+        # 장부는 저장된 줄이 아니라 단계 기록에서 다시 만든다 — 저장된 줄을 고쳐 써도 합계가 따라가지 않는다
+        first["decided"] = {**first["decided"], "measured": {"incremental_profit": cell(99999.0)}, "conditions": {"verified": True}}
+        self.assertEqual(lab_auto.build_ledger(steps)["totals"]["vs_rule"]["value"], 210.0)
+
+        third_source = self.source(index=6)
+        third = self.advance(7, None, "S3")
+        third["decided"] = lab_auto.decision_entry(third_source, third, "S5")                 # 그 실험에 결과가 없는 전략
+        partial = lab_auto.build_ledger(steps + [third_source, third])
         self.assertEqual((partial["totals"]["vs_rule"]["status"], partial["totals"]["vs_rule"]["value"]), ("not_run", None))
         self.assertIn("3번 중 1번", partial["totals"]["vs_rule"]["reason"])
         empty = lab_auto.build_ledger([{"index": 0, "kind": "create"}])
         self.assertEqual((empty["n_decisions"], empty["totals"]["vs_rule"]["status"]), (0, "not_run"))
+
+    def test_the_check_before_applying_stops_anything_that_is_not_the_experiment(self):
+        source = self.source()
+        check = lab_auto._cycle_checks(source, "S3")
+        row = next(r for r in source["strategies"] if r["id"] == "S3")
+        applied = {"n_targeted": row["n_targeted"], "treatment_mix": dict(row["treatment_mix"]), "planned_cost_krw": row["planned_cost_krw"]}
+        point = {"models": dict(MODELS), "costs": dict(CONDITIONS["costs"]), "budget": {"planning_krw": 50.0}}
+        check(applied, point)                                                     # 같으면 지나간다
+        for label, (a, pt) in {
+            "예측 모델": (applied, {**point, "models": {"path": "models/SP-y"}}),
+            "비용 가정": (applied, {**point, "costs": {"T3": 3030.0}}),
+            "예산 상한": (applied, {**point, "budget": {"planning_krw": 200.0}}),
+            "배정": ({**applied, "n_targeted": 99}, point),
+        }.items():
+            with self.subTest(differs=label), self.assertRaises(lab.LabError) as caught:
+                check(a, pt)
+            self.assertIn("다시 돌린 뒤 결정한다", str(caught.exception))
 
 
 class FakeJob:
@@ -326,13 +414,47 @@ class Refusals(unittest.TestCase):
 
     def test_experiment_length_is_bounded_before_anything_runs(self):
         self.world("W-d", [{"index": 0, "kind": "create"}])
-        for argv in (["explore", "--world", "W-d", "--days", "3"], ["explore", "--world", "W-d", "--days", "999"],
-                     ["cycle", "--world", "W-d", "--from-step", "0", "--days", "3"]):
+        for argv in (["explore", "--world", "W-d", "--days", "3"], ["explore", "--world", "W-d", "--days", "999"]):
             with self.subTest(argv=argv):
                 code, job = self.run_main(argv)
                 self.assertEqual((code, job["status"]), (2, "refused"))     # 접수한 뒤 거절 — 진행 기록에 남는다
                 self.assertIn("실험 기간", job["error"])
                 self.assertFalse(lab.lab_launch.lock_path("W-d").exists())
+
+    def test_cycle_applies_only_under_the_experiments_own_period_and_conditions(self):
+        """리뷰 P2(#381): 화면은 「7일 뒤」라고 보였는데 42일이 적용됐다 — 기간과 조건은 그 실험의 기록에서만 온다."""
+        now = "2025-11-09T00:00:00+09:00"
+        explore = {"index": 1, "kind": "explore", "at": now, "days": 7, "models": {"path": "models/SP-x"},
+                   "conditions": {"arms": ["T2"], "churn_model": "hist_gb", "budget": {"mode": "explicit", "krw": 100, "planning_krw": 100.0}, "costs": {}},
+                   "strategies": [{"id": "S3", "status": "ok"}, {"id": "S5", "status": "not_run", "reason": "모델이 없다"}]}
+        self.world("W-e", [{"index": 0, "kind": "create"}, explore])
+        code, job = self.run_main(["cycle", "--world", "W-e", "--from-step", "1", "--strategy", "S3", "--days", "42"])
+        self.assertEqual((code, job["status"]), (2, "refused"))
+        self.assertIn("7일로 견줬다", job["error"])
+        code, job = self.run_main(["cycle", "--world", "W-e", "--from-step", "1", "--strategy", "S5"])
+        self.assertEqual((code, job["status"]), (2, "refused"))
+        self.assertIn("끝나지 않았다", job["error"])
+
+        self.world("W-f", [{"index": 0, "kind": "create"}, {**explore, "conditions": {}}])
+        code, job = self.run_main(["cycle", "--world", "W-f", "--from-step", "1", "--strategy", "S3"])
+        self.assertEqual((code, job["status"]), (2, "refused"))
+        self.assertIn("조건 기록이 온전하지 않다", job["error"])
+        self.world("W-g", [{"index": 0, "kind": "create"}, {k: v for k, v in explore.items() if k != "days"}])
+        code, job = self.run_main(["cycle", "--world", "W-g", "--from-step", "1", "--strategy", "S3"])
+        self.assertEqual((code, job["status"]), (2, "refused"))
+        self.assertIn("기간 기록이 없다", job["error"])
+
+        # 같은 기간이면 그 실험의 조건으로 진행 명령을 만든다 — 엔진 대신 대역을 끼워 넘어가는 인자만 본다
+        seen = {}
+
+        def fake_advance(ns, outer=None, before_apply=None, before_save=None):
+            seen.update(days=ns.days, strategy=ns.strategy, arms=ns.arms, budget_krw=ns.budget_krw, churn_model=ns.churn_model,
+                        checks=before_apply is not None, attach=before_save is not None)
+            raise lab.LabError("대역 — 여기서 멈춘다")
+
+        with mock.patch.object(lab, "cmd_advance", fake_advance):
+            code, job = self.run_main(["cycle", "--world", "W-e", "--from-step", "1", "--strategy", "S3"])
+        self.assertEqual(seen, {"days": 7, "strategy": "S3", "arms": "T2", "budget_krw": 100, "churn_model": "hist_gb", "checks": True, "attach": True})
 
 
 if __name__ == "__main__":

@@ -141,10 +141,13 @@ export async function startLab(args: string[], worldId: string): Promise<StartRe
   if (first.ok || !first.message.includes("다른 명령이 돌고 있다")) return first;
   // 방금 끝난 명령은 「끝남」을 적은 뒤에 자리를 비운다. 그 짧은 틈에 온 요청이 「돌고 있다」로 거절됐고 기록은 이미
   // 끝났다고 말하면, 잠깐 뒤 한 번만 다시 접수한다. 정말 돌고 있는 명령(기록이 진행 중)에는 다시 시도하지 않는다.
-  const job = await loadJob(worldId);
-  const status = job.kind === "ok" ? job.record.status : undefined;
-  if (status !== "done" && status !== "failed" && status !== "refused") return first;
+  const ended = (status: unknown): boolean => status === "done" || status === "failed" || status === "refused";
+  const before = await loadJob(worldId);
+  if (before.kind !== "ok" || !ended(before.record.status)) return first;
   await new Promise((resolve) => setTimeout(resolve, 1500));
+  // 기다리는 사이 다른 명령이 접수됐을 수 있다 — 같은 끝난 기록이 그대로일 때만 다시 접수한다.
+  const now = await loadJob(worldId);
+  if (now.kind !== "ok" || !ended(now.record.status) || now.record.job_id !== before.record.job_id) return first;
   return start("src.orchestration.lab_launch", args, worldId);
 }
 

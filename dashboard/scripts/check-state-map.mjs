@@ -1253,6 +1253,33 @@ ok("auto ledger: the running total is the engine's — the screen shows it with 
   const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
   assert.ok(page.includes("<LedgerStrip ledger={world.ledger}"), "세계 화면이 장부를 보이지 않는다");
 });
+ok("auto failure: an applied decision is never reported as lost when only the next experiment failed (#381)", () => {
+  const applied = { step: 4, strategy: "S3", at: "2026-01-01T00:00:00+09:00", end: "2026-02-12T00:00:00+09:00", days: 42 };
+  const n = jobNotice({ status: "failed", error: "모델 묶음을 읽지 못했다", progress: { kind: "auto", command: "cycle", applied, cleanup: { removed: 3 } } });
+  assert.equal(n.title, "적용은 끝났고, 다음 자동 실험이 실패했습니다");
+  const text = n.lines.join("\n");
+  assert.ok(text.includes("단계 4 로 남았습니다") && text.includes("2026-02-12") && text.includes("모델 묶음을 읽지 못했다"), text);
+  assert.ok(text.includes("적용을 다시 할 필요는 없습니다"), "적용을 다시 해야 하는지 말하지 않는다");
+  assert.ok(!text.includes("단계로 남지 않았습니다") && !text.includes("기록에 남지 않았"), "저장된 적용을 남지 않았다고 말한다");
+  const lost = jobNotice({ status: "failed", error: "x", progress: { kind: "auto", command: "explore", cleanup: { removed: 2 } } });
+  assert.equal(lost.title, "자동 실험이 실패했습니다");
+  assert.ok(lost.lines.join("\n").includes("세계의 시간도 그대로"), "적용이 없던 실패에서 세계가 그대로임을 말하지 않는다");
+  const nothing = jobNotice({ status: "failed", error: "x", progress: { kind: "auto", command: "cycle", applied: { strategy: "S3" } } });
+  assert.equal(nothing.title, "자동 실험이 실패했습니다", "단계 번호가 없는 적용 기록을 끝난 적용으로 읽는다");
+});
+ok("auto decision: its period and conditions come from the experiment's record, never from the request (#381)", () => {
+  const route = codeOnly("../src/app/api/lab/worlds/[world]/steps/route.ts");
+  assert.ok(route.includes('if (body.command === "cycle") return Response.json({ message: "결정에는 기간을 보내지 않습니다'), "결정 요청이 기간을 받아 넘긴다");
+  const controls = codeOnly("../src/components/lab/controls.tsx");
+  assert.ok(controls.includes('{ command: "cycle", from, strategy }'), "결정 버튼이 단계 번호와 전략 말고 다른 것을 보낸다");
+  const auto = codeOnly("../src/components/lab/auto.tsx");
+  assert.ok(auto.includes('label="그 실험과 다른 조건으로 적용됨"') && auto.includes('label="적용 조건을 대조하지 못함"'), "조건이 다르거나 대조하지 못한 적용을 구분해 보이지 않는다");
+  assert.ok(auto.indexOf("verified === false") < auto.indexOf("decided.realized?.matches_experiment === true"), "조건 대조보다 금액 일치를 먼저 본다");
+  const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
+  assert.ok(page.includes("s.decided?.from_step === step.index"), "결정 기록을 출처 단계가 아니라 시각으로 잇는다");
+  const run = codeOnly("../src/lib/lab/run.ts");
+  assert.ok(run.includes("now.record.job_id !== before.record.job_id"), "재접수 직전에 같은 끝난 기록인지 다시 보지 않는다");
+});
 ok("auto briefing: asked without a click only when the key is in the server's environment and the lab is on", () => {
   const local = { AIROI_DASHBOARD_HOST: "127.0.0.1" };
   assert.equal(autoBriefFor({ ...local }), false);

@@ -4,7 +4,8 @@
  *   { command: "advance", days, strategy?, budget_krw?, arms?, rule?, note? }
  *   { command: "schedule", steps: [{ days, strategy|null }, …], budget_krw?, arms?, rule?, note? }
  *   { command: "explore", days? }                          — the standard portfolio at the present time
- *   { command: "cycle", from: <explore step>, strategy|null, days? } — apply the decision, move on, explore again
+ *   { command: "cycle", from: <explore step>, strategy|null } — apply the decision under that experiment's own period and
+ *       conditions (the engine reads them from the step's record; a period is not accepted here), move on, explore again
  * Shape is checked here; what is *allowed* (ids, ranges, a running job) is the engine's call.
  */
 import { isWorldId } from "@/lib/artifacts/lab";
@@ -54,6 +55,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ wor
   if (body.command === "explore" || body.command === "cycle") {
     const auto: string[] = [body.command, "--world", world];
     if (body.days !== undefined && body.days !== null) {
+      // 결정의 기간은 그 자동 실험의 기록에서 온다 — 화면이 본 기간과 다른 기간이 적용되는 길을 두지 않는다(#381 리뷰).
+      if (body.command === "cycle") return Response.json({ message: "결정에는 기간을 보내지 않습니다 — 그 자동 실험의 기간으로 적용합니다" }, { status: 400 });
       if (!isInt(body.days)) return Response.json({ message: "기간(일)은 정수로 보냅니다" }, { status: 400 });
       auto.push("--days", String(body.days));
     }

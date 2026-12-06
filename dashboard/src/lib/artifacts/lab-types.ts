@@ -202,6 +202,8 @@ export interface LabDecided {
   applied?: string;
   /** Whether the person chose what the engine picked; null when the engine had no pick. */
   followed?: boolean | null;
+  /** Whether the choice was applied under the experiment's own conditions (period · models · budget · arms · plan). null = could not be checked. */
+  conditions?: { verified?: boolean | null; reason?: string | null };
   measured?: { incremental_profit?: LabMetric; vs_no_action?: LabMetric; saved_customers?: LabMetric; n_targeted?: number; contribution_profit?: LabMetric };
   realized?: { contribution_profit?: LabMetric; matches_experiment?: boolean | null; note?: string };
 }
@@ -255,6 +257,8 @@ export interface LabJobProgress {
   command?: string;
   phases?: { key?: string; label?: string; status?: string; detail?: string | null }[];
   branches?: { total?: number; done?: string[]; current?: string | null };
+  /** `cycle` only: the chosen strategy was applied and recorded as this step — written before the next experiment starts. */
+  applied?: { step?: number; strategy?: string; at?: string; end?: string; days?: number };
 }
 
 export interface LabJob {

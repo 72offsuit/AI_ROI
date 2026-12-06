@@ -196,9 +196,12 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
       {explores.length === 0 ? null : (
         <Section title="지금까지의 결정" note="자동 실험마다 한 줄입니다. 최근 것이 위입니다.">
           <ul className="flex flex-col">
-            {[...explores].reverse().map((step) => (
-              <DecisionLogLine key={step.index} step={step} applied={steps.find((s) => s.kind === "advance" && s.at === step.at && s.index > step.index) ?? null} />
-            ))}
+            {[...explores].reverse().map((step) => {
+              // 결정에서 나온 진행 단계는 자기 출처(`decided.from_step`)를 적어 둔다 — 시각이 같다는 것만으로 잇지 않는다.
+              const applied = steps.find((s) => s.kind === "advance" && s.decided?.from_step === step.index) ?? null;
+              const entry = applied === null ? null : ((world.ledger?.entries ?? []).find((e) => e.advance_step === applied.index) ?? null);
+              return <DecisionLogLine key={step.index} step={step} applied={applied} entry={entry} />;
+            })}
           </ul>
         </Section>
       )}
