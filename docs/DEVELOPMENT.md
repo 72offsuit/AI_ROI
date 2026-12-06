@@ -109,6 +109,7 @@ AIROI_LAB_MODELS="../models/${RUN_ID}" AIROI_PYTHON="../.venv/bin/python" npm ru
 python -m src.orchestration.lab auto     --world <세계 ID> --customers 2000 --seed 7 --models "models/${RUN_ID}"   # 원클릭: 만들고 → 일곱 전략 + 예산 50 · 200% → 판정
 python -m src.orchestration.lab cycle    --world <세계 ID> --from-step <자동 실험 단계> --strategy S3  # 결정: 적용 → 진행 → 다음 자동 실험
 python -m src.orchestration.lab explore  --world <세계 ID>                                         # 지금 시점에서 자동 실험만
+python -m src.orchestration.lab check    --world <세계 ID>                                         # 본선 확인: 세계 기록과 본선의 실행 기록을 맞댄다(같으면 보류를 푼다)
 python -m src.orchestration.lab create   --customers 2000 --seed 7 --models "models/${RUN_ID}"   # (직접 실험) 세계 만들기
 python -m src.orchestration.lab compare  --world <세계 ID> --strategies S0,S1,S5,RULE              # 같은 시점에서 갈라 비교
 python -m src.orchestration.lab advance  --world <세계 ID> --days 42 --strategy S5                 # 하나를 적용해 진행
@@ -132,6 +133,10 @@ python -m src.orchestration.lab_agent    --world <세계 ID>                    
 - 화면은 엔진을 바로 띄우지 않고 접수 창구(`python -m src.orchestration.lab_launch …`, 인자는 엔진과 같다)를 띄운다. 창구가
   표준 라이브러리만으로 접수 기록(`job.json` 의 `status: starting`)을 먼저 쓰고 엔진을 지켜본다 — 엔진이 불러오다 죽거나 거절해도
   사유가 기록에 남아 화면에 보인다. 명령줄에서는 엔진(`lab`)을 바로 불러도 된다.
+- **보류(`hold.json`)** — 본선을 바꾸기 시작한 명령이 세계 기록을 저장하기 전에 멈추면, 엔진이 그 자리에서 세계 기록과 본선의
+  실행 기록을 맞대 본다. 본선이 기록보다 나아가지 않았다고 확인되지 않으면 세계 폴더에 보류 기록을 남기고, 그동안 본선을 바꾸는
+  명령(`cycle` · `advance` · `schedule`)은 거절된다(화면은 결정 · 진행 버튼을 잠근다). 푸는 것은 본선 확인(`check`, 또는 본선을
+  바꾸는 다음 명령의 시작 확인)이 「같다」고 볼 때뿐이다. 본선이 기록보다 앞서 있으면 그 세계는 이어서 쓸 수 없다 — 새 세계로 시작한다.
 - 전략 비교가 도중에 실패하면 단계는 늘지 않고, 그 시도가 만든 분기 폴더는 지운다. 분기 폴더는 시도마다 새로 만들어 같은 조건으로
   다시 실행할 수 있다. 일정이 도중에 실패하면 끝난 구간까지는 단계로 남고, 어디서 멈췄는지가 진행 기록에 있다.
 - **기본 `docker compose` 배치에서는 실험실이 돌지 않는다.** 대시보드 컨테이너는 밖으로 여는 주소라 제어가 꺼져 있고

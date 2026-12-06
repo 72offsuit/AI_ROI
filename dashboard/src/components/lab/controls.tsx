@@ -256,6 +256,35 @@ export function DecideButton({
 }
 
 /** Runs the standard portfolio at the present time without moving the world — for a world that has no pending decision. */
+/**
+ * Asks the engine to compare the world record with the main line's own run records (`check`). The engine decides:
+ * equal → it lifts the hold; ahead or inconsistent → the hold stays and the refusal says why. Nothing is judged here.
+ */
+export function CheckButton({ worldId, disabled }: { worldId: string; disabled: boolean }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+
+  async function go() {
+    setBusy(true);
+    setRefusal(null);
+    const result = await post(`/api/lab/worlds/${worldId}/steps`, { command: "check" });
+    setBusy(false);
+    if (!result.ok) return setRefusal(result.message);
+    router.replace(`/lab/${worldId}`);
+    router.refresh();
+  }
+
+  return (
+    <span className="inline-flex flex-col gap-xs">
+      <button type="button" className={`${PRIMARY} h-control-md px-base text-body-md font-semibold`} onClick={go} disabled={busy || disabled}>
+        {busy ? "확인하는 중…" : "본선 상태 확인"}
+      </button>
+      <Refusal message={refusal} />
+    </span>
+  );
+}
+
 export function ExploreButton({ worldId, disabled, label = "지금 자동 실험 돌리기" }: { worldId: string; disabled: boolean; label?: string }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);

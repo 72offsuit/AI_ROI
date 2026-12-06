@@ -5,7 +5,7 @@
  * thing: the file's id (S0 … S6 · RULE) is always printed next to the plain name. A name is a gloss,
  * not a result (DG-3) — an id that is not listed is shown as written.
  */
-import type { LabDecision, LabJob, LabRule, LabStep, LabWorld } from "@/lib/artifacts/lab-types";
+import type { LabDecision, LabHold, LabJob, LabRule, LabStep, LabWorld } from "@/lib/artifacts/lab-types";
 // Relative with the extension on purpose: scripts/check-state-map.mjs loads this file with plain Node,
 // which resolves neither the "@/…" alias nor an extensionless path.
 import { armGloss } from "./sprint-customers.ts";
@@ -161,6 +161,62 @@ function appliedBy(job: LabJob, world?: LabWorld | null): { step: number; strate
   return { step: step.index, strategy: typeof step.applied?.id === "string" ? step.applied.id : "S0", at: step.at, end: step.end };
 }
 
+/** The phases that belong to the next automatic experiment of a `cycle` — everything after "apply". */
+const EXPERIMENT_PHASES = new Set(["predict", "branches", "budget", "decide"]);
+
+/**
+ * Whether a `cycle` got as far as its next automatic experiment (#381 re-review P3). The engine marks it
+ * (`next_experiment: "started"`) only after the note that the application was saved has been written; a record from
+ * before that mark is read by its phase board — an experiment phase that left "pending" means it had started.
+ */
+function nextExperimentStarted(job: LabJob): boolean {
+  if (job.progress?.next_experiment === "started") return true;
+  return (job.progress?.phases ?? []).some((phase) => typeof phase.key === "string" && EXPERIMENT_PHASES.has(phase.key) && phase.status !== "pending");
+}
+
+export interface HoldWords {
+  /** True when the engine found the main line ahead of (or inconsistent with) the record — this world cannot be continued. */
+  unusable: boolean;
+  title: string;
+  lines: string[];
+}
+
+/**
+ * What the screen says while a world is on hold (#381 re-review P2) — a pure mapping of the engine's hold record.
+ * The screen decides nothing here: the engine wrote the hold, the engine's check lifts it. Reasons are always shown.
+ */
+export function holdNotice(hold: LabHold | null | undefined): HoldWords | null {
+  if (hold === null || hold === undefined) return null;
+  const lines: string[] = [];
+  const by = hold.by ?? null;
+  if (typeof by?.command === "string") {
+    const asked = by.args ?? {};
+    const decision =
+      by.command === "cycle" && typeof asked.from_step === "number"
+        ? ` — 단계 ${asked.from_step} 의 자동 실험에서 ${typeof asked.strategy === "string" && asked.strategy !== "S0" ? strategyTitle(asked.strategy) : "보내지 않고 진행"}을(를) 적용하던 결정`
+        : "";
+    lines.push(`보류를 남긴 명령: ${by.command}${decision} · ${fmtStamp(hold.created_at) ?? "시각 미표기"}`);
+  }
+  if (typeof hold.unreadable === "string") {
+    lines.push(`보류 기록을 읽지 못했습니다 — ${hold.unreadable}`);
+    lines.push("보류가 풀렸다고 볼 근거가 없어 결정 · 진행 버튼을 잠갔습니다. 본선 상태를 확인해 본선이 세계 기록과 같으면 풀립니다.");
+    return { unusable: false, title: "진행을 보류했습니다 — 보류 기록을 읽지 못했습니다", lines };
+  }
+  lines.push(typeof hold.reason === "string" && hold.reason.length > 0 ? hold.reason : "사유가 기록되지 않았습니다");
+  const state = hold.main_line?.state;
+  const checked = fmtStamp(hold.main_line?.checked_at);
+  if (state === "ahead" || state === "damaged") {
+    lines.push(`본선 확인(${checked ?? "시각 미표기"}): ${hold.main_line?.reason ?? "사유 미표기"}`);
+    lines.push("본선(가상 고객의 행동 기록)과 세계 기록이 어긋나 있어, 이 세계에는 결정을 더 적용하지 않습니다 — 결정 · 진행 버튼을 잠갔습니다.");
+    lines.push("지금까지의 기록은 그대로 볼 수 있습니다. 이어서 실험하려면 실험실 처음에서 새 가상 고객을 만듭니다.");
+    return { unusable: true, title: "이 세계는 이어서 쓸 수 없습니다 — 본선과 세계 기록이 어긋났습니다", lines };
+  }
+  lines.push(`본선 확인(${checked ?? "시각 미표기"}): 대조하지 못했습니다 — ${hold.main_line?.reason ?? "사유 미표기"}`);
+  lines.push("확인될 때까지 결정 · 진행 버튼을 잠갔습니다 — 같은 결정이 두 번 적용되지 않게 하기 위해서입니다.");
+  lines.push("본선 상태를 확인해 본선이 세계 기록과 같으면(적용 전에 멈춘 것이면) 보류가 풀리고 다시 진행할 수 있습니다.");
+  return { unusable: false, title: "진행을 보류했습니다 — 지난 적용이 저장됐는지 확인하지 못했습니다", lines };
+}
+
 /**
  * What the screen says about the last command (#380 review P2). A failure says what was recorded and where it
  * stopped, from the engine's own progress record — it does not claim "nothing changed" when earlier segments of a
@@ -223,8 +279,17 @@ export function jobNotice(job: LabJob | null | undefined, world?: LabWorld | nul
     if (applied !== null) {
       // 결정의 적용은 끝나 단계로 남았고, 그 뒤의 자동 실험만 실패했다 — 「남지 않았다」고 말하면 거짓이다.
       const what = applied.strategy !== null && applied.strategy !== "S0" ? strategyTitle(applied.strategy) : "보내지 않고 진행";
+      const kept = `고른 방법의 적용은 끝나 단계 ${applied.step} 로 남았습니다 — ${what} · ${fmtStamp(applied.at) ?? "미표기"} ~ ${fmtStamp(applied.end) ?? "미표기"}. 세계의 지금은 ${fmtStamp(applied.end) ?? "미표기"} 입니다.`;
+      if (!nextExperimentStarted(job)) {
+        // 적용을 저장한 뒤 · 다음 자동 실험에 들어가기 전에 멈췄다(예: 진행 기록 쓰기 실패) — 실험은 실패한 것이 아니라 시작하지 않았다.
+        return {
+          tone: "failed",
+          title: "적용은 끝났고, 다음 자동 실험은 시작하지 못했습니다",
+          lines: [kept, `다음 자동 실험에 들어가기 전에 멈췄습니다 — 실패한 것: ${error}`, "적용을 다시 할 필요는 없습니다. 지금 시점에서 자동 실험을 돌리면 됩니다."],
+        };
+      }
       const out = [
-        `고른 방법의 적용은 끝나 단계 ${applied.step} 로 남았습니다 — ${what} · ${fmtStamp(applied.at) ?? "미표기"} ~ ${fmtStamp(applied.end) ?? "미표기"}. 세계의 지금은 ${fmtStamp(applied.end) ?? "미표기"} 입니다.`,
+        kept,
         `그 뒤의 자동 실험이 실패했습니다: ${error}`,
       ];
       if (removed !== null && removed > 0) out.push(`실패한 실험이 만든 분기 ${removed}개는 지웠습니다.`);
@@ -237,9 +302,11 @@ export function jobNotice(job: LabJob | null | undefined, world?: LabWorld | nul
       if (typeof state?.reason === "string" && state.reason.length > 0) lines.push(state.reason);
       lines.push("고른 방법의 적용이 세계 기록에 저장됐는지 확인하지 못했습니다 — 세계의 시간이 그대로인지도 알 수 없습니다.");
       lines.push("같은 결정을 바로 다시 누르지 않습니다. 세계 기록의 마지막 단계와 시각을 확인한 뒤 진행합니다.");
+      if (progress.held === true) lines.push("이 세계의 진행을 보류했습니다 — 본선 상태가 확인될 때까지 결정 · 진행 버튼이 잠깁니다.");
       return { tone: "failed", title: "적용이 저장됐는지 확인하지 못했습니다", lines };
     }
     if (state?.state === "not_applied") {
+      if (typeof state.reason === "string" && state.reason.length > 0) lines.push(state.reason);
       lines.push("고른 방법을 적용하기 전에 멈췄습니다 — 아무것도 적용되지 않았고, 세계의 시간도 그대로입니다.");
       lines.push("다시 실행할 수 있습니다.");
       return { tone: "failed", title: "적용하지 못했습니다", lines };

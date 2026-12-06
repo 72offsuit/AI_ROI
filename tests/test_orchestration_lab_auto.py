@@ -661,6 +661,258 @@ class Refusals(unittest.TestCase):
         self.assertEqual((closed["status"], closed["error"]), ("refused", "멈춘다"))
         self.assertFalse(lab.lab_launch.lock_path("W-l").exists())
 
+    def test_a_progress_write_failure_before_the_next_experiment_is_not_an_experiment_failure(self):
+        """재리뷰 P3: 적용 · 결정 · 장부가 저장된 뒤 진행 기록 쓰기만 한 번 실패 — 다음 자동 실험에는 들어가지 않았다."""
+        self.cycle_world("W-m")
+        real_write = lab.write_json
+        armed = {"on": False}
+
+        def write(path, body):
+            if armed["on"] and path.name == "job.json":
+                armed["on"] = False
+                raise OSError("대역 — 진행 기록을 쓰지 못했다")
+            real_write(path, body)
+
+        explored = mock.Mock(side_effect=AssertionError("다음 자동 실험에 들어갔다"))
+        with mock.patch.object(lab, "cmd_advance", self.advance_double(on_saved=lambda: armed.update(on=True))), \
+                mock.patch.object(lab, "write_json", write), mock.patch.object(lab_auto, "explore", explored):
+            code, job = self.run_main(["cycle", "--world", "W-m", "--from-step", "1", "--strategy", "S3"])
+        explored.assert_not_called()
+        self.assertEqual((code, job["status"]), (1, "failed"))
+        self.assertIn("진행 기록을 쓰지 못했다", job["error"])
+        self.assertEqual(job["progress"]["apply_state"]["state"], "applied")      # 적용은 저장됐다
+        self.assertEqual(job["progress"]["applied"]["step"], 2)
+        self.assertNotIn("next_experiment", job["progress"], "시작하지 않은 다음 실험을 시작했다고 적었다")
+
+        # 견줄 것 — 다음 자동 실험에 들어간 뒤의 실패는 그렇게 적힌다
+        self.cycle_world("W-n")
+        with mock.patch.object(lab, "cmd_advance", self.advance_double()), \
+                mock.patch.object(lab_auto, "explore", side_effect=RuntimeError("대역 — 실험이 실패했다")):
+            code, job = self.run_main(["cycle", "--world", "W-n", "--from-step", "1", "--strategy", "S3"])
+        self.assertEqual((job["status"], job["progress"]["next_experiment"], job["progress"]["apply_state"]["state"]), ("failed", "started", "applied"))
+
+
+def main_root_of(world_id):
+    return lab.data_root() / world_id / "raw" / "main"
+
+
+def write_run(world_id, run_id, parent, day):
+    """본선 루트에 실행 기록 하나와 그 실행이 쓴 파티션 하나를 만든다 — 측정 계층의 계보 대조가 읽는 모양 그대로."""
+    root = main_root_of(world_id)
+    name = f"events/date={day}/part-00000.jsonl"
+    (root / name).parent.mkdir(parents=True, exist_ok=True)
+    (root / name).write_text("{}\n", encoding="utf-8")
+    (root / "runs").mkdir(parents=True, exist_ok=True)
+    (root / "runs" / f"run-{run_id}.json").write_text(json.dumps({"run_id": run_id, "parent_run_id": parent, "files": [name]}), encoding="utf-8")
+
+
+@unittest.skipUnless(HAS_DEPS, "pandas · PyYAML 이 없다 — 실행 루프를 불러올 수 없다")
+class Hold(unittest.TestCase):
+    """확인하지 못한 적용은 보류로 남고, 본선을 맞대 본 뒤에만 풀린다(#381 재리뷰 P2).
+
+    실제 `cmd_advance` 를 돌린다 — 시뮬레이터만 대역이다(진행하면 본선 루트에 실행 기록을 하나 더 쓴다).
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        patcher = mock.patch.dict(os.environ, {"AIROI_LAB_RESULTS": str(Path(self.tmp.name) / "results"),
+                                               "AIROI_LAB_DATA": str(Path(self.tmp.name) / "data")})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.advanced = 0
+
+    def world(self, world_id, main_line=True):
+        explore = {"index": 1, "kind": "explore", "at": AT, "days": 7, "models": {"path": "models/SP-x"},
+                   "conditions": {"arms": ["T2"], "churn_model": "hist_gb", "budget": {"mode": "explicit", "krw": 100, "planning_krw": 100.0},
+                                  "costs": {"T2": 10.0}},
+                   "strategies": [{"id": "S0", "status": "ok"}], "decision": {"pick": "S0", "verdict": "keep_rule"}}
+        body = {"lab": lab.LAB, "world_id": world_id, "status": "ready", "timeline": {"start": "2025-01-01T00:00:00+09:00", "now": AT},
+                "state": {"state_id": "state-1", "main_root": str(main_root_of(world_id)), "main_run_id": "r1"},
+                "config": {"seed": 7}, "steps": [{"index": 0, "kind": "create"}, explore]}
+        lab.write_json(lab.world_dir(world_id) / "world.json", body)
+        if main_line:
+            write_run(world_id, "r1", None, "2025-11-08")
+
+    def engine(self, world_id, *, advance_fails=False, world_write_fails=False):
+        """시뮬레이터 대역과 함께 `lab.main` 을 돌릴 패치 묶음."""
+        from types import SimpleNamespace
+
+        case = self
+
+        class Sim:
+            @staticmethod
+            def advance(days):
+                if advance_fails:
+                    raise OSError("대역 — 진행하다 멈췄다(아무것도 쓰지 못했다)")
+                case.advanced += 1
+                write_run(world_id, f"r{case.advanced + 1}", f"r{case.advanced}", f"2025-11-{8 + case.advanced:02d}")
+                return SimpleNamespace(run_id=f"r{case.advanced + 1}", start=at_time(), end=at_time() + lab.timedelta(days=days), event_count=1)
+
+            @staticmethod
+            def save_state():
+                return f"state-{case.advanced + 1}"
+
+        real_write = lab.write_json
+
+        def write(path, body):
+            if world_write_fails and path.name == "world.json":
+                raise OSError("대역 — 세계 기록을 쓰지 못했다")
+            real_write(path, body)
+
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(lab, "sim", Sim))
+        stack.enter_context(mock.patch.object(lab, "resume", lambda world: (main_root_of(world_id), at_time())))
+        stack.enter_context(mock.patch.object(lab, "window_metrics", lambda start, end: ({"contribution_profit": cell(0.0)}, None)))
+        stack.enter_context(mock.patch.object(lab, "write_json", write))
+        stack.enter_context(mock.patch.object(lab_auto, "explore", lambda *a, **k: {}))
+        return stack
+
+    def run_main(self, argv):
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            code = lab.main(argv)
+        return code, json.loads((lab.world_dir(argv[2]) / "job.json").read_text(encoding="utf-8"))
+
+    def hold(self, world_id):
+        path = lab.hold_path(world_id)
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+    CYCLE = ["cycle", "--world", "W", "--from-step", "1", "--strategy", "S0"]
+
+    def cycle(self, world_id):
+        return self.run_main(["cycle", "--world", world_id, "--from-step", "1", "--strategy", "S0"])
+
+    def test_main_line_check_reads_the_lineage_and_never_guesses(self):
+        self.world("W-a")
+        record = lab.read_world("W-a")
+        same = lab.main_line_check(record)
+        self.assertEqual((same["state"], same["recorded_run_id"], same["head_run_id"], same["reason"]), ("same", "r1", "r1", None))
+        write_run("W-a", "r2", "r1", "2025-11-09")                               # 본선만 한 번 더 진행됐다
+        ahead = lab.main_line_check(record)
+        self.assertEqual((ahead["state"], ahead["head_run_id"]), ("ahead", "r2"))
+        self.assertIn("세계 기록만 저장되지 않았다", ahead["reason"])
+        stray = main_root_of("W-a") / "events" / "date=2025-11-10" / "part-00000.jsonl"   # 어떤 실행도 주장하지 않는 파티션 — 쓰다 만 흔적
+        stray.parent.mkdir(parents=True)
+        stray.write_text("{}\n", encoding="utf-8")
+        self.assertEqual(lab.main_line_check(record)["state"], "damaged")
+        stray.unlink()
+        self.assertEqual(lab.main_line_check({**record, "state": {**record["state"], "main_run_id": "r9"}})["state"], "damaged")   # 기록의 실행이 본선에 없다
+        self.world("W-b", main_line=False)                                        # 실행 기록 폴더가 없다 — 통과가 아니라 「대조하지 못함」
+        unknown = lab.main_line_check(lab.read_world("W-b"))
+        self.assertEqual(unknown["state"], "unknown")
+        self.assertIn("대조하지 못했다", unknown["reason"])
+        self.assertEqual(lab.main_line_check({"state": {}})["state"], "unknown")
+
+    def test_an_unsaved_application_is_held_and_cannot_be_submitted_again(self):
+        """재리뷰 P2: 본선 진행 뒤 세계 기록 저장 실패 → 같은 결정을 다시 접수해도 적용하지 않고, 첫 명령의 기록이 사라지지 않는다."""
+        self.world("W-c")
+        with self.engine("W-c", world_write_fails=True):
+            code, first = self.cycle("W-c")
+        self.assertEqual((code, first["status"], self.advanced), (1, "failed", 1))
+        self.assertEqual(first["progress"]["apply_state"]["state"], "unknown")
+        self.assertEqual((first["progress"]["main_line"], first["progress"]["main_line_check"]["state"], first["progress"]["held"]), ("changing", "ahead", True))
+        hold = self.hold("W-c")
+        self.assertEqual((hold["status"], hold["by"]["job_id"], hold["by"]["command"], hold["main_line"]["state"]), ("held", first["job_id"], "cycle", "ahead"))
+        self.assertEqual(hold["by"]["args"]["from_step"], 1)
+        self.assertIn(lab.MAIN_LINE_UNSAVED, hold["reason"])
+        self.assertEqual(len(lab.read_world("W-c")["steps"]), 2)                  # 세계 기록은 옛 상태 그대로다
+
+        with self.engine("W-c"):                                                  # 쓰기는 이제 된다 — 같은 결정을 다시 접수한다
+            code, again = self.cycle("W-c")
+        self.assertEqual((code, again["status"], self.advanced), (2, "refused", 1), "보류 중인 세계에 다시 적용했다")
+        self.assertIn("이어서 쓸 수 없다", again["error"])
+        self.assertNotEqual(again["job_id"], first["job_id"])
+        kept = self.hold("W-c")                                                   # 새 접수가 진행 기록은 덮어도 보류는 남는다
+        self.assertEqual((kept["by"]["job_id"], kept["created_at"], kept["main_line"]["state"]), (first["job_id"], hold["created_at"], "ahead"))
+        self.assertEqual(len(lab.read_world("W-c")["steps"]), 2)
+
+        with self.engine("W-c"):                                                  # 직접 진행 · 일정 · 본선 확인도 같은 판정을 받는다
+            for argv in (["advance", "--world", "W-c", "--days", "7"], ["schedule", "--world", "W-c", "--steps", "7:"], ["check", "--world", "W-c"]):
+                with self.subTest(command=argv[0]):
+                    code, job = self.run_main(argv)
+                    self.assertEqual((code, job["status"], self.advanced), (2, "refused", 1))
+                    self.assertIn("이어서 쓸 수 없다", job["error"])
+        self.assertEqual(self.hold("W-c")["by"]["job_id"], first["job_id"])
+        self.assertFalse(lab.lab_launch.lock_path("W-c").exists())
+
+    def test_a_stop_confirmed_to_have_left_nothing_can_be_submitted_again(self):
+        """적용 전에 멈췄다고 확인된 경우에는 재접수를 허용한다 — 본선을 바꾸기 시작한 뒤 멈췄어도 실행 기록이 그대로면 남은 것이 없다."""
+        self.world("W-d")
+        with self.engine("W-d", advance_fails=True):
+            code, first = self.cycle("W-d")
+        self.assertEqual((code, first["status"]), (1, "failed"))
+        self.assertEqual((first["progress"]["main_line"], first["progress"]["main_line_check"]["state"]), ("unchanged", "same"))
+        self.assertEqual(first["progress"]["apply_state"], {"state": "not_applied", "reason": lab_auto.APPLY_UNCHANGED})
+        self.assertIsNone(self.hold("W-d"))
+        with self.engine("W-d"):
+            code, again = self.cycle("W-d")
+        self.assertEqual((code, again["status"], self.advanced), (0, "done", 1))
+        saved = lab.read_world("W-d")
+        self.assertEqual((saved["steps"][2]["job_id"], saved["state"]["main_run_id"]), (again["job_id"], "r2"))
+        self.assertEqual(lab.main_line_check(saved)["state"], "same")
+
+    def test_an_unconfirmed_hold_is_released_only_by_a_check_that_passes(self):
+        self.world("W-e", main_line=False)                                        # 본선에 실행 기록이 없어 대조할 수 없는 세계
+        fake = Refusals.advance_double(stop="before_save")                       # 본선을 바꾸기 시작한 뒤 기록 저장 전에 멈춘다
+        with mock.patch.object(lab, "cmd_advance", fake):
+            code, first = self.cycle("W-e")
+        self.assertEqual((first["status"], first["progress"]["apply_state"]["state"], first["progress"]["held"]), ("failed", "unknown", True))
+        hold = self.hold("W-e")
+        self.assertEqual((hold["by"]["job_id"], hold["main_line"]["state"]), (first["job_id"], "unknown"))
+
+        with self.engine("W-e"):                                                  # 대조하지 못하는 동안은 계속 보류다
+            for argv in (["cycle", "--world", "W-e", "--from-step", "1", "--strategy", "S0"], ["check", "--world", "W-e"]):
+                code, job = self.run_main(argv)
+                self.assertEqual((code, job["status"], self.advanced), (2, "refused", 0))
+                self.assertIn("본선을 대조하지 못했다", job["error"])
+        self.assertEqual(self.hold("W-e")["by"]["job_id"], first["job_id"])
+
+        write_run("W-e", "r1", None, "2025-11-08")                               # 본선의 마지막 실행 기록이 세계 기록의 것과 같다고 확인되면
+        with self.engine("W-e"):
+            code, checked = self.run_main(["check", "--world", "W-e"])
+        self.assertEqual((code, checked["status"], checked["progress"]["main_line_check"]["state"]), (0, "done", "same"))
+        self.assertEqual(checked["progress"]["hold_released"]["by"]["job_id"], first["job_id"])
+        self.assertIsNone(self.hold("W-e"))                                       # 풀린다
+        with self.engine("W-e"):
+            code, again = self.cycle("W-e")
+        self.assertEqual((code, again["status"], self.advanced), (0, "done", 1))
+
+    def test_a_main_line_command_releases_a_passing_hold_itself_and_an_unreadable_hold_still_holds(self):
+        self.world("W-f")
+        lab.write_hold("W-f", None, {"state": "unknown", "reason": "세계 기록을 읽지 못했다"}, "지난 명령의 적용을 확인하지 못했다")
+        with self.engine("W-f"):
+            code, job = self.cycle("W-f")                                         # 본선이 기록과 같다 — 풀고 진행한다
+        self.assertEqual((code, job["status"], self.advanced), (0, "done", 1))
+        self.assertEqual(job["progress"]["hold_released"]["reason"], "지난 명령의 적용을 확인하지 못했다")
+        self.assertIsNone(self.hold("W-f"))
+
+        self.world("W-g", main_line=False)
+        lab.hold_path("W-g").write_text("{ 깨진 기록", encoding="utf-8")
+        self.assertEqual(lab.read_hold("W-g")["status"], "held")                  # 읽지 못하는 보류 기록은 풀렸다고 보지 않는다
+        with self.engine("W-g"):
+            code, job = self.cycle("W-g")
+        self.assertEqual((code, job["status"], self.advanced), (2, "refused", 1))
+
+    def test_without_a_hold_an_uncheckable_world_is_not_stopped_but_a_checkable_mismatch_is(self):
+        self.world("W-h", main_line=False)                                        # 보류도 없고 어긋났다는 근거도 없다 — 막지 않는다
+        with self.engine("W-h"):
+            code, asked = self.run_main(["check", "--world", "W-h"])              # 사람이 확인을 눌렀으면 「대조하지 못했다」고 알린다(보류는 걸지 않는다)
+            self.assertEqual((code, asked["status"]), (2, "refused"))
+            self.assertIn("본선을 대조하지 못했다", asked["error"])
+            self.assertIsNone(self.hold("W-h"))
+            code, job = self.cycle("W-h")
+        self.assertEqual((code, job["status"], self.advanced), (0, "done", 1))
+
+        self.world("W-i")                                                         # 진행 기록 없이 끝난 명령(강제 종료) — 본선만 앞서 있다
+        write_run("W-i", "r2", "r1", "2025-11-09")
+        before = self.advanced
+        with self.engine("W-i"):
+            code, job = self.cycle("W-i")
+        self.assertEqual((code, job["status"], self.advanced), (2, "refused", before))
+        self.assertEqual(job["progress"]["apply_state"]["state"], "not_applied")   # 이 명령은 아무것도 적용하지 않았다 — 보류는 따로 남는다
+        hold = self.hold("W-i")
+        self.assertEqual((hold["main_line"]["state"], hold["by"]["job_id"]), ("ahead", job["job_id"]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -268,6 +268,17 @@ export interface LabJobProgress {
   /** `cycle` only: the chosen strategy was applied and recorded as this step — written before the next experiment starts. */
   applied?: { step?: number; strategy?: string; at?: string; end?: string; days?: number };
   /**
+   * The main-line check the engine ran when a command stopped between changing the main line and saving the world
+   * record. When it found the main line no further than the record, `main_line` below reads "unchanged" instead of "changing".
+   */
+  main_line_check?: LabMainLineCheck;
+  /** True when that stop left a hold record (`hold.json`) on the world. */
+  held?: boolean;
+  /** Set by a command that found the main line equal to the world record and lifted an earlier hold. */
+  hold_released?: { by?: LabHold["by"]; reason?: string | null; held_since?: string; main_line?: LabMainLineCheck };
+  /** `cycle` only: "started" once the engine has entered the next automatic experiment — absent if it stopped before that. */
+  next_experiment?: string;
+  /**
    * `cycle` only: whether the application reached the world record — "applied" (a step carrying this command's id is in
    * the record), "not_applied" (it stopped before the main line was touched), "unknown" (the record could not be read, or
    * it stopped after the main line started changing and before the record was saved). Written when the command closes.
@@ -322,4 +333,33 @@ export interface LabAgentRecord {
   cautions?: string[];
   proposal?: LabProposal | null;
   proposal_rejected_reason?: string | null;
+}
+
+/** The world record's main line compared with the main root's own run records — the engine's judgement, read as is. */
+export interface LabMainLineCheck {
+  /** "same" · "ahead" (the main line advanced, the record was not saved) · "damaged" · "unknown" (could not be compared). */
+  state?: string;
+  reason?: string | null;
+  recorded_run_id?: string | null;
+  head_run_id?: string | null;
+  checked_at?: string;
+}
+
+/**
+ * `hold.json` — left on a world when a command's application could not be confirmed as saved (#381 re-review). While
+ * it exists the engine refuses to change the main line, and the screen locks the buttons that would. Only the engine
+ * writes or removes it: it is lifted when a main-line check finds the main line equal to the world record.
+ */
+export interface LabHold {
+  status?: string;
+  created_at?: string;
+  updated_at?: string;
+  /** The command that left the hold. */
+  by?: { job_id?: string; command?: string; args?: Record<string, unknown> } | null;
+  reason?: string | null;
+  main_line?: LabMainLineCheck;
+  /** The engine's own sentence on what lifts it. */
+  release?: string;
+  /** Set by the reader when the file exists but cannot be parsed — still a hold. */
+  unreadable?: string;
 }

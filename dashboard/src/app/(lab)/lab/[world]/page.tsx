@@ -10,7 +10,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import { isWorldId, loadJob, loadLatestAgent, loadWorld } from "@/lib/artifacts/lab";
+import { isWorldId, loadHold, loadJob, loadLatestAgent, loadWorld } from "@/lib/artifacts/lab";
 import type { LabStep } from "@/lib/artifacts/lab-types";
 import { LAB_ARMS, LAB_STRATEGIES, autoEstimate, jobActive, pendingDecision, restoreConditions, type RestoredConditions } from "@/lib/format/lab";
 import { agentKeyPresent, autoBrief, labEnabled } from "@/lib/lab/run";
@@ -21,6 +21,7 @@ import { AgentButton, AutoBrief, ExploreButton, JobWatcher, StepForm, type StepD
 import { AgentNote, JobBanner, LabHeader, LabNotice, StepCard, Timeline } from "@/components/lab/views";
 import { Fact, Section } from "@/components/sprint/SprintFrame";
 import { Txt, Val } from "@/components/sprint/Value";
+import { HoldNotice } from "@/components/lab/hold";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "실험실 · 세계" };
@@ -64,7 +65,7 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
   const { world: worldId } = await params;
   const query = await searchParams;
   if (!isWorldId(worldId)) notFound();
-  const [loaded, jobLoad, agentLoad] = await Promise.all([loadWorld(worldId), loadJob(worldId), loadLatestAgent(worldId)]);
+  const [loaded, jobLoad, agentLoad, holdLoad] = await Promise.all([loadWorld(worldId), loadJob(worldId), loadLatestAgent(worldId), loadHold(worldId)]);
   if (loaded.kind === "missing") {
     // 세계 기록은 아직 없는데 접수 기록은 있다 — 만들기를 접수했고 엔진이 뜨는 중이거나, 뜨다가 실패 · 거절된 것이다.
     // 「없는 세계」로 돌려보내지 않고 그 기록을 보인다(PR #380 리뷰 P2).
@@ -98,7 +99,10 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
   const job = jobLoad.kind === "ok" ? jobLoad.record : null;
   const agent = agentLoad.kind === "ok" ? agentLoad.record : null;
   const running = jobActive(job) || world.status === "running";
-  const ready = world.status === "ready" && !running;
+  // 보류 — 지난 명령의 적용이 저장됐는지 확인되지 않아 엔진이 남긴 기록. 읽지 못하는 보류 기록도 보류다(풀렸다고 볼 근거가 없다).
+  const hold = holdLoad.kind === "ok" ? holdLoad.record : holdLoad.kind === "unreadable" ? { status: "held", unreadable: holdLoad.message } : null;
+  // 보류 중에는 결정 · 진행 · 실험 버튼을 모두 잠근다 — 푸는 것은 엔진의 본선 확인뿐이다.
+  const ready = world.status === "ready" && !running && hold === null;
   const enabled = labEnabled();
   const steps = world.steps ?? [];
   const restored = restoredFrom(query, steps, world.timeline?.now);
@@ -173,6 +177,7 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
           <StateChip state="violation" label="세계를 만들지 못했습니다" /> <Txt text={world.error} />
         </section>
       ) : null}
+      {hold !== null ? <HoldNotice hold={hold} worldId={worldId} enabled={enabled} busy={running} /> : null}
 
       {pending !== null ? (
         <>
