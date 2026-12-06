@@ -64,10 +64,10 @@ export function Sidebar() {
         <p id="nav-group-lab" className={GROUP_TITLE}>
           실험실
         </p>
-        <p className={GROUP_CAPTION}>세계 만들기 · 전략 비교 · 실험 기록</p>
+        <p className={GROUP_CAPTION}>자동 실험 · 결정 · 기록</p>
         <ul className={GROUP_LIST}>
           <li>
-            <NavLink href="/lab" label="실험 기록" />
+            <NavLink href="/lab" label="자동 실험 · 결정" />
           </li>
         </ul>
       </div>

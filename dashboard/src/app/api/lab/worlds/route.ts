@@ -29,7 +29,9 @@ export async function POST(request: Request) {
     return Response.json({ message: "고객 수 · seed · 과거 기간은 정수로 보냅니다" }, { status: 400 });
   }
   const id = worldId();
-  const args = ["create", "--world", id, "--customers", String(customers), "--seed", String(seed), "--warmup-days", String(warmupDays)];
+  // `auto: true` — 세계를 만들고 곧바로 표준 묶음(일곱 전략 + 예산 시나리오)을 돈다. 화면의 「자동 실험 시작」이 이것이다.
+  const command = body.auto === true ? "auto" : "create";
+  const args = [command, "--world", id, "--customers", String(customers), "--seed", String(seed), "--warmup-days", String(warmupDays)];
   if (typeof name === "string" && name.trim().length > 0) args.push("--name", name.trim().slice(0, 60));
   const started = await startLab(args, id);
   if (!started.ok) return Response.json({ message: started.message }, { status: started.status });

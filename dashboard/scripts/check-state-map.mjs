@@ -24,9 +24,9 @@ import {
 } from "../src/lib/format/metric.ts";
 import { fmtId, fmtPp, fmtSigned, fmtStamp, outcomeName } from "../src/lib/format/sprint.ts";
 import { strategyGloss } from "../src/lib/format/sprint-strategy.ts";
-import { churnModelTitle, jobActive, jobNotice, restoreConditions, ruleSentence, stepTitle, strategyPlain, strategyTitle } from "../src/lib/format/lab.ts";
+import { churnModelTitle, isComparison, jobActive, jobNotice, pendingDecision, phaseWord, restoreConditions, ruleSentence, stepTitle, strategyPlain, strategyShort, strategyTitle, verdictWords } from "../src/lib/format/lab.ts";
 import { resolveFolder, resolvePython } from "../src/lib/lab/paths.ts";
-import { labEnabledFor } from "../src/lib/lab/enabled.ts";
+import { autoBriefFor, labEnabledFor } from "../src/lib/lab/enabled.ts";
 import { readFileSync } from "node:fs";
 
 import {
@@ -1149,6 +1149,77 @@ ok("lab reader: only plain world ids are opened, through the artifact whitelist"
   const reader = codeOnly("../src/lib/artifacts/lab.ts");
   assert.ok(reader.includes("resolveArtifactPath(") && reader.includes("/^[A-Za-z0-9-]{1,64}$/"), "세계 기록을 화이트리스트 · ID 검사 없이 읽는다");
   assert.ok(!reader.includes("data/"), "화면이 시뮬레이터 출력 폴더를 읽는다");
+});
+
+/* ── Automatic experiment (2026-12-06) ──────────────────────────────────────
+ * One click runs the standard portfolio; the engine writes a verdict by a rule fixed beforehand and the screen
+ * shows it first. These pin what must not drift: the strongest word is 「적용 후보」, a decision belongs to the
+ * present time only, the screens add no number of their own, and the agent is asked unprompted only with a key. */
+ok("auto verdict: the strongest word is 적용 후보 — never 권장 — and an unknown verdict is 판정하지 못함", () => {
+  assert.deepEqual(verdictWords({ verdict: "candidate" }), { state: "provisional", title: "적용 후보 — 확인 네 가지 통과", action: "이 방법으로 진행" });
+  assert.equal(verdictWords({ verdict: "keep_rule" }).action, "기존 규칙으로 진행");
+  assert.equal(verdictWords({ verdict: "review" }).state, "gap");
+  for (const odd of [null, undefined, {}, { verdict: "recommended" }, { verdict: "ok" }]) {
+    assert.deepEqual(verdictWords(odd), { state: "not_run", title: "판정하지 못함", action: "진행" });
+  }
+  for (const v of ["candidate", "keep_rule", "review", "not_run"]) {
+    const w = verdictWords({ verdict: v });
+    assert.ok(!/권장|추천|확정|입증/.test(`${w.title} ${w.action}`), `${v} 의 문구가 한 번 돌린 결과를 권장으로 부른다`);
+    assert.notEqual(w.state, "ok", `${v} 를 통과(ok) 칩으로 그린다`);
+  }
+});
+ok("auto decision: only the latest automatic experiment of the present time waits for a decision", () => {
+  const now = "2025-12-21T00:00:00+09:00";
+  const explore = (index, at) => ({ index, kind: "explore", at });
+  assert.equal(pendingDecision([{ index: 0, kind: "create" }, explore(1, now)], now)?.index, 1);
+  assert.equal(pendingDecision([explore(1, "2025-11-09T00:00:00+09:00"), { index: 2, kind: "advance" }, explore(3, now)], now)?.index, 3);
+  assert.equal(pendingDecision([explore(1, now), { index: 2, kind: "advance" }], now), null, "진행한 뒤에도 이전 실험이 결정을 기다린다");
+  assert.equal(pendingDecision([explore(1, "2025-11-09T00:00:00+09:00")], now), null, "세계의 시각과 다른 실험이 결정을 기다린다");
+  assert.equal(pendingDecision([explore(1, now), { index: 2, kind: "compare", at: now }], now)?.index, 1, "직접 실험 하나가 결정을 지운다");
+  for (const odd of [null, undefined, []]) assert.equal(pendingDecision(odd, now), null);
+  assert.equal(pendingDecision([explore(1, now)], null), null);
+  assert.equal(isComparison({ kind: "explore" }), true);
+  assert.equal(isComparison({ kind: "compare" }), true);
+  assert.equal(isComparison({ kind: "advance" }), false);
+  assert.equal(isComparison(null), false);
+  assert.equal(stepTitle({ kind: "explore" }).includes("자동"), true, "자동 실험 단계의 이름에 「자동」이 없다");
+});
+ok("auto words: phases and short strategy lines come from fixed tables, unknown ones are said to be unknown", () => {
+  assert.equal(phaseWord("running"), "진행 중");
+  assert.equal(phaseWord("done"), "끝남");
+  for (const odd of ["toString", "", null, 3]) assert.equal(phaseWord(odd), "상태 미표기");
+  for (const id of ["S0", "S1", "S2", "S3", "S4", "S5", "S6"]) assert.ok((strategyShort(id) ?? "").length > 0, `${id} 의 한 줄 설명이 없다`);
+  for (const odd of ["S9", "toString", "__proto__", null]) assert.equal(strategyShort(odd), null);
+  assert.ok(strategyShort("S5").includes("근사"), "S5 를 최적이라고만 부른다");
+});
+ok("auto screens: every number is the engine's — no ranking, no arithmetic, no zero-filling on screen", () => {
+  const auto = codeOnly("../src/components/lab/auto.tsx");
+  assert.ok(auto.includes('m.status === "ok" && isNum(m.value) ? m.value : null'), "값의 status 를 보지 않고 그린다");
+  assert.ok(!/\.sort\(|\.reduce\(|Math\.(max|min)\(/.test(auto), "화면이 순위를 매기거나 합계를 낸다");
+  assert.ok(auto.includes("step.decision") && auto.includes("decision?.pick") && auto.includes("decision?.cautions"), "판정 · 주의를 기록에서 읽지 않는다");
+  assert.ok(auto.includes("b.definitions?.conversion_rate") && auto.includes("b.definitions?.return_per_won"), "예산 표의 정의를 기록에서 읽지 않는다");
+  assert.ok(auto.includes("중간 결과로 먼저 판단하지 않기"), "진행 중 순위를 감춘 이유가 화면에 없다");
+  for (const rel of ["../src/components/lab/auto.tsx", "../src/app/(lab)/lab/page.tsx"]) {
+    const code = codeOnly(rel);
+    assert.ok(!/\?\?\s*0\b|\|\|\s*0\b|\bNumber\(|parseFloat\(|toFixed\(|toLocaleString\(/.test(code), `${rel} 에 0 채우기 · 화면 계산 패턴이 있다`);
+  }
+  const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
+  assert.ok(page.includes("pendingDecision(steps, world.timeline?.now)"), "결정 대기를 세계의 시각과 견주지 않는다");
+  assert.ok(page.includes("<DecisionHero") && page.indexOf("<DecisionHero") < page.indexOf("<StrategyBoard"), "결론이 근거보다 뒤에 있다");
+  const home = codeOnly("../src/app/(lab)/lab/page.tsx");
+  assert.ok(home.includes("<AutoStartForm") && home.indexOf("<AutoStartForm") < home.indexOf("<CreateWorldForm"), "직접 만들기가 자동 실험보다 앞에 있다");
+});
+ok("auto briefing: asked without a click only when the key is in the server's environment and the lab is on", () => {
+  const local = { AIROI_DASHBOARD_HOST: "127.0.0.1" };
+  assert.equal(autoBriefFor({ ...local }), false);
+  assert.equal(autoBriefFor({ ...local, ANTHROPIC_API_KEY: "  " }), false);
+  assert.equal(autoBriefFor({ ...local, ANTHROPIC_API_KEY: "k" }), true);
+  assert.equal(autoBriefFor({ ...local, ANTHROPIC_API_KEY: "k", AIROI_LAB_AUTO_BRIEF: "0" }), false);
+  assert.equal(autoBriefFor({ AIROI_DASHBOARD_HOST: "0.0.0.0", ANTHROPIC_API_KEY: "k" }), false, "실험 제어가 꺼진 배치에서 에이전트를 부른다");
+  for (const rel of ["../src/components/lab/controls.tsx", "../src/components/lab/auto.tsx", "../src/app/(lab)/lab/[world]/page.tsx", "../src/lib/lab/enabled.ts", "../src/lib/lab/run.ts"]) {
+    const code = codeOnly(rel);
+    assert.ok(!/ANTHROPIC_API_KEY\s*[}`]|\{\s*process\.env\.ANTHROPIC_API_KEY/.test(code), `${rel} 가 키 값을 화면 · 응답에 싣는다`);
+  }
 });
 
 console.log(`\n${passed} assertions passed.`);

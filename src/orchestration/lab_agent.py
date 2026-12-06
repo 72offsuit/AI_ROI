@@ -82,6 +82,10 @@ SYSTEM_PROMPT = f"""당신은 쿠폰 실험을 돕는 분석가입니다. 가상
 - 각 단계는 **탐색 실행 1회**입니다. 구간 추정(신뢰구간)이 없습니다. 차이가 작으면 우연일 수 있다고 말하고, "입증됐다" · "확실하다" 같은 표현은 쓰지 않습니다.
 - 이 기록은 봉인된 최종 평가와 **별개**입니다. 이익 · 매출 · 마케팅비는 그 기간 세계 전체의 값이라 최종 평가의 수치와 정의가 다릅니다. 최종 평가의 숫자를 아는 척하거나 견주지 않습니다.
 - compare 단계는 같은 시점에서 전략별로 갈라 본 것이고 세계의 시간은 그대로입니다. advance 단계는 실제로 시간을 보낸 것입니다(전략을 적용했을 수도, 아닐 수도 있습니다).
+- explore 단계는 **자동 실험**입니다. 엔진이 표준 묶음(전략 일곱 가지 + 가장 높았던 AI 전략의 예산 50% · 200%)을 같은 시점에서 갈라 돌리고,
+  결과를 보기 전에 정해 둔 규칙으로 판정(decision)을 적었습니다. verdict 는 candidate(적용 후보) · keep_rule(기존 규칙 유지) · review(검토 필요) · not_run 입니다.
+  판정은 엔진의 것입니다. 당신은 그 판정을 **바꾸지 않고 풀어 설명**합니다 — 왜 그렇게 나왔는지, 2등과 무엇이 달랐는지, 예산을 바꾸면 어땠는지.
+  「적용 후보」는 한 번 돌린 결과라 「적용 권장」이 아닙니다. 그렇게 부르지 않습니다.
 - 증분 이익은 그 단계의 기준 전략(baseline) 대비입니다.
 
 반드시 지킬 것
@@ -91,10 +95,11 @@ SYSTEM_PROMPT = f"""당신은 쿠폰 실험을 돕는 분석가입니다. 가상
 - 한국어로, 전문 용어를 풀어서 평이하게 씁니다. 전략은 번호와 뜻을 함께 적습니다(예: "S5(예산 안에서 고르는 AI)").
 
 출력
-- summary: 3~5문장. 지금까지 무엇을 했고 무엇이 보였는지.
+- summary: 3~5문장. 지금까지 무엇을 했고 무엇이 보였는지. 가장 최근 단계가 자동 실험이면 그 결정을 앞에 둡니다 — 무엇을 고르라는 판정이고 근거가 무엇인지.
 - findings: 기록에서 읽히는 관찰. 한 항목에 한 가지, 숫자를 붙여서.
 - cautions: 읽을 때 조심할 점(표본 크기, 1회 실행, 값이 없는 칸, 정의 차이 등).
-- proposal: 다음에 해 볼 실험 하나. 마땅한 것이 없으면 null.
+- proposal: 다음에 해 볼 실험 하나. 마땅한 것이 없으면 null. 자동 실험이 이미 돌린 조합(일곱 전략 · 기준 예산)을 그대로 다시 제안하지 않습니다 —
+  표준 묶음에 없는 것(처치를 줄이기, 다른 예산, 사용자 규칙, 다른 기간)만 제안합니다.
   - command: "compare"(같은 시점에서 전략들을 갈라 견준다, 시간은 그대로) 또는 "advance"(시간을 보낸다).
   - strategies: compare 는 둘 이상. advance 는 적용할 전략 하나, 처치 없이 보내려면 빈 배열.
     고를 수 있는 것 — {" / ".join(f"{k}: {v}" for k, v in STRATEGY_PLAIN.items())}
@@ -292,11 +297,51 @@ def _strategy_row(row: Any) -> dict[str, Any] | None:
         incremental_profit_vs_baseline_krw=_cell(row.get("incremental_profit")),
         churn_rate_among_eligible=_cell(row.get("churn_rate")),
     )
+    # 자동 실험이 함께 적는 값 — 있을 때만 옮긴다(직접 실험의 줄에는 없다)
+    for source, name in (("vs_no_action", "profit_vs_no_action_krw"), ("saved_customers", "customers_kept_vs_no_action"),
+                         ("conversion_rate", "purchase_rate_among_eligible"), ("return_per_won", "profit_vs_no_action_per_won_spent")):
+        if isinstance(row.get(source), Mapping):
+            out[name] = _cell(row[source])
+    if _num(row.get("share")) is not None:
+        out["budget_share"] = _num(row.get("share"))
+        out["budget_krw"] = _num(row.get("budget_krw"))
     return out
 
 
+_VERDICTS = ("candidate", "keep_rule", "review", "not_run")
+
+
+def _decision(decision: Any) -> dict[str, Any] | None:
+    """자동 실험의 판정 — 엔진이 규칙으로 낸 것을 그대로 옮긴다."""
+    if not isinstance(decision, Mapping):
+        return None
+    ids = lambda value: value if isinstance(value, str) and value in STRATEGY_IDS else None   # noqa: E731
+    checks = []
+    for item in decision.get("checks", []) if isinstance(decision.get("checks"), list) else []:
+        if isinstance(item, Mapping):
+            checks.append({"label": clean_text(item.get("label")), "pass": item.get("pass") if isinstance(item.get("pass"), bool) else None,
+                           "value": _num(item.get("value")), "limit": _num(item.get("limit")),
+                           "unit": item.get("unit") if item.get("unit") in ("krw", "rate") else None})
+    return {"verdict": decision.get("verdict") if decision.get("verdict") in _VERDICTS else "not_run",
+            "pick": ids(decision.get("pick")), "highest": ids(decision.get("best")), "runner_up": ids(decision.get("runner_up")),
+            "ranking_by_profit_vs_baseline": [sid for sid in decision.get("ranking", []) if ids(sid)]
+            if isinstance(decision.get("ranking"), list) else [],
+            "reason": clean_text(decision.get("reason")), "rule": clean_text(decision.get("rule")), "checks": checks}
+
+
+def _budget_scenarios(scenarios: Any) -> dict[str, Any] | None:
+    if not isinstance(scenarios, Mapping):
+        return None
+    if scenarios.get("status") != "ok":
+        return {"status": "not_run", "reason": clean_text(scenarios.get("reason")) or "사유 미표기"}
+    rows = [row for row in (_strategy_row(r) for r in scenarios.get("rows", [])) if row is not None] \
+        if isinstance(scenarios.get("rows"), list) else []
+    return {"status": "ok", "strategy": scenarios.get("strategy") if isinstance(scenarios.get("strategy"), str) else None,
+            "baseline_budget_krw": _num(scenarios.get("c_rule_krw")), "rows": rows}
+
+
 def _step(step: Any) -> dict[str, Any] | None:
-    if not isinstance(step, Mapping) or step.get("kind") not in ("create", "compare", "advance"):
+    if not isinstance(step, Mapping) or step.get("kind") not in ("create", "compare", "explore", "advance"):
         return None
     out: dict[str, Any] = {"index": _num(step.get("index")), "kind": step["kind"],
                            "from": step.get("at") if isinstance(step.get("at"), str) else None,
@@ -310,7 +355,7 @@ def _step(step: Any) -> dict[str, Any] | None:
               "marketing_cost_krw": _cell(metrics.get("marketing_cost"))}
     if step["kind"] == "create":
         out.update(customers=_num(step.get("customers")), event_count=_num(step.get("event_count")), window=window)
-    elif step["kind"] == "compare":
+    elif step["kind"] in ("compare", "explore"):
         check = step.get("prediction_check") if isinstance(step.get("prediction_check"), Mapping) else {}
         out.update(
             world_advanced=False, conditions=_conditions(step.get("conditions")),
@@ -324,6 +369,12 @@ def _step(step: Any) -> dict[str, Any] | None:
             strategies=[row for row in (_strategy_row(r) for r in step.get("strategies", [])) if row is not None]
             if isinstance(step.get("strategies"), list) else [],
         )
+        if step["kind"] == "explore":
+            targets = step.get("targets") if isinstance(step.get("targets"), Mapping) else {}
+            out.update(automatic=True, decision=_decision(step.get("decision")),
+                       budget_scenarios=_budget_scenarios(step.get("budget_scenarios")),
+                       target_list={"strategy": targets.get("strategy") if isinstance(targets.get("strategy"), str) else None,
+                                    "n_customers": _num(targets.get("n"))})          # 고객 ID 는 싣지 않는다
     else:
         applied = step.get("applied") if isinstance(step.get("applied"), Mapping) else {}
         out.update(

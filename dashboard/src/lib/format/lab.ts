@@ -5,7 +5,7 @@
  * thing: the file's id (S0 … S6 · RULE) is always printed next to the plain name. A name is a gloss,
  * not a result (DG-3) — an id that is not listed is shown as written.
  */
-import type { LabJob, LabRule, LabStep } from "@/lib/artifacts/lab-types";
+import type { LabDecision, LabJob, LabRule, LabStep } from "@/lib/artifacts/lab-types";
 // Relative with the extension on purpose: scripts/check-state-map.mjs loads this file with plain Node,
 // which resolves neither the "@/…" alias nor an extensionless path.
 import { armGloss } from "./sprint-customers.ts";
@@ -21,6 +21,26 @@ const STRATEGY_PLAIN: Record<string, string> = {
   S6: "규칙이 고른 고객 + AI 가 고른 쿠폰",
   RULE: "사용자 규칙",
 };
+
+/**
+ * One short line per strategy for boards where seven of them sit in a column — who gets something, and what.
+ * A gloss of `src/decision/strategies.py`, shorter than `strategyGloss`; it promises nothing the longer one does not.
+ */
+const STRATEGY_SHORT: Record<string, string> = {
+  S0: "아무에게도 보내지 않습니다",
+  S1: "28~90일 동안 안 산 고객(2회 이상 구매)에게 같은 쿠폰",
+  S2: "떠날 확률이 높은 고객부터, 같은 쿠폰",
+  S3: "쿠폰 효과가 있을 고객에게, 고객마다 효과가 가장 큰 것",
+  S4: "효과 × 고객 가치 − 비용이 남는 고객에게, 고객마다 가장 남는 것",
+  S5: "S4 의 기준으로, 예산 안에서 고객과 쿠폰을 함께 고름(근사)",
+  S6: "기존 규칙이 고른 고객에게, AI 가 고객마다 고른 것",
+  RULE: "사용자가 정한 규칙의 고객에게, 정한 것",
+};
+
+export function strategyShort(id: unknown): string | null {
+  if (typeof id !== "string") return null;
+  return Object.hasOwn(STRATEGY_SHORT, id) ? STRATEGY_SHORT[id] : null;
+}
 
 /** Order the forms list strategies in. */
 export const LAB_STRATEGIES = ["S0", "S1", "S2", "S3", "S4", "S5", "S6", "RULE"] as const;
@@ -55,6 +75,7 @@ export function armTitle(arm: string): string {
 export function stepTitle(step: LabStep): string {
   if (step.kind === "create") return "세계 만들기 · 과거 기록 생성";
   if (step.kind === "compare") return "전략 비교 — 같은 시점에서 갈라 보기";
+  if (step.kind === "explore") return "자동 실험 — 일곱 가지 방법을 한 번에";
   if (step.kind === "advance") {
     const id = step.applied?.id;
     return typeof id === "string" && id.length > 0 ? `적용해 진행 — ${strategyTitle(id)}` : "처치 없이 진행";
@@ -165,7 +186,7 @@ export interface RestoredConditions {
  * An older card applies to the world as it is NOW: when the world's time is past the comparison's, that is said.
  */
 export function restoreConditions(step: LabStep | null | undefined, worldNow: unknown): RestoredConditions | null {
-  if (step === null || step === undefined || step.kind !== "compare") return null;
+  if (step === null || step === undefined || (step.kind !== "compare" && step.kind !== "explore")) return null;
   const c = step.conditions;
   if (c === null || c === undefined || typeof c !== "object") return null;
   const arms = Array.isArray(c.arms) ? LAB_ARMS.filter((arm) => c.arms?.includes(arm)) : [];
@@ -200,4 +221,46 @@ export function restoreConditions(step: LabStep | null | undefined, worldNow: un
     lines,
     moved,
   };
+}
+
+
+/** Steps that hold a strategy comparison — a hand-made one or the automatic portfolio. */
+export function isComparison(step: LabStep | null | undefined): boolean {
+  return step !== null && step !== undefined && (step.kind === "compare" || step.kind === "explore");
+}
+
+export interface VerdictWords {
+  /** Chip state — never "ok": one exploratory run cannot be a recommendation to ship. */
+  state: "provisional" | "gap" | "not_run" | "planned";
+  title: string;
+  /** What the primary button does, in the user's words. */
+  action: string;
+}
+
+/**
+ * The engine's verdict in the screen's words. `candidate` is the strongest thing it says: the pre-agreed checks all
+ * passed in ONE run of ONE world — a candidate to apply, shown with the provisional chip, not a green "recommended".
+ */
+export function verdictWords(decision: LabDecision | null | undefined): VerdictWords {
+  const verdict = decision?.verdict;
+  if (verdict === "candidate") return { state: "provisional", title: "적용 후보 — 확인 네 가지 통과", action: "이 방법으로 진행" };
+  if (verdict === "keep_rule") return { state: "planned", title: "기존 규칙 유지 — 더 남긴 방법이 없음", action: "기존 규칙으로 진행" };
+  if (verdict === "review") return { state: "gap", title: "검토 필요 — 확인을 다 통과하지 못함", action: "그래도 이 방법으로 진행" };
+  return { state: "not_run", title: "판정하지 못함", action: "진행" };
+}
+
+/** The latest automatic experiment made at the world's present time — the one a decision is pending on. */
+export function pendingDecision(steps: LabStep[] | null | undefined, worldNow: unknown): LabStep | null {
+  if (!Array.isArray(steps) || typeof worldNow !== "string") return null;
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const step = steps[i];
+    if (step.kind === "explore") return step.at === worldNow ? step : null;
+    if (step.kind === "advance") return null;
+  }
+  return null;
+}
+
+const PHASE_WORDS: Record<string, string> = { pending: "대기", running: "진행 중", done: "끝남", skipped: "건너뜀" };
+export function phaseWord(status: unknown): string {
+  return typeof status === "string" && Object.hasOwn(PHASE_WORDS, status) ? PHASE_WORDS[status] : "상태 미표기";
 }

@@ -30,7 +30,7 @@ import { resolve } from "node:path";
 import { loadJob } from "@/lib/artifacts/lab";
 import { RESULTS_DIR } from "@/lib/artifacts/paths";
 
-import { labEnabledFor } from "./enabled";
+import { autoBriefFor, labEnabledFor } from "./enabled";
 import { resolveFolder, resolvePython } from "./paths";
 
 const REPO_ROOT = resolve(process.cwd(), "..");
@@ -42,6 +42,17 @@ const ACCEPT_TIMEOUT_MS = 15000;
 
 export function labEnabled(): boolean {
   return labEnabledFor(process.env);
+}
+
+/** Whether the agent's key is in this server's environment — only that it is there; its value is never read here. */
+export function agentKeyPresent(): boolean {
+  const key = process.env.ANTHROPIC_API_KEY;
+  return typeof key === "string" && key.trim().length > 0;
+}
+
+/** True when the briefing agent may be asked without a click (key present in this server's environment, lab on). */
+export function autoBrief(): boolean {
+  return autoBriefFor(process.env);
 }
 
 export type StartResult = { ok: true } | { ok: false; status: number; message: string };

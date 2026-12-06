@@ -112,7 +112,7 @@ export function JobBanner({ job }: { job: LabJob | null }) {
 export function Timeline({ world }: { world: LabWorld }) {
   const steps = world.steps ?? [];
   const main = steps.filter((s) => s.kind === "create" || s.kind === "advance");
-  const compares = steps.filter((s) => s.kind === "compare");
+  const compares = steps.filter((s) => s.kind === "compare" || s.kind === "explore");
   return (
     <Section title="타임라인" note="왼쪽에서 오른쪽으로 시간이 흐릅니다. 진행한 구간의 너비는 기간(일)에 비례하고(과거 기록 칸은 줄여 그렸습니다), ◆ 는 그 시점에서 전략을 갈라 견준 자리입니다.">
       <ol className="flex items-stretch gap-xs overflow-x-auto pb-xs">
@@ -213,7 +213,7 @@ function CreateCard({ step }: { step: LabStep }) {
   );
 }
 
-function Prediction({ step }: { step: LabStep }) {
+export function Prediction({ step }: { step: LabStep }) {
   const p = step.prediction;
   if (p === null || p === undefined) return null;
   const counts = p.churn?.histogram?.counts ?? [];
@@ -421,7 +421,7 @@ function AdvanceCard({ step }: { step: LabStep }) {
 
 export function StepCard({ step, worldId, canAct }: { step: LabStep; worldId: string; canAct: boolean }) {
   if (step.kind === "create") return <CreateCard step={step} />;
-  if (step.kind === "compare") return <CompareCard step={step} worldId={worldId} canAct={canAct} />;
+  if (step.kind === "compare" || step.kind === "explore") return <CompareCard step={step} worldId={worldId} canAct={canAct} />;
   if (step.kind === "advance") return <AdvanceCard step={step} />;
   return (
     <StepShell step={step}>

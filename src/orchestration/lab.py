@@ -458,7 +458,9 @@ def strategy_entry(strategy: str, assignments: Mapping[str, str], costs: Mapping
 
 
 # ── 명령 ───────────────────────────────────────────────────────────────────
-def cmd_create(args: argparse.Namespace) -> str:
+def cmd_create(args: argparse.Namespace, outer: "Job | None" = None, on_phase: Any = None) -> str:
+    """세계를 만든다. ``outer`` 는 자동 실험(`lab_auto`)이 넘기는 진행 기록이다 — 있으면 이 단계가 끝내지 않는다.
+    ``on_phase`` 는 「만들기」 · 「과거 생활」 단계가 시작될 때 불린다(화면의 단계 판)."""
     if args.seed in RESERVED_SEEDS:
         raise LabError(f"seed {args.seed} 는 최종 평가 · 재평가에 쓴 세계다 — 실험실에서 다시 만들지 않는다(DR-226 HOLD-002)")
     if not (100 <= args.customers <= MAX_CUSTOMERS):
@@ -469,9 +471,10 @@ def cmd_create(args: argparse.Namespace) -> str:
     world_id = args.world or f"W-{datetime.now(KST):%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
     folder = world_dir(world_id)
     main_root = data_root() / world_id / "raw" / "main"
-    job = Job(world_id, "create", {"customers": args.customers, "seed": args.seed, "warmup_days": args.warmup_days})
+    job = outer or Job(world_id, "create", {"customers": args.customers, "seed": args.seed, "warmup_days": args.warmup_days})
     if (folder / "world.json").exists():   # 슬롯을 잡은 뒤에 본다 — 같은 ID 의 만들기 둘이 함께 통과하지 않게
-        job.fail(LabError(f"이미 있는 세계다: {world_id}"))
+        if outer is None:
+            job.fail(LabError(f"이미 있는 세계다: {world_id}"))
         raise LabError(f"이미 있는 세계다: {world_id}")
     world: dict[str, Any] = {
         "lab": LAB, "world_id": world_id, "name": args.name or world_id, "created_at": now_iso(), "status": "running",
@@ -484,8 +487,12 @@ def cmd_create(args: argparse.Namespace) -> str:
     write_json(folder / "world.json", world)
     try:
         t0 = time.time()
+        if on_phase is not None:
+            on_phase("create", f"{args.customers:,}명")
         job.stage(f"고객 {args.customers:,}명 생성")
         sim.init(seed=args.seed, num_customers=args.customers, profile=PROFILE, output_root=main_root)
+        if on_phase is not None:
+            on_phase("history", f"{args.warmup_days}일")
         job.stage(f"과거 {args.warmup_days}일 시뮬레이션")
         summary = sim.advance(args.warmup_days)
         job.stage("기록 집계")
@@ -503,12 +510,14 @@ def cmd_create(args: argparse.Namespace) -> str:
         })
         world["status"] = "ready"
         write_json(folder / "world.json", world)
-        job.finish("done")
+        if outer is None:
+            job.finish("done")
     except Exception as error:
         world["status"] = "failed"
         world["error"] = f"{type(error).__name__}: {error}"
         write_json(folder / "world.json", world)
-        job.finish("failed", world["error"])
+        if outer is None:
+            job.finish("failed", world["error"])
         raise
     return world_id
 
@@ -799,14 +808,43 @@ def build_parser() -> argparse.ArgumentParser:
     schedule.add_argument("--strategies", default=None, help=argparse.SUPPRESS)
     schedule.add_argument("--strategy", default=None, help=argparse.SUPPRESS)
     conditions(schedule)
+    # 자동 실험(`lab_auto`) — 사람이 실험을 짜지 않는다. 표준 묶음을 한 번에 돌리고 권고를 낸다.
+    auto = sub.add_parser("auto", help="세계를 만들고(없으면) 표준 묶음을 한 번에 돈다 — 일곱 전략 + 예산 50 · 200%")
+    auto.add_argument("--world", required=True)
+    auto.add_argument("--customers", type=int, default=2000)
+    auto.add_argument("--seed", type=int, default=7)
+    auto.add_argument("--warmup-days", type=int, default=rs.EXPERIMENT.run.warmup_days)
+    auto.add_argument("--name")
+    auto.add_argument("--models", help="저장 모델 폴더(models/<run_id>). 기본: AIROI_LAB_MODELS")
+    auto.add_argument("--days", type=int, default=rs.LABEL_WINDOW_DAYS)
+
+    explore = sub.add_parser("explore", help="지금 시점에서 표준 묶음을 돌고 권고를 낸다(본선은 그대로)")
+    explore.add_argument("--world", required=True)
+    explore.add_argument("--days", type=int, default=rs.LABEL_WINDOW_DAYS)
+
+    cycle = sub.add_parser("cycle", help="결정한 전략을 적용해 진행한 뒤 다시 표준 묶음을 돈다")
+    cycle.add_argument("--world", required=True)
+    cycle.add_argument("--from-step", type=int, required=True, help="결정의 근거가 된 자동 실험 단계 번호")
+    cycle.add_argument("--strategy", help="적용할 전략(S1 ~ S6). 비우거나 S0 이면 처치 없이 진행")
+    cycle.add_argument("--days", type=int, default=rs.LABEL_WINDOW_DAYS)
     return parser
+
+
+def _auto(name: str) -> Any:
+    """자동 실험 명령은 `lab_auto` 에 있다 — 그 모듈이 이 모듈을 불러 쓰므로 여기서는 늦게 불러온다."""
+    def run(args: argparse.Namespace) -> str:
+        from src.orchestration import lab_auto
+
+        return getattr(lab_auto, name)(args)
+    return run
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         world_id = {"create": cmd_create, "compare": cmd_compare, "advance": cmd_advance,
-                    "schedule": cmd_schedule}[args.command](args)
+                    "schedule": cmd_schedule, "auto": _auto("cmd_auto"), "explore": _auto("cmd_explore"),
+                    "cycle": _auto("cmd_cycle")}[args.command](args)
     except LabError as error:
         print(f"실행하지 않았다: {error}", file=sys.stderr)
         return 2

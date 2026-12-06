@@ -34,7 +34,7 @@ async function side(value: string | string[] | undefined): Promise<Side | null> 
   if (!isWorldId(worldId) || index === undefined || !/^\d{1,4}$/.test(index)) return null;
   const loaded = await loadWorld(worldId);
   if (loaded.kind !== "ok") return null;
-  const step = (loaded.record.steps ?? []).find((s) => s.index === parseInt(index, 10) && s.kind === "compare");
+  const step = (loaded.record.steps ?? []).find((s) => s.index === parseInt(index, 10) && (s.kind === "compare" || s.kind === "explore"));
   return step === undefined ? null : { ref: `${worldId}:${index}`, world: loaded.record, step };
 }
 
@@ -50,7 +50,7 @@ export default async function ComparePage({ searchParams }: { searchParams: Prom
     for (const { worldId, load } of worlds) {
       if (load.kind !== "ok") continue;
       for (const step of load.record.steps ?? []) {
-        if (step.kind !== "compare") continue;
+        if (step.kind !== "compare" && step.kind !== "explore") continue;
         picks.push({ ref: `${worldId}:${step.index}`, label: `${load.record.name ?? worldId} · 단계 ${step.index}`, at: step.at });
       }
     }

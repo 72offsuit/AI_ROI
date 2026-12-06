@@ -146,6 +146,10 @@ export interface LabeledBarRow {
   value: number | null;
   /** Already formatted text for the value column; `null` → "계산 불가". */
   display: string | null;
+  /** A short tag printed before the name (e.g. the row the engine picked). A label, not an ordering. */
+  mark?: string | null;
+  /** A control that acts on this row (a link or a button), drawn after the value. */
+  action?: React.ReactNode;
 }
 
 /**
@@ -166,6 +170,7 @@ export function LabeledBars({ rows, ariaLabel }: { rows: LabeledBarRow[]; ariaLa
   const [d0, d1] = extent(present.length > 0 ? present : [0, 1], [0]);
   const pct = (v: number) => ((Math.min(Math.max(v, d0), d1) - d0) / (d1 - d0)) * 100;
   const zero = pct(0);
+  const acts = rows.some((r) => r.action !== undefined && r.action !== null);
   return (
     <ul aria-label={ariaLabel} className="flex flex-col">
       {rows.map((r) => {
@@ -174,10 +179,17 @@ export function LabeledBars({ rows, ariaLabel }: { rows: LabeledBarRow[]; ariaLa
         return (
           <li
             key={r.key}
-            className="grid grid-cols-1 items-center gap-x-lg gap-y-sm border-t border-border py-md first:border-t-0 md:grid-cols-[minmax(0,24rem)_minmax(8rem,1fr)_10rem]"
+            className={`grid grid-cols-1 items-center gap-x-lg gap-y-sm border-t border-border py-md first:border-t-0 ${
+              acts ? "md:grid-cols-[minmax(0,22rem)_minmax(6rem,1fr)_9rem_8rem]" : "md:grid-cols-[minmax(0,24rem)_minmax(8rem,1fr)_10rem]"
+            }`}
           >
             <div className="min-w-0">
-              <p className="text-label-md text-text">{r.title}</p>
+              <p className="text-label-md text-text">
+                {typeof r.mark === "string" && r.mark.length > 0 ? (
+                  <span className="mr-sm inline-flex items-center rounded-full border border-primary bg-surface-selected px-sm text-body-sm font-semibold text-primary">{r.mark}</span>
+                ) : null}
+                {r.title}
+              </p>
               {r.sub === null ? null : <p className="mt-xs text-body-sm text-text-secondary">{r.sub}</p>}
             </div>
             <div className="relative h-8" aria-hidden="true">
@@ -192,6 +204,7 @@ export function LabeledBars({ rows, ariaLabel }: { rows: LabeledBarRow[]; ariaLa
             <p className="text-headline-sm md:text-right">
               <Val text={r.display} />
             </p>
+            {acts ? <div className="md:text-right">{r.action ?? null}</div> : null}
           </li>
         );
       })}

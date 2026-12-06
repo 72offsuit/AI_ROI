@@ -3,6 +3,8 @@
  *   { command: "compare", strategies: [...], days, budget_krw?, arms?, rule?, note? }
  *   { command: "advance", days, strategy?, budget_krw?, arms?, rule?, note? }
  *   { command: "schedule", steps: [{ days, strategy|null }, …], budget_krw?, arms?, rule?, note? }
+ *   { command: "explore", days? }                          — the standard portfolio at the present time
+ *   { command: "cycle", from: <explore step>, strategy|null, days? } — apply the decision, move on, explore again
  * Shape is checked here; what is *allowed* (ids, ranges, a running job) is the engine's call.
  */
 import { isWorldId } from "@/lib/artifacts/lab";
@@ -48,6 +50,26 @@ export async function POST(request: Request, { params }: { params: Promise<{ wor
   } catch {
     return Response.json({ message: "요청 본문이 JSON 이 아닙니다" }, { status: 400 });
   }
+  // 자동 실험 — 조건을 받지 않는다(표준 묶음). explore = 지금 시점에서 실험만, cycle = 결정한 전략을 적용해 진행한 뒤 다시 실험.
+  if (body.command === "explore" || body.command === "cycle") {
+    const auto: string[] = [body.command, "--world", world];
+    if (body.days !== undefined && body.days !== null) {
+      if (!isInt(body.days)) return Response.json({ message: "기간(일)은 정수로 보냅니다" }, { status: 400 });
+      auto.push("--days", String(body.days));
+    }
+    if (body.command === "cycle") {
+      if (!isInt(body.from)) return Response.json({ message: "결정의 근거가 된 자동 실험 단계 번호가 없습니다" }, { status: 400 });
+      auto.push("--from-step", String(body.from));
+      if (body.strategy !== undefined && body.strategy !== null) {
+        if (!isId(body.strategy)) return Response.json({ message: "전략 ID 형식이 맞지 않습니다" }, { status: 400 });
+        auto.push("--strategy", body.strategy);
+      }
+    }
+    const begun = await startLab(auto, world);
+    if (!begun.ok) return Response.json({ message: begun.message }, { status: begun.status });
+    return Response.json({ world_id: world });
+  }
+
   const extra = conditionArgs(body);
   if (typeof extra === "string") return Response.json({ message: extra }, { status: 400 });
 
