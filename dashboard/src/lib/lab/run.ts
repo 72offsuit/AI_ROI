@@ -32,6 +32,7 @@ import { RESULTS_DIR } from "@/lib/artifacts/paths";
 
 import { autoBriefFor, labEnabledFor } from "./enabled";
 import { resolveFolder, resolvePython } from "./paths";
+import { exitAnswer } from "./accept";
 
 const REPO_ROOT = resolve(process.cwd(), "..");
 /** How long the agent route waits to hear a refusal before answering "started" (the agent writes no accepted record). */
@@ -63,8 +64,9 @@ export type StartResult = { ok: true } | { ok: false; status: number; message: s
  * With `worldId` (the lab engine): the request is answered "accepted" only once the accepted record of THIS
  * command can be read — `job.json` carrying the command id handed to the front desk (#380 review, 2nd round).
  * A front desk that ends before writing it is reported back to the form with its last line, not as a success
- * that leads to a page with no record. Without `worldId` (the agent, which writes no accepted record) the old
- * grace period is used.
+ * that leads to a page with no record. The same holds when it ends with exit code 0: the record is read once
+ * more after the exit, and without this command's record the answer is a failure (`./accept.ts`, 3rd round).
+ * Without `worldId` (the agent, which writes no accepted record) the old grace period is used.
  */
 function start(module: string, args: string[], worldId: string | null): Promise<StartResult> {
   const python = resolvePython(process.env.AIROI_PYTHON, process.cwd());
@@ -82,10 +84,12 @@ function start(module: string, args: string[], worldId: string | null): Promise<
       if (handles.timer !== undefined) clearTimeout(handles.timer);
       done(result);
     };
-    const ended = (code: number | null): StartResult =>
-      code === 0
-        ? { ok: true }
-        : { ok: false, status: code === 2 || code === 3 ? 400 : 500, message: lastLine(stderr) || `엔진이 종료 코드 ${String(code)} 로 끝났습니다` };
+    // 종료가 먼저 온 경우의 답 — 종료 코드 0 이어도 세계 명령은 이 명령의 접수 기록이 읽혀야 「접수됨」이다.
+    const ended = async (code: number | null): Promise<StartResult> => {
+      if (code !== 0 || worldId === null) return exitAnswer(code, worldId !== null, null, jobId, lastLine(stderr));
+      const job = await loadJob(worldId);
+      return exitAnswer(code, true, job.kind === "ok" ? job.record.job_id : null, jobId, lastLine(stderr));
+    };
     const child = spawn(python, ["-m", module, ...args], {
       cwd: REPO_ROOT,
       detached: true,
@@ -105,7 +109,8 @@ function start(module: string, args: string[], worldId: string | null): Promise<
     child.on("exit", (code) => {
       exited = code;
       // 접수 기록을 쓰기 전에 끝났거나(기록 없음) 곧바로 거절 · 실패한 경우 — 사유를 요청 화면에 돌려준다.
-      finish(ended(code));
+      void ended(code).then(finish, (error: unknown) =>
+        finish({ ok: false, status: 500, message: `접수 기록을 읽지 못했습니다 — ${error instanceof Error ? error.message : String(error)}` }));
     });
     if (worldId === null) {
       handles.timer = setTimeout(() => {

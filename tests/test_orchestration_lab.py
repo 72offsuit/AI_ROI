@@ -142,6 +142,94 @@ class Records(unittest.TestCase):
         self.assertEqual(body["progress"], {"kind": "compare", "done": ["S0"], "current": "S1"})
         self.assertTrue(lab.lab_launch.lock_path("W-a").exists())   # 슬롯은 창구의 것이다 — 엔진이 놓지 않는다
 
+    def test_a_late_engine_refuses_when_another_command_took_the_slot(self):
+        """PR #380 리뷰 4차 P2 — 창구 A 가 죽은 사이 B 가 슬롯을 회수했다. 뒤늦게 이어받으러 온 엔진 A 는 아무것도 쓰지 않고
+        멈추고, 엔진 B 의 인수는 통과한다. 전에는 A 가 미리 읽어 둔 ID 로 지나가 B 의 접수 기록을 ``running A`` 로 덮었다."""
+        launch, dead = lab.lab_launch, 2 ** 22 + 2222
+        path = lab.world_dir("W-h") / "job.json"
+        launch.write_job(path, {"status": "starting", "pid": dead, "command": "compare", "job_id": "a" * 16})
+        launch.lock_path("W-h").write_text(json.dumps({"job_id": "a" * 16, "pid": dead, "command": "compare"}), encoding="utf-8")
+        self.assertIsNone(launch.acquire_slot("W-h", "b" * 16, "advance"))     # 슬롯에 살아 있는 것이 없다 — B 가 회수한다
+        accepted_b = {"status": "starting", "pid": os.getpid(), "command": "advance", "job_id": "b" * 16,
+                      "accepted_at": "2026-12-07T05:00:00+09:00"}
+        launch.write_job(path, accepted_b)
+        lock_b = launch.read_job(launch.lock_path("W-h"))
+        with mock.patch.dict(os.environ, {launch.LAUNCH_PID_ENV: str(dead), launch.JOB_ID_ENV: "a" * 16}), \
+                self.assertRaises(lab.LabError) as caught:
+            lab.Job("W-h", "compare", {})
+        self.assertIn("접수 슬롯이 이 명령의 것이 아니다", str(caught.exception))
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), accepted_b)      # B 의 접수 기록 그대로다
+        self.assertEqual(launch.read_job(launch.lock_path("W-h")), lock_b)              # 슬롯에도 손대지 않았다
+        with mock.patch.dict(os.environ, {launch.LAUNCH_PID_ENV: str(os.getpid()), launch.JOB_ID_ENV: "b" * 16}):
+            job = lab.Job("W-h", "advance", {})
+        body = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((body["status"], body["pid"], body["job_id"], body["accepted_at"]),
+                         ("running", os.getpid(), "b" * 16, accepted_b["accepted_at"]))
+        self.assertEqual(launch.read_job(launch.lock_path("W-h"))["engine_pid"], os.getpid())   # 슬롯에 엔진이 이어졌다
+        job.finish("done")
+        self.assertTrue(launch.lock_path("W-h").exists())                               # 슬롯은 창구가 놓는다
+
+    def test_no_command_takes_the_slot_while_an_engine_is_taking_over(self):
+        """PR #380 리뷰 4차 P2 — 창구가 죽은 뒤 엔진 A 가 이어받는 **도중에** B 가 접수를 시도한다(끼어드는 자리로 순서를 강제).
+        B 는 거절되고, 잠금과 진행 기록은 같은 명령(A)의 것으로 남는다 — `job.lock=B` · `job.json=A` 가 되지 않는다."""
+        launch, dead = lab.lab_launch, 2 ** 22 + 3333
+        path = lab.world_dir("W-g") / "job.json"
+        launch.write_job(path, {"status": "starting", "pid": dead, "command": "compare", "job_id": "a" * 16})
+        launch.lock_path("W-g").write_text(json.dumps({"job_id": "a" * 16, "pid": dead, "command": "compare"}), encoding="utf-8")
+        seen = {}
+
+        def step(name):
+            if name == "handover-verified" and "b" not in seen:
+                seen["b"] = launch.acquire_slot("W-g", "b" * 16, "advance")
+                seen["record"] = json.loads(path.read_text(encoding="utf-8"))
+
+        with mock.patch.object(launch, "_STEP", step), mock.patch.object(launch, "GUARD_WAIT_S", 0.05), \
+                mock.patch.dict(os.environ, {launch.LAUNCH_PID_ENV: str(dead), launch.JOB_ID_ENV: "a" * 16}):
+            job = lab.Job("W-g", "compare", {})
+        self.assertIn("접수 판단이 다른 명령에 붙잡혀 있다", seen["b"])
+        self.assertEqual((seen["record"]["job_id"], seen["record"]["status"]), ("a" * 16, "starting"))
+        lock, body = launch.read_job(launch.lock_path("W-g")), json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((lock["job_id"], lock["engine_pid"]), ("a" * 16, os.getpid()))
+        self.assertEqual((body["job_id"], body["status"], body["pid"]), ("a" * 16, "running", os.getpid()))
+        self.assertIn("엔진이 아직 돌고 있다", launch.acquire_slot("W-g", "b" * 16, "advance"))   # 그 뒤의 접수도 살아 있는 엔진을 본다
+        job.finish("done")
+
+    def test_an_engine_that_cannot_get_the_guard_lock_takes_over_nothing(self):
+        """PR #380 리뷰 5차 P2 — 창구가 죽은 뒤 엔진 A 의 보호 잠금에만 오류(`ENOLCK`)가 난다. 전에는 그것을 「잠금이 없는 환경」으로
+        보고 구간 없이 이어받아, 그 사이 진짜 잠금으로 접수한 B 의 슬롯과 접수 기록을 A 로 되돌렸다. 이제 A 는 쓰기 전에 멈춘다."""
+        import errno
+
+        launch, dead = lab.lab_launch, 2 ** 22 + 4444
+        path = lab.world_dir("W-k") / "job.json"
+        self.assertIsNone(launch.acquire_slot("W-k", "a" * 16, "compare"))              # 창구 A 는 보호 잠금을 쥐고 접수했다
+        accepted = {"status": "starting", "pid": dead, "command": "compare", "job_id": "a" * 16}
+        launch.write_job(path, accepted)
+        launch.lock_path("W-k").write_text(json.dumps({"job_id": "a" * 16, "pid": dead, "command": "compare"}), encoding="utf-8")
+        lock_a = launch.read_job(launch.lock_path("W-k"))
+        real, failing = launch.fcntl.flock, {"on": True}
+
+        def flock(fd, operation):
+            if failing["on"] and operation != launch.fcntl.LOCK_UN:
+                raise OSError(errno.ENOLCK, os.strerror(errno.ENOLCK))
+            real(fd, operation)
+
+        with mock.patch.object(launch.fcntl, "flock", flock), mock.patch.object(launch, "GUARD_WAIT_S", 0.05):
+            with mock.patch.dict(os.environ, {launch.LAUNCH_PID_ENV: str(dead), launch.JOB_ID_ENV: "a" * 16}), \
+                    self.assertRaises(lab.LabError) as caught:
+                lab.Job("W-k", "compare", {})
+            self.assertIn("보호 잠금을 얻지 못해 슬롯을 확인하지 못했다", str(caught.exception))
+            self.assertEqual((json.loads(path.read_text(encoding="utf-8")), launch.read_job(launch.lock_path("W-k"))), (accepted, lock_a))
+            failing["on"] = False                                                       # B 는 진짜 잠금으로 죽은 슬롯을 회수한다
+            self.assertIsNone(launch.acquire_slot("W-k", "b" * 16, "advance"))
+            accepted_b = {"status": "starting", "pid": os.getpid(), "command": "advance", "job_id": "b" * 16}
+            launch.write_job(path, accepted_b)
+            lock_b = launch.read_job(launch.lock_path("W-k"))
+            failing["on"] = True                                                        # 뒤늦은 A — B 의 것을 되돌리지 못한다
+            with mock.patch.dict(os.environ, {launch.LAUNCH_PID_ENV: str(dead), launch.JOB_ID_ENV: "a" * 16}), \
+                    self.assertRaises(lab.LabError):
+                lab.Job("W-k", "compare", {})
+            self.assertEqual((json.loads(path.read_text(encoding="utf-8")), launch.read_job(launch.lock_path("W-k"))), (accepted_b, lock_b))
+
     def test_a_condition_that_stops_before_any_work_is_a_refusal_not_a_failure(self):
         """슬롯을 잡은 뒤 최신 세계 기록을 읽는다. 준비되지 않은 세계는 아무것도 하지 않고 거절로 남는다."""
         world = self._ready_world("W-n")
