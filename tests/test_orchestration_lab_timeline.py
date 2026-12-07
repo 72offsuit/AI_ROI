@@ -188,6 +188,72 @@ class Evidence(unittest.TestCase):
         self.assertEqual((again["status"], again["from"]), ("ok", lab.iso(day(0))))      # 처음 날짜부터 다시 싣는다
         self.assertEqual([row["revenue"] for row in again["rows"]], [0, 120, 0, 0])
 
+    # ── 표식 없는 옛 조각(PR #383 재리뷰 P2) ───────────────────────────────────────────────
+    def legacy(self, start, end, revenues):
+        """근거 확인 규칙 전의 저장 형식 — ``ok`` 지만 그 날짜들이 관측 검증을 거쳤는지 적혀 있지 않다."""
+        rows = [{"date": (start + timedelta(days=i)).strftime("%Y-%m-%d"), "orders": 0, "revenue": value} for i, value in enumerate(revenues)]
+        return {"status": "ok", "reason": None, "from": lab.iso(start), "to": lab.iso(end), "rows": rows, "revenue_total": sum(revenues)}
+
+    def world_with(self, *mains):
+        steps = [{"index": 0, "kind": "create"}]
+        for main in mains:
+            steps.append({"index": len(steps), "kind": "explore", "timeline": {"main": main}})
+        return {"timeline": {"start": lab.iso(day(0))}, "steps": steps}
+
+    def test_an_unmarked_zero_from_the_old_format_is_read_again_once_the_data_is_there(self):
+        """리뷰어의 반례: 옛 형식이 관측되지 않은 이틀을 ``ok`` · 0원으로 저장했다. 최신 코드가 그 조각의 ``ok`` 와 끝 시각만 보고
+        그 이틀을 다시 읽지 않아, 근거와 구매 120원이 있는 표가 와도 옛 0 이 남았다."""
+        world = self.world_with(self.legacy(day(0), day(2), [0, 0]))
+        self.assertIsNone(lab_timeline.covered_until(world["steps"], world["timeline"]["start"]))   # 실은 것으로 치지 않는다
+        recovered = events([("purchase", day(1, 9), "C1", 120)])
+        again = lab_timeline.main_segment(recovered, world, day(4), OK)
+        self.assertEqual((again["status"], again["from"], again["to"]), ("ok", lab.iso(day(0)), lab.iso(day(4))))
+        self.assertEqual([row["revenue"] for row in again["rows"]], [0, 120, 0, 0])   # 그 이틀을 처음부터 다시 집계했다
+        self.assertEqual(again["evidence"], {"status": "ok", "basis": lab_timeline.MAIN_BASIS})
+        self.assertTrue(lab_timeline.verified(again))
+        # 근거가 없으면 이번에도 싣지 않는다 — 옛 0 을 대신할 값도, 새 0 도 만들지 않는다
+        self.assertEqual(lab_timeline.main_segment(recovered, world, day(4), {"status": "not_run", "reason": "읽기 근거가 없다"})["status"], "not_run")
+
+    def test_only_marked_segments_chained_from_the_start_count_as_recorded(self):
+        first = lab_timeline.main_segment(self.sent, self.world_with(), day(2), OK)                 # 확인된 [0, 2)
+        old = self.legacy(day(2), day(3), [0])                                                       # 표식 없는 [2, 3)
+        world = self.world_with(first, old)
+        late = {**lab_timeline.main_segment(self.sent, world, day(4), OK), "from": lab.iso(day(3))}  # 확인된 [3, 4) 를 흉내 낸다
+        start = lab.iso(day(0))
+        self.assertEqual(lab_timeline.covered_until(self.world_with(first)["steps"], start), lab.iso(day(2)))
+        self.assertEqual(lab_timeline.covered_until(self.world_with(first, old)["steps"], start), lab.iso(day(2)))        # 옛 조각은 건너뛴다
+        self.assertEqual(lab_timeline.covered_until(self.world_with(first, old, late)["steps"], start), lab.iso(day(2)))  # 사이가 비면 거기서 멈춘다
+        self.assertIsNone(lab_timeline.covered_until(self.world_with(old, late)["steps"], start))                         # 처음부터 이어지지 않는다
+        # 다음 조각은 빈 곳(2일째)부터 지금까지를 한 번에 다시 싣는다 — 뒤쪽의 확인된 날짜와 겹쳐도 된다(화면이 나중 것 하나만 쓴다)
+        again = lab_timeline.main_segment(self.sent, self.world_with(first, old, late), day(5), OK)
+        self.assertEqual((again["from"], again["to"]), (lab.iso(day(2)), lab.iso(day(5))))
+        whole = lab_timeline.main_segment(self.sent, self.world_with(first, again), day(6), OK)      # 이어진 뒤에는 끝에서 잇는다
+        self.assertEqual(whole["from"], lab.iso(day(5)))
+
+    def test_what_counts_as_a_marked_segment(self):
+        ok = {"status": "ok", "evidence": {"status": "ok", "basis": "x"}}
+        for block, expected in ((ok, True), ({"status": "ok"}, False), ({"status": "ok", "evidence": None}, False),
+                                ({"status": "ok", "evidence": {"status": "not_run"}}, False), ({"status": "ok", "evidence": "ok"}, False),
+                                ({"status": "not_run", "evidence": {"status": "ok"}}, False), (None, False), ("ok", False)):
+            with self.subTest(block=block):
+                self.assertIs(lab_timeline.verified(block), expected)
+
+    def test_every_block_that_is_recorded_says_what_was_checked(self):
+        window = {"status": "ok", "reason": None}
+        series = {"S3": lab_timeline.branch_series(self.sent, day(0), day(2), window), "S0": lab_timeline.branch_series(self.empty, day(0), day(2), window)}
+        world = {"timeline": {"start": lab.iso(day(0))}, "steps": [{"index": 0, "kind": "create"}]}
+        built = lab_timeline.build(world, self.sent, day(0), day(2), series, "S3", {"S3": {"C1": "T2"}}, evidence=OK)
+        self.assertEqual({name: built[name]["status"] for name in ("main", "preview", "customers")}, {"main": "ok", "preview": "ok", "customers": "ok"})
+        self.assertEqual(built["main"]["evidence"]["basis"], lab_timeline.MAIN_BASIS)
+        for name in ("preview", "customers"):
+            self.assertEqual(built[name]["evidence"], {"status": "ok", "basis": lab_timeline.WINDOW_BASIS})
+        self.assertTrue(all(lab_timeline.verified(built[name]) for name in ("main", "preview", "customers")))
+        # 근거가 없는 분기에서는 조각 자체가 만들어지지 않는다 — 표식만 있는 빈 조각은 없다
+        unproven = {"S3": lab_timeline.branch_series(self.sent, day(0), day(2)), "S0": series["S0"]}
+        refused = lab_timeline.build(world, self.sent, day(0), day(2), unproven, "S3", {"S3": {"C1": "T2"}}, evidence=OK)
+        self.assertEqual((refused["preview"]["status"], refused["customers"]["status"]), ("not_run", "not_run"))
+        self.assertNotIn("evidence", refused["preview"])
+
     def test_main_evidence_needs_a_read_proof_no_rejects_and_observable_purchases(self):
         records = [{"run_id": "a", "rejected": 0}, {"run_id": "b", "rejected": 0}]
         proof = {"status": "ok", "run_id": "b"}

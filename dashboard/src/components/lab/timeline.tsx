@@ -15,7 +15,7 @@
  */
 import type { LabCustomerWorlds, LabHistoryProgress, LabLedger, LabMetric, LabStep } from "@/lib/artifacts/lab-types";
 import { armTitle, strategyTitle, strategyWho } from "@/lib/format/lab";
-import { LOOP, circled, eventOrder, eventWord, monthTicks, worldTimeline, type LoopStage, type TimelineMarker } from "@/lib/format/lab-timeline";
+import { LOOP, UNVERIFIED_REASON, blockReason, circled, eventOrder, eventWord, monthTicks, worldTimeline, type LoopStage, type TimelineMarker } from "@/lib/format/lab-timeline";
 import { fmtDec, fmtInt, fmtKrw, fmtStamp, isNum } from "@/lib/format/sprint";
 import { StateChip } from "@/components/StateChip";
 import { LabeledBars, type LabeledBarRow } from "@/components/sprint/charts";
@@ -239,7 +239,7 @@ export function WorldTimeline({ steps, ledger, worldNow, stage }: { steps: LabSt
               <svg className="absolute inset-0 h-full w-full" viewBox={`0 0 ${total} 100`} preserveAspectRatio="none">
                 {line.days.map((day, i) =>
                   day.revenue === null || line.scale === null ? (
-                    // 금액이 빈 날 — 높이 0 인 막대가 아니라 다른 색의 짧은 표식이다(DG-19)
+                    // 금액이 빈 날 · 근거 확인 전의 옛 기록뿐인 날 — 높이 0 인 막대가 아니라 다른 색의 짧은 표식이다(DG-19)
                     <rect key={i} x={i} y={95} width={1} height={5} className="fill-(--obs-notrun-border)" />
                   ) : (
                     <rect
@@ -287,6 +287,9 @@ export function WorldTimeline({ steps, ledger, worldNow, stage }: { steps: LabSt
               <li><span aria-hidden="true" className="mr-xs inline-block h-3 w-3 rounded-sm bg-primary align-middle opacity-40" />미리 본 구간 — 고른 방법({strategyTitle(previewBlock?.strategy)})의 평행 세계, 아직 적용 전</li>
             )}
             <li><span aria-hidden="true" className="mr-xs inline-block h-3 w-px bg-text align-middle" />번호 선 — 그날 결정을 적용했습니다</li>
+            {line.unverified.length === 0 ? null : (
+              <li><span aria-hidden="true" className="mr-xs inline-block h-1 w-3 bg-(--obs-notrun-border) align-middle" />바닥의 짧은 표식 — 근거 확인 전에 저장된 날(값을 그리지 않습니다)</li>
+            )}
             {line.manual ? <li><span aria-hidden="true" className="mr-xs inline-block h-3 w-px bg-text align-middle" />「직접」 선 — 결정 기록 없이 직접 실험에서 진행한 구간입니다(막대 색은 바꾸지 않습니다)</li> : null}
           </ul>
           {line.preview === null || previewBlock === undefined ? null : (
@@ -301,6 +304,17 @@ export function WorldTimeline({ steps, ledger, worldNow, stage }: { steps: LabSt
               <StateChip state="not_run" label="금액이 빈 날" /> 막대 대신 바닥의 짧은 표식으로 그렸습니다 — {line.unknownDates.join(" · ")}
             </p>
           )}
+          {/* 근거 확인 전 형식으로 저장된 조각 — 값은 그리지 않고 자리만 표식으로 둔다. 사유는 늘 보인다(DG-14) */}
+          {line.unverified.map((seg) => (
+            <p key={`unverified-${seg.step}`} className="text-body-sm text-text">
+              <StateChip state="not_run" label="근거 확인 전 기록 — 값을 그리지 않음" /> 단계 <Val text={fmtInt(seg.step)} /> · <Txt text={fmtStamp(seg.from)} /> ~ <Txt text={fmtStamp(seg.to)} /> · {UNVERIFIED_REASON}
+            </p>
+          ))}
+          {line.replaced.map((seg) => (
+            <p key={`replaced-${seg.step}`} className="text-body-sm text-text-secondary">
+              단계 <Val text={fmtInt(seg.step)} /> 이 <Txt text={fmtStamp(seg.from)} /> ~ <Txt text={fmtStamp(seg.to)} /> 을 근거를 확인해 다시 실었습니다 — 겹치는 날짜는 나중에 실은 값 하나만 그립니다.
+            </p>
+          ))}
           {line.behind ? (
             <p className="text-body-sm text-text">
               <StateChip state="provisional" label="타임라인이 지금보다 앞에서 끝남" /> 날짜별 기록은 <Txt text={fmtStamp(line.to)} /> 까지입니다. 그 뒤의 진행은 다음 자동 실험이 실어 줍니다.
@@ -349,10 +363,12 @@ function PairBar({ value, scale, tone }: { value: number | undefined; scale: num
 export function CustomerWorlds({ step }: { step: LabStep }) {
   const view: LabCustomerWorlds | undefined = step.timeline?.customers;
   if (view === undefined) return null;
-  if (view.status !== "ok") {
+  // 만들지 못한 것도, 근거 확인 전 형식으로 저장된 것도 값을 그리지 않는다 — 사유를 그 자리에 적는다
+  const why = blockReason(view);
+  if (why !== null) {
     return (
       <Section title="고객별로 보기 — 같은 고객의 두 세계">
-        <p className="text-body-md text-text"><StateChip state="not_run" label="만들지 못함" /> <Txt text={view.reason} /></p>
+        <p className="text-body-md text-text"><StateChip state="not_run" label={view.status === "ok" ? "근거 확인 전 기록 — 값을 그리지 않음" : "만들지 못함"} /> <Txt text={why} /></p>
       </Section>
     );
   }

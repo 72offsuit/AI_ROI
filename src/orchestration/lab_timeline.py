@@ -18,6 +18,10 @@
   - **표에 줄이 없다는 것은 「0」의 근거가 아니다.** 본선과 분기마다 관측 근거(빠짐없이 읽혔는가 · 기록 거부가 없었는가 · 구매가
     관측되는 세계인가)를 먼저 확인하고, 근거가 부족하면 그 칸을 ``not_run`` 으로 둔다 — 날짜별 합 · 고객별 차이를 내지 않는다.
     근거가 확인된 창에서 구매가 없는 날 · 고객만 측정된 0 이다. 근거가 부족했던 본선 구간은 실은 것으로 치지 않아 다음 실험이 다시 싣는다.
+  - **근거를 확인하고 실었다는 표식을 조각마다 남긴다**(``evidence`` — PR #383 재리뷰 P2). 이 규칙 전에 저장된 조각은 ``ok`` 라도
+    그 날짜들이 관측 검증을 거쳤는지 기록에 없다. 그런 조각은 실은 것으로 치지 않는다(`verified` · `covered_until`) — 다음
+    자동 실험이 근거를 확인한 뒤 같은 날짜를 처음부터 다시 집계한다. 화면도 표식 없는 조각의 값을 그리지 않고, 같은 날짜에 조각이
+    둘이면 나중에 확인해 실은 것 하나만 쓴다.
   - 화면이 더하거나 고르지 않도록 합계 · 가장 큰 값 · 보여 줄 고객을 여기서 정한다(대시보드 DG-3).
 """
 
@@ -45,8 +49,29 @@ def _series() -> Any:
     return importlib.import_module("src.decision.lab_series")
 
 
+#: 조각의 ``evidence.basis`` — 무엇을 확인한 뒤에 실었는가.
+MAIN_BASIS = "본선 이벤트의 읽기 대조 · 본선 실행 기록의 기록 거부 0건 · 구매 관측 여부"
+WINDOW_BASIS = "분기 창의 관측 계약(빠짐없이 읽혔는가 · 기록 거부가 없었는가 · 구매가 관측되는가)"
+
+
 def _not_run(reason: str) -> dict[str, Any]:
     return {"status": "not_run", "reason": reason}
+
+
+def _checked(basis: str) -> dict[str, Any]:
+    """조각에 싣는 표식 — 이 조각은 관측 근거를 확인한 뒤에 실렸다."""
+    return {"status": "ok", "basis": basis}
+
+
+def verified(block: Any) -> bool:
+    """이 조각이 관측 근거를 확인한 뒤 실린 것인가 — ``status: ok`` 와 ``evidence.status: ok`` 가 둘 다 있어야 한다.
+
+    표식(``evidence``)이 없는 ``ok`` 조각은 그 규칙 전에 저장된 것이다: 읽기가 덜 된 창의 빈 날을 0 으로 실었을 수 있고, 기록만
+    보고는 가릴 수 없다. 그래서 완료로 인정하지 않는다."""
+    if not isinstance(block, Mapping) or block.get("status") != "ok":
+        return False
+    evidence = block.get("evidence")
+    return isinstance(evidence, Mapping) and evidence.get("status") == "ok"
 
 
 def window_evidence(index_time: datetime, window_days: int, observation: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -112,29 +137,53 @@ def branch_series(events: Any, start: datetime, end: datetime, evidence: Mapping
         return _not_run(f"{type(error).__name__}: {error}")
 
 
-def covered_until(steps: list[Mapping[str, Any]]) -> str | None:
-    """지난 자동 실험들이 본선의 날짜별 구매를 어디까지 실었나 — 없으면 ``None``(세계의 처음부터 싣는다)."""
-    for step in reversed(steps):
-        main = ((step.get("timeline") or {}).get("main") or {}) if isinstance(step, Mapping) else {}
-        if step.get("kind") == "explore" and main.get("status") == "ok" and isinstance(main.get("to"), str):
-            return main["to"]
-    return None
+def covered_until(steps: list[Mapping[str, Any]], start: str | None = None) -> str | None:
+    """지난 자동 실험들이 본선의 날짜별 구매를 **근거를 확인해** 어디까지 실었나 — 없으면 ``None``(``start`` 부터 다시 싣는다).
+
+    확인된 조각(`verified`)이 ``start``(세계의 처음)부터 **끊기지 않고** 이어진 끝을 돌려준다. 표식 없는 옛 조각과 실패한 조각은
+    건너뛴다 — 그 날짜들은 실리지 않은 것이다. 확인된 조각이 앞의 끝보다 뒤에서 시작하면(사이에 확인되지 않은 날이 있다) 거기서
+    멈춘다: 다음 조각은 그 빈 곳부터 지금까지를 한 번에 다시 싣고, 뒤쪽의 이미 확인된 날짜와 겹치는 부분은 화면이 나중 것 하나만 쓴다.
+    """
+    covered = None
+    until = None
+    if isinstance(start, str):
+        try:
+            covered = lab.parse_stamp(start)
+        except Exception:  # noqa: BLE001 — 처음 시각을 읽지 못하면 첫 확인된 조각에서 시작한다
+            covered = None
+    for step in steps:
+        if not isinstance(step, Mapping) or step.get("kind") != "explore":
+            continue
+        main = (step.get("timeline") or {}).get("main") if isinstance(step.get("timeline"), Mapping) else None
+        if not verified(main) or not isinstance(main.get("from"), str) or not isinstance(main.get("to"), str):
+            continue
+        try:
+            low, high = lab.parse_stamp(main["from"]), lab.parse_stamp(main["to"])
+        except Exception:  # noqa: BLE001
+            continue
+        if covered is not None and low > covered:
+            break
+        if covered is None or high > covered:
+            covered, until = high, main["to"]
+    return until
 
 
 def main_segment(events: Any, world: Mapping[str, Any], at: datetime, evidence: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """본선의 날짜별 구매 — 지난 자동 실험이 **확인해** 실은 곳부터 ``at`` 까지.
 
     ``evidence``(`main_evidence`)가 ``ok`` 가 아니면 싣지 않고 사유를 남긴다. 그 구간은 실은 것으로 치지 않으므로(`covered_until`)
-    근거가 갖춰진 다음 자동 실험이 같은 날짜들을 다시 싣는다."""
+    근거가 갖춰진 다음 자동 실험이 같은 날짜들을 다시 싣는다. 실은 조각에는 확인했다는 표식(``evidence``)을 남긴다 — 표식 없는
+    옛 조각이 앞에 있으면 이 조각이 그 날짜들까지 거슬러 올라가 다시 싣는다."""
     if evidence is None or evidence.get("status") != "ok":
         return _not_run((evidence or {}).get("reason") or "본선의 관측 근거를 확인하지 않았다")
     try:
-        since = covered_until(world.get("steps", [])) or world["timeline"]["start"]
+        since = covered_until(world.get("steps", []), world["timeline"]["start"]) or world["timeline"]["start"]
         start = lab.parse_stamp(since)
         if start > at:
             return _not_run("지난 기록이 지금 시점보다 뒤까지 실려 있다")
         rows = _series().daily_purchases(events, start, at)
-        return {"status": "ok", "reason": None, "from": lab.iso(start), "to": lab.iso(at), "rows": rows, **_series().totals(rows)}
+        return {"status": "ok", "reason": None, "evidence": _checked(MAIN_BASIS), "from": lab.iso(start), "to": lab.iso(at),
+                "rows": rows, **_series().totals(rows)}
     except Exception as error:  # noqa: BLE001
         return _not_run(f"{type(error).__name__}: {error}")
 
@@ -152,8 +201,10 @@ def preview(series: Mapping[str, Any], pick: str | None, at: datetime, end: date
     # 날짜별 합이 그 분기의 창 지표와 같은가 — 두 값은 다른 길(이벤트 표 대 측정 계층)로 나온다. 재료가 없으면 판정하지 않는다.
     total = totals["revenue_total"]
     matches = None if window_revenue is None or total is None else abs(float(window_revenue) - float(total)) < 0.5
-    return {"status": "ok", "reason": None, "strategy": pick, "from": lab.iso(at), "to": lab.iso(end), "rows": rows, **totals,
-            "window_revenue": window_revenue, "matches_window": matches, "note": PREVIEW_NOTE}
+    # 분기의 날짜별 값은 그 창의 관측 근거가 확인됐을 때만 만들어진다(`branch_series`) — 여기까지 왔다는 것이 그 확인이다.
+    return {"status": "ok", "reason": None, "evidence": _checked(WINDOW_BASIS), "strategy": pick, "from": lab.iso(at),
+            "to": lab.iso(end), "rows": rows, **totals, "window_revenue": window_revenue, "matches_window": matches,
+            "note": PREVIEW_NOTE}
 
 
 def customer_view(series: Mapping[str, Any], pick: str | None, plan: Mapping[str, str] | None) -> dict[str, Any]:
@@ -170,7 +221,7 @@ def customer_view(series: Mapping[str, Any], pick: str | None, plan: Mapping[str
     try:
         compared = _series().compare_customers(series[pick]["customers"], series["S0"]["customers"], plan or {}, CUSTOMER_ROWS)
         shown = len(compared["rows"])
-        return {"status": "ok", "reason": None, "strategy": pick, "against": "S0", **compared,
+        return {"status": "ok", "reason": None, "evidence": _checked(WINDOW_BASIS), "strategy": pick, "against": "S0", **compared,
                 "rows_order": f"두 세계의 구매 금액 차이가 큰 순으로 {shown}명(늘어난 쪽 · 줄어든 쪽 모두, 같으면 고객 번호 순)",
                 "note": CUSTOMER_NOTE}
     except Exception as error:  # noqa: BLE001

@@ -325,10 +325,21 @@ export interface LabDayRow {
   revenue?: number | null;
 }
 
+/**
+ * The engine's mark that a timeline block was recorded only after its observation evidence was checked (complete read,
+ * no rejected writes, purchases observable). A block that reads "ok" without it was saved before that rule: its zeros
+ * may be unread days, so the screen draws none of its values (`blockReason`).
+ */
+export interface LabEvidence {
+  status?: string;
+  basis?: string;
+}
+
 /** A run of days with the engine's own totals. `status` other than "ok" means there are no rows, and `reason` says why. */
 export interface LabDaySeries {
   status?: string;
   reason?: string | null;
+  evidence?: LabEvidence | null;
   from?: string;
   to?: string;
   rows?: LabDayRow[];
@@ -359,6 +370,7 @@ export interface LabCustomerPair {
 export interface LabCustomerWorlds {
   status?: string;
   reason?: string | null;
+  evidence?: LabEvidence | null;
   strategy?: string;
   against?: string;
   n_targeted?: number;

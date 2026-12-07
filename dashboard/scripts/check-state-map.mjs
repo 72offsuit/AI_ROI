@@ -24,7 +24,7 @@ import {
 } from "../src/lib/format/metric.ts";
 import { fmtId, fmtPp, fmtSigned, fmtStamp, outcomeName } from "../src/lib/format/sprint.ts";
 import { strategyGloss } from "../src/lib/format/sprint-strategy.ts";
-import { LOOP, circled, dayOf, eventOrder, eventWord, loopStage, monthTicks, worldTimeline } from "../src/lib/format/lab-timeline.ts";
+import { LOOP, UNVERIFIED_REASON, blockReason, circled, dayOf, eventOrder, eventWord, loopStage, monthTicks, worldTimeline } from "../src/lib/format/lab-timeline.ts";
 import { AUTO_SIZES, autoEstimate, churnModelTitle, isComparison, jobActive, jobNotice, pendingDecision, phaseWord, restoreConditions, ruleSentence, stepTitle, strategyPlain, strategyShort, strategyTitle, strategyWho, verdictMark, verdictWords } from "../src/lib/format/lab.ts";
 import { resolveFolder, resolvePython } from "../src/lib/lab/paths.ts";
 import { autoBriefFor, labEnabledFor } from "../src/lib/lab/enabled.ts";
@@ -1272,7 +1272,8 @@ ok("auto words: the picked row carries the verdict's word, and the headline's wh
   for (const odd of [null, undefined, {}, { verdict: "recommended" }]) assert.equal(verdictMark(odd), "판정하지 못함");
   for (const id of ["S1", "S2", "S3", "S4", "S5", "S6"]) assert.ok((strategyWho(id) ?? "").endsWith("고객"), `${id} 의 「누구에게」 문구가 없다`);
   for (const odd of ["S0", "S9", "RULE", "toString", null]) assert.equal(strategyWho(odd), null);
-  assert.equal(autoEstimate(20000), "이 규모는 보통 약 27분 걸립니다");
+  assert.equal(autoEstimate(20000), "이 규모는 한 번 잰 값으로 약 27분 걸렸습니다(참고 실측)");
+  assert.ok(!autoEstimate(5000).includes("보통"), "한 번 잰 시간을 「보통」이라고 적는다(#383 재리뷰)");
   for (const odd of [1000, 20001, "20000", null]) assert.equal(autoEstimate(odd), null, "재지 않은 규모의 시간을 적는다");
   assert.deepEqual(AUTO_SIZES.map((x) => x.customers), [2000, 5000, 20000]);
 });
@@ -1529,7 +1530,7 @@ ok("auto briefing: asked without a click only when the key is in the server's en
 
 ok("timeline: days are joined in step order, a day without an amount stays null, and nothing is added up on screen", () => {
   const day = (date, revenue, orders = 1) => ({ date, orders, revenue });
-  const seg = (from, to, rows, max) => ({ status: "ok", reason: null, from, to, rows, revenue_max: max });
+  const seg = (from, to, rows, max) => ({ status: "ok", reason: null, evidence: { status: "ok", basis: "b" }, from, to, rows, revenue_max: max });
   const t = (d) => `2026-01-0${d}T00:00:00+09:00`;
   const steps = [
     { index: 0, kind: "create", at: t(1), end: t(3) },
@@ -1574,6 +1575,72 @@ ok("timeline: days are joined in step order, a day without an amount stays null,
   assert.deepEqual([unseen.markers.map((m) => m.index), unseen.behind], [[-1], true]);
   for (const odd of [null, undefined, "x"]) assert.equal(worldTimeline(odd, null, null).days.length, 0);
 });
+ok("timeline: one piece of evidence per date — unmarked old segments are not drawn, a re-recorded stretch is drawn once (#383 재리뷰 P2)", () => {
+  const day = (date, revenue, orders = 1) => ({ date, orders, revenue });
+  const marked = (from, to, rows, max) => ({ status: "ok", reason: null, evidence: { status: "ok", basis: "b" }, from, to, rows, revenue_max: max });
+  const old = (from, to, rows, max) => ({ status: "ok", reason: null, from, to, rows, revenue_max: max });   // 근거 확인 규칙 전의 저장 형식 — 표식이 없다
+  const t = (d) => `2026-01-0${d}T00:00:00+09:00`;
+  const dates = (line) => line.days.map((d) => d.date);
+  const once = (line) => assert.equal(new Set(dates(line)).size, dates(line).length, "같은 날짜를 두 번 그린다");
+  // ① 리뷰어의 기록 — 옛 형식이 관측되지 않은 이틀을 ok · 0원으로 저장했고, 대기 중 미리보기도 옛 형식의 0원이다
+  const legacy = [
+    { index: 0, kind: "create", at: t(1), end: t(3) },
+    { index: 1, kind: "explore", at: t(3), timeline: { main: old(t(1), t(3), [day("2026-01-01", 0, 0), day("2026-01-02", 0, 0)], 0), preview: old(t(3), t(5), [day("2026-01-03", 0, 0), day("2026-01-04", 0, 0)], 0) }, decision: { pick: "S3" } },
+  ];
+  const a = worldTimeline(legacy, null, t(3));
+  assert.deepEqual(a.days.map((d) => [d.date, d.revenue, d.unverified]), [["2026-01-01", null, true], ["2026-01-02", null, true]], "근거를 확인하지 않은 옛 0 을 값으로 그린다");
+  assert.deepEqual([a.scale, a.preview, a.unknownDates], [null, null, []], "옛 형식의 미리보기를 0원으로 그리거나, 옛 기록을 「금액이 빈 날」로 부른다");
+  assert.deepEqual(a.unverified, [{ step: 1, from: t(1), to: t(3) }]);
+  assert.deepEqual(a.problems, [{ step: 1, block: "미리 본 다음 구간", reason: UNVERIFIED_REASON }]);
+  // ② 다음 자동 실험이 근거를 확인하고 처음부터 다시 실었다(구매 120원이 있었다) — 옛 0 은 남지 않고, 날짜는 한 번씩이다
+  const healed = [...legacy, { index: 2, kind: "advance", at: t(3), end: t(5), decided: { from_step: 1, advance_step: 2, applied: "S3" } },
+    { index: 3, kind: "explore", at: t(5), timeline: { main: marked(t(1), t(5), [day("2026-01-01", 0, 0), day("2026-01-02", 120), day("2026-01-03", 70), day("2026-01-04", 300)], 300) }, decision: { pick: "S4" } }];
+  const b = worldTimeline(healed, null, t(5));
+  once(b);
+  assert.deepEqual(b.days.map((d) => [d.date, d.revenue, d.unverified]), [["2026-01-01", 0, false], ["2026-01-02", 120, false], ["2026-01-03", 70, false], ["2026-01-04", 300, false]]);
+  assert.deepEqual([b.unverified, b.replaced, b.gaps, b.scale, b.from, b.to], [[], [], [], 300, t(1), t(5)], "다시 실린 옛 조각을 여전히 미확인으로 적거나 끊긴 기록으로 적는다");
+  assert.deepEqual(b.markers.map((m) => [m.number, m.index]), [[1, 2]]);
+  // ③ 일부만 다시 실렸으면 나머지 날짜는 여전히 값 없이 자리만 지킨다
+  const partly = [legacy[0], legacy[1], { index: 2, kind: "explore", at: t(5), timeline: { main: marked(t(2), t(5), [day("2026-01-02", 120), day("2026-01-03", 70), day("2026-01-04", 300)], 300) } }];
+  const c = worldTimeline(partly, null, t(5));
+  once(c);
+  assert.deepEqual(c.days.map((d) => [d.date, d.revenue, d.unverified]), [["2026-01-01", null, true], ["2026-01-02", 120, false], ["2026-01-03", 70, false], ["2026-01-04", 300, false]]);
+  assert.deepEqual(c.unverified, [{ step: 1, from: t(1), to: t(3) }]);
+  // ④ 확인된 조각끼리 겹치면(보정 조각) 나중에 실은 값 하나만 쓰고, 그 사실을 적는다 — 「끊긴 기록」이 아니다
+  const overlap = [legacy[0], { index: 1, kind: "explore", at: t(3), timeline: { main: marked(t(1), t(3), [day("2026-01-01", 100), day("2026-01-02", 50)], 100) } },
+    { index: 2, kind: "explore", at: t(5), timeline: { main: marked(t(2), t(5), [day("2026-01-02", 60), day("2026-01-03", 70), day("2026-01-04", 80)], 80) } }];
+  const d = worldTimeline(overlap, null, t(5));
+  once(d);
+  assert.deepEqual(d.days.map((x) => [x.date, x.revenue]), [["2026-01-01", 100], ["2026-01-02", 60], ["2026-01-03", 70], ["2026-01-04", 80]]);
+  assert.deepEqual([d.replaced, d.gaps, d.unverified], [[{ step: 2, from: t(2), to: t(5) }], [], []]);
+  // ⑤ 확인된 값이 먼저 있으면 뒤에 온 옛 조각이 그것을 덮지 못한다
+  const reversed = [legacy[0], overlap[1], { index: 2, kind: "explore", at: t(5), timeline: { main: old(t(2), t(4), [day("2026-01-02", 0, 0), day("2026-01-03", 0, 0)], 0) } }];
+  const e = worldTimeline(reversed, null, t(5));
+  once(e);
+  assert.deepEqual(e.days.map((x) => [x.date, x.revenue, x.unverified]), [["2026-01-01", 100, false], ["2026-01-02", 50, false], ["2026-01-03", null, true]]);
+  // ⑥ 미리 본 구간이 본선이 가진 날짜와 겹치면 본선 것만 그린다
+  const clash = [legacy[0], { index: 1, kind: "explore", at: t(3), timeline: { main: marked(t(1), t(3), [day("2026-01-01", 100), day("2026-01-02", 50)], 100), preview: marked(t(3), t(5), [day("2026-01-02", 999), day("2026-01-03", 70)], 999) }, decision: { pick: "S3" } }];
+  const f = worldTimeline(clash, null, t(3));
+  once(f);
+  assert.deepEqual(f.days.map((x) => [x.date, x.revenue, x.kind]), [["2026-01-01", 100, "main"], ["2026-01-02", 50, "main"], ["2026-01-03", 70, "preview"]]);
+
+  // 조각을 그릴지의 판독은 한 곳 — 기록 없음 · ok 아님 · 표식 없는 ok 는 모두 사유이고 0 이 아니다
+  assert.equal(blockReason({ status: "ok", evidence: { status: "ok" } }), null);
+  assert.equal(blockReason({ status: "ok" }), UNVERIFIED_REASON);
+  assert.equal(blockReason({ status: "ok", evidence: { status: "not_run" } }), UNVERIFIED_REASON);
+  assert.equal(blockReason({ status: "ok", evidence: null }), UNVERIFIED_REASON);
+  assert.equal(blockReason({ status: "not_run", reason: "읽지 못했다", evidence: { status: "ok" } }), "읽지 못했다");
+  for (const none of [undefined, null]) assert.ok(blockReason(none).includes("타임라인 기록이 없습니다"));
+  assert.ok(!/권장|추천|권고/.test(UNVERIFIED_REASON));
+  // 화면 — 미확인 구간 · 다시 실은 구간을 늘 적고, 고객별 보기도 같은 판독을 쓴다
+  const code = codeOnly("../src/components/lab/timeline.tsx");
+  assert.ok(code.includes("line.unverified.map") && code.includes("{UNVERIFIED_REASON}") && code.includes("line.replaced.map"), "미확인 구간 · 다시 실은 구간을 화면에 적지 않는다");
+  const customers = code.slice(code.indexOf("export function CustomerWorlds"));
+  assert.ok(customers.includes("const why = blockReason(view);") && customers.includes("if (why !== null)"), "고객별 보기가 표식 없는 옛 기록을 값으로 그린다");
+  assert.ok(!/view\.status !== "ok"\) \{/.test(customers), "고객별 보기가 status 만 보고 그린다");
+  const lib = codeOnly("../src/lib/format/lab-timeline.ts");
+  assert.ok(lib.includes('main.evidence?.status !== "ok"') && lib.includes("const why = blockReason(block);"), "본선 조각 · 미리보기의 표식을 보지 않는다");
+});
 ok("timeline: labels and order are read off the record — event names, month ticks, numbers, the loop's stage", () => {
   assert.equal(eventWord("purchase"), "구매");
   assert.equal(eventWord("new_kind"), "new_kind", "모르는 이벤트 이름을 바꾸거나 숨긴다");
@@ -1608,7 +1675,7 @@ ok("timeline screens: bars not lines, missing days marked apart, sums and picks 
   const events = code.slice(code.indexOf("export function RecordedEvents"), code.indexOf("export function LoopStrip"));
   assert.ok(events.includes('live.status !== "ok"') && events.includes("live.reason"), "종류별 건수를 세지 못했을 때 사유를 보이지 않는다");
   const people = code.slice(code.indexOf("export function CustomerWorlds"));
-  assert.ok(people.includes('view.status !== "ok"') && people.includes("view.reason"), "고객별 비교를 만들지 못했을 때 사유를 보이지 않는다");
+  assert.ok(people.includes("const why = blockReason(view);") && people.includes("<Txt text={why} />"), "고객별 비교를 만들지 못했을 때 사유를 보이지 않는다");
   for (const key of ["view.buyers_with", "view.buyers_without", "view.bought_more", "view.bought_same", "view.bought_less", "view.revenue_difference", "view.rows_order", "view.others?.changed", "view.amount_unknown", "view.revenue_reason"]) {
     assert.ok(people.includes(key), `고객별 비교가 엔진의 ${key} 를 읽지 않는다`);
   }

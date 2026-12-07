@@ -62,8 +62,9 @@ export function strategyShort(id: unknown): string | null {
 
 /**
  * Sizes offered for a one-click start. The last one is the assignment's own scale (20,000 customers, 12 months).
- * The minutes are what one laptop took on 2026-12-06 ~ 07 with a 12-month history (2,000: 2m03s · 5,000: 5m31s ·
- * 20,000: 25m09s); they are a guide, not a promise.
+ * The minutes are single measurements on one laptop with a 12-month history — a reference, not a typical time and not
+ * a promise: 20,000 was measured once with the current code (27m04s, 2026-12-07); 2,000 (2m03s) and 5,000 (5m31s) were
+ * measured on 2026-12-06 with the code before the timeline was added and have not been measured again.
  */
 export const AUTO_SIZES = [
   { customers: 2000, label: "빠르게", people: "2,000명", time: "약 2분" },
@@ -71,10 +72,10 @@ export const AUTO_SIZES = [
   { customers: 20000, label: "과제 규모", people: "20,000명", time: "약 27분" },
 ] as const;
 
-/** "이 규모는 보통 약 27분 걸립니다" — only for a size in the table; any other size has no measured time to quote. */
+/** "이 규모는 한 번 잰 값으로 약 27분 걸렸습니다" — only for a size in the table; any other size has no measured time to quote. */
 export function autoEstimate(customers: unknown): string | null {
   const size = AUTO_SIZES.find((item) => item.customers === customers);
-  return size === undefined ? null : `이 규모는 보통 ${size.time} 걸립니다`;
+  return size === undefined ? null : `이 규모는 한 번 잰 값으로 ${size.time} 걸렸습니다(참고 실측)`;
 }
 
 /** Order the forms list strategies in. */

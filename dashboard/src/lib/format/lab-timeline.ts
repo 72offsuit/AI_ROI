@@ -2,12 +2,18 @@
  * Putting a world's timeline together from its step records — joining, never computing.
  *
  * Each automatic experiment writes the days since the previous one (`step.timeline.main`), and the next stretch as its
- * picked strategy's parallel world ran it (`step.timeline.preview`). This file lays those rows end to end in step
- * order, finds where each decision sits on that row of days (by matching the date text), and names things. It adds
- * nothing up: totals and the largest day are the engine's (`revenue_total` · `revenue_max`), a day whose amount is
- * unknown stays `null`, and a segment whose status is not "ok" contributes no rows and its reason is carried along.
+ * picked strategy's parallel world ran it (`step.timeline.preview`). This file lays those rows out by date, finds where
+ * each decision sits on that row of days (by matching the date text), and names things. It adds nothing up: totals and
+ * the largest day are the engine's (`revenue_total` · `revenue_max`), a day whose amount is unknown stays `null`, and
+ * a segment whose status is not "ok" contributes no rows and its reason is carried along.
+ *
+ * One piece of evidence per date (PR #383 re-review P2). A segment counts only when the engine marked it as recorded
+ * after its observation evidence was checked (`evidence.status === "ok"`). When two marked segments cover the same
+ * date — a later experiment went back and recorded an earlier stretch again — the later one is used and the date is
+ * drawn once. A segment that reads "ok" without the mark was saved before that rule: its days keep their place on the
+ * row but none of its values are drawn, and the reason is listed. A previewed stretch without the mark is not drawn.
  */
-import type { LabDecided, LabLedger, LabStep } from "@/lib/artifacts/lab-types";
+import type { LabDecided, LabEvidence, LabLedger, LabStep } from "@/lib/artifacts/lab-types";
 
 /** Plain words for the sixteen observed event types. A name that is not listed is shown as the record wrote it. */
 const EVENT_WORDS: Record<string, string> = {
@@ -53,10 +59,12 @@ export function dayOf(stamp: unknown): string | null {
 export interface TimelineDay {
   date: string;
   orders: number | null;
-  /** null = a purchase that day had no amount. Drawn as its own mark, never as a zero-height bar. */
+  /** null = a purchase that day had no amount, or the day is unverified. Drawn as its own mark, never as a zero-height bar. */
   revenue: number | null;
   /** "main" happened on the world's main line; "preview" is the picked strategy's parallel world, not applied yet. */
   kind: "main" | "preview";
+  /** True when the only record of this day is a segment saved before evidence was checked — no value is drawn. */
+  unverified: boolean;
 }
 
 export interface TimelineMarker {
@@ -95,12 +103,26 @@ export interface WorldTimeline {
   gaps: { after: string; next: string }[];
   /** Dates whose amount is unknown, as written. */
   unknownDates: string[];
+  /** Segments saved before evidence was checked that still own at least one day on the row — their values are not drawn. */
+  unverified: { step: number; from: string | null; to: string | null }[];
+  /** Marked segments that recorded again a stretch an earlier segment already held — each date is drawn once, from the later one. */
+  replaced: { step: number; from: string | null; to: string | null }[];
   /** True when the main line has moved past the last recorded day (a hand-made step after the last experiment). */
   behind: boolean;
 }
 
-const okReason = (block: { status?: string; reason?: string | null } | undefined): string | null =>
-  block === undefined ? "이 단계에는 타임라인 기록이 없습니다(기록이 생기기 전에 돌린 실험)" : block.status === "ok" ? null : (block.reason ?? "사유가 적혀 있지 않습니다");
+export const UNVERIFIED_REASON =
+  "관측 근거를 확인하기 전 형식으로 저장된 기록입니다 — 그 기간이 빠짐없이 읽힌 것인지 알 수 없어 값을 그리지 않습니다. 다음 자동 실험이 근거를 확인하고 다시 집계합니다";
+
+/**
+ * Why a timeline block is not drawn, or null when it is — the one reading every part of the screen uses. Not recorded,
+ * not "ok", or "ok" without the engine's evidence mark (saved before the rule) are all reasons; none of them is a zero.
+ */
+export function blockReason(block: { status?: string; reason?: string | null; evidence?: LabEvidence | null } | undefined | null): string | null {
+  if (block === undefined || block === null) return "이 단계에는 타임라인 기록이 없습니다(기록이 생기기 전에 돌린 실험)";
+  if (block.status !== "ok") return block.reason ?? "사유가 적혀 있지 않습니다";
+  return block.evidence?.status === "ok" ? null : UNVERIFIED_REASON;
+}
 
 /**
  * The world's days in order, the decisions on them, and the pending preview.
@@ -108,55 +130,82 @@ const okReason = (block: { status?: string; reason?: string | null } | undefined
  */
 export function worldTimeline(steps: LabStep[] | null | undefined, ledger: LabLedger | null | undefined, worldNow: unknown): WorldTimeline {
   const list = Array.isArray(steps) ? steps : [];
-  const days: TimelineDay[] = [];
   const problems: WorldTimeline["problems"] = [];
   const gaps: WorldTimeline["gaps"] = [];
-  const unknownDates: string[] = [];
-  let from: string | null = null;
-  let to: string | null = null;
-  let scale: number | null = null;
+  const replaced: WorldTimeline["replaced"] = [];
+  // 조각들이 덮는 처음 · 끝과 막대 높이의 기준(엔진이 준 가장 큰 날) — 같은 형식의 시각 글자를 견줄 뿐, 시간대를 바꾸거나 계산하지 않는다
+  const seen: { from: string | null; to: string | null; scale: number | null } = { from: null, to: null, scale: null };
   const widen = (max: unknown) => {
-    if (typeof max === "number" && Number.isFinite(max) && (scale === null || max > scale)) scale = max;
+    if (typeof max === "number" && Number.isFinite(max) && (seen.scale === null || max > seen.scale)) seen.scale = max;
   };
-  const push = (rows: unknown, kind: TimelineDay["kind"]) => {
+  const span = (block: { from?: string; to?: string }) => {
+    if (typeof block.from === "string" && (seen.from === null || block.from < seen.from)) seen.from = block.from;
+    if (typeof block.to === "string" && (seen.to === null || block.to > seen.to)) seen.to = block.to;
+  };
+  // 날짜마다 근거 하나 — 표식이 있는 조각의 줄이 그 날짜를 갖고, 같은 날짜에 둘이면 나중에 실은 것이 갖는다.
+  // 표식 없는 옛 조각은 아무도 갖지 않은 날짜의 자리만 지킨다(값은 그리지 않는다).
+  const owner = new Map<string, { day: TimelineDay; step: number }>();
+  const legacy: { step: number; from: string | null; to: string | null; dates: string[] }[] = [];
+  const datesOf = (rows: unknown): { date: string; orders: number | null; revenue: number | null }[] => {
+    const out: { date: string; orders: number | null; revenue: number | null }[] = [];
     for (const row of Array.isArray(rows) ? rows : []) {
       if (row === null || typeof row !== "object" || typeof row.date !== "string") continue;
-      const revenue = typeof row.revenue === "number" && Number.isFinite(row.revenue) ? row.revenue : null;
-      if (revenue === null) unknownDates.push(row.date);
-      days.push({ date: row.date, orders: typeof row.orders === "number" ? row.orders : null, revenue, kind });
+      out.push({ date: row.date, orders: typeof row.orders === "number" ? row.orders : null, revenue: typeof row.revenue === "number" && Number.isFinite(row.revenue) ? row.revenue : null });
     }
+    return out;
   };
 
   const explores = list.filter((s) => s.kind === "explore");
   for (const step of explores) {
     const main = step.timeline?.main;
-    const why = okReason(main);
-    if (why !== null) {
-      if (step.timeline !== undefined) problems.push({ step: step.index, block: "날짜별 구매", reason: why });
+    if (main === undefined || main.status !== "ok") {
+      if (step.timeline !== undefined) problems.push({ step: step.index, block: "날짜별 구매", reason: blockReason(main) ?? "" });
       continue;
     }
-    if (typeof main?.from === "string" && to !== null && main.from !== to) gaps.push({ after: to, next: main.from });
-    if (from === null && typeof main?.from === "string") from = main.from;
-    if (typeof main?.to === "string") to = main.to;
-    push(main?.rows, "main");
-    widen(main?.revenue_max);
+    const rows = datesOf(main.rows);
+    if (main.evidence?.status !== "ok") {
+      // 표식 없는 옛 조각 — 날짜의 자리만 잡는다. 표식 있는 조각이 같은 날짜를 가지면(앞이든 뒤든) 그쪽이 쓰인다
+      legacy.push({ step: step.index, from: typeof main.from === "string" ? main.from : null, to: typeof main.to === "string" ? main.to : null, dates: rows.map((r) => r.date) });
+      for (const row of rows) {
+        if (!owner.has(row.date)) owner.set(row.date, { day: { date: row.date, orders: null, revenue: null, kind: "main", unverified: true }, step: step.index });
+      }
+      span(main);
+      continue;
+    }
+    // 앞 조각의 끝보다 뒤에서 시작하면 그 사이의 날짜가 없다. 앞에서 시작하면(겹침) 같은 날짜를 다시 실은 것이다 — 구멍이 아니다
+    if (typeof main.from === "string" && seen.to !== null && main.from > seen.to) gaps.push({ after: seen.to, next: main.from });
+    let again = false;
+    for (const row of rows) {
+      const held = owner.get(row.date);
+      if (held !== undefined && !held.day.unverified) again = true;
+      owner.set(row.date, { day: { date: row.date, orders: row.orders, revenue: row.revenue, kind: "main", unverified: false }, step: step.index });
+    }
+    if (again) replaced.push({ step: step.index, from: typeof main.from === "string" ? main.from : null, to: typeof main.to === "string" ? main.to : null });
+    span(main);
+    widen(main.revenue_max);
   }
+  const days: TimelineDay[] = [...owner.values()].map((entry) => entry.day).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
   const mainDays = days.length;
+  const unverified = legacy.filter((seg) => seg.dates.some((date) => owner.get(date)?.day.unverified === true)).map(({ step, from: f, to: e }) => ({ step, from: f, to: e }));
 
   // 결정을 기다리는 실험(세계의 지금 시각에서 돌린 가장 최근 것)의 미리 보기만 본선 뒤에 잇는다.
   let preview: LabStep | null = null;
   const last = explores.length > 0 ? explores[explores.length - 1] : null;
   if (last !== null && typeof worldNow === "string" && last.at === worldNow && list[list.length - 1] === last) {
     const block = last.timeline?.preview;
-    const why = okReason(block);
-    if (why === null && block?.from === to) {
+    const why = blockReason(block);
+    if (why === null && block?.from === seen.to) {
       preview = last;
-      push(block?.rows, "preview");
+      for (const row of datesOf(block?.rows)) {
+        // 본선이 이미 가진 날짜는 미리 본 값으로 다시 그리지 않는다 — 날짜마다 근거 하나
+        if (!owner.has(row.date)) days.push({ date: row.date, orders: row.orders, revenue: row.revenue, kind: "preview", unverified: false });
+      }
       widen(block?.revenue_max);
     } else if (why !== null && last.timeline !== undefined && last.decision?.pick) {
       problems.push({ step: last.index, block: "미리 본 다음 구간", reason: why });
     }
   }
+  const unknownDates = days.filter((d) => !d.unverified && d.revenue === null).map((d) => d.date);
 
   const entries = Array.isArray(ledger?.entries) ? ledger.entries : [];
   const markers: TimelineMarker[] = [];
@@ -178,7 +227,10 @@ export function worldTimeline(steps: LabStep[] | null | undefined, ledger: LabLe
   let appliedFrom: number | null = null;
   for (const m of markers) if (m.number !== null && m.index >= 0 && (appliedFrom === null || m.index < appliedFrom)) appliedFrom = m.index;
   const manual = markers.some((m) => m.number === null && m.index >= 0);
-  return { days, mainDays, from, to, scale, markers, appliedFrom, manual, preview, problems, gaps, unknownDates, behind: typeof worldNow === "string" && to !== null && worldNow !== to };
+  return {
+    days, mainDays, from: seen.from, to: seen.to, scale: seen.scale, markers, appliedFrom, manual, preview, problems, gaps, unknownDates, unverified, replaced,
+    behind: typeof worldNow === "string" && seen.to !== null && worldNow !== seen.to,
+  };
 }
 
 /** Month labels for the axis: the index of each month's first recorded day and its text ("2026 · 1월" at a new year, else "3월"). */
