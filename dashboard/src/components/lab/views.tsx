@@ -73,9 +73,10 @@ export function LabFlow({ current }: { current?: number }) {
  * The last command of this world, from `job.json`: waiting to start, running, refused, or failed.
  * The words come from `jobNotice` — a failure says what was recorded and where it stopped (#380 review P2).
  */
-export function JobBanner({ job, world = null }: { job: LabJob | null; world?: LabWorld | null }) {
+export function JobBanner({ job, world = null, held = false }: { job: LabJob | null; world?: LabWorld | null; held?: boolean }) {
   // The world record is passed so a failed decision can be matched to the step it saved (by the command's id) — looked up, not judged here.
-  const notice = jobNotice(job, world);
+  // `held` is the page's own reading of the hold (`standingHold`) — the banner must not invite a re-run the locked buttons refuse.
+  const notice = jobNotice(job, world, held);
   if (job === null || notice === null) return null;
   const stamps = (
     <p className="mt-sm text-body-sm text-text-secondary">
