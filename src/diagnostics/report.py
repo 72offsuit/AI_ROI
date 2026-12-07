@@ -20,7 +20,7 @@
 - **GATE 1** — ``config/gate1_lock.yaml`` 에 ``simulator_commit`` 이 기록돼 있고, 시뮬레이터 소유 항목(``owner_part: simulator``)이
   하나 이상 있으며 **전부 ``LOCKED``** 여야 한다. S8 이 GATE 1 에 거는 조건은 "채점을 본 뒤 시뮬레이터를 고칠 수 없다" 이다 —
   측정 · 경제 규칙처럼 시뮬레이터 밖의 항목이 남아 부분 봉인(``PARTIAL_FREEZE``)인 것은 이 조건을 깨지 않는다
-  (DR-S8 「구현 반영」 — DR-142 의 "선언 전체" 조건을 바꾸는 것이라 리드 결정이 필요하다).
+  (DR-S8 「구현 반영」 리드 결정 5, 2026-12-08 — DR-142 의 "선언 전체" 조건을 이 조건으로 바꿨다).
 - **GATE 2** — ``config/gate2_lock.yaml`` 의 봉인 기록(``gate: GATE_2`` · ``locked_at`` · ``locked_by``). 지문 대조는 따로
   ``python -m src.orchestration.gate2_lock verify`` 가 한다(이 모듈은 실행 루프를 import 하지 않는다).
 - **GATE 4** — ``--results-commit`` 이 가리키는 커밋이 있고, 지금 체크아웃의 조상이며, 그 커밋에 Final Holdout 기록
