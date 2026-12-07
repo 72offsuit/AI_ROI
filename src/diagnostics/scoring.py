@@ -11,6 +11,8 @@
 - ``qini_oracle`` — 참 CATE(τ) 로 정렬했을 때의 Qini (§4.4 "이론적 최대").
 - ``qini_attainment`` — 모델 Qini ÷ oracle. 분모 ≤ 0 이면 계산 불가(None + 사유).
 - ``pehe`` — √mean((τ̂ − τ)²).
+- ``pehe_summary`` — PEHE 와 상수 ATE 기준선 PEHE₀ · 그 비 · 편향(DR-S8 M1).
+- ``sleeping_dog_targeting`` — 전략이 처치한 고객 중 참 Sleeping Dog 비율과 무작위 기준 · 단측 정확 이항검정(DR-S8 M6).
 - ``corr_tau`` — Pearson · Spearman. 분산 0 이면 계산 불가.
 - ``quadrant_confusion`` — 4분면 혼동행렬과 Persuadable ↔ Sleeping Dog 오분류율.
 
@@ -22,7 +24,7 @@ from __future__ import annotations
 from typing import Any, Sequence
 
 import numpy as np
-from scipy.stats import rankdata
+from scipy.stats import binom, rankdata
 
 PERSUADABLE = "persuadable"
 SURE_THING = "sure_thing"
@@ -146,6 +148,77 @@ def pehe(tau_hat: Any, tau_true: Any) -> float:
     if _same_length(tau_hat=a, tau_true=b) == 0:
         raise ValueError("빈 모집단")
     return float(np.sqrt(np.mean((a - b) ** 2)))
+
+
+def pehe_summary(tau_hat: Any, tau_true: Any) -> dict[str, Any]:
+    """PEHE 와 그 읽는 법(DR-S8 M1) — 제곱평균제곱근 하나만 낸다(MAE 는 내지 않는다).
+
+    참 τ 는 실현값(−1 · 0 · 1)이라 완벽한 기대 효과 추정기도 PEHE 가 0 이 아니다. 그래서 기준선
+    ``baseline`` = "모든 고객에게 같은 τ̂ = 이 모집단의 참 ATE 를 준 PEHE" 와 비 ``ratio`` = PEHE ÷ 기준선을
+    함께 싣는다(1 미만 = 상수 ATE 보다 낫다). 편향 ``bias`` = mean(τ̂) − mean(τ).
+    기준선이 0 이면(참 τ 가 전원 같다) 비는 계산 불가다 — 0 이 아니라 ``None`` + 사유.
+    """
+    a = _vec(tau_hat, "tau_hat")
+    b = _vec(tau_true, "tau_true")
+    if _same_length(tau_hat=a, tau_true=b) == 0:
+        raise ValueError("빈 모집단")
+    ate = float(np.mean(b))
+    value = float(np.sqrt(np.mean((a - b) ** 2)))
+    baseline = float(np.sqrt(np.mean((ate - b) ** 2)))
+    out: dict[str, Any] = {"value": value, "baseline": baseline, "true_ate": ate,
+                           "bias": float(np.mean(a)) - ate, "n": int(len(a))}
+    if baseline > 0:
+        out.update(ratio=value / baseline, ratio_reason=None)
+    else:
+        out.update(ratio=None, ratio_reason="참 τ 가 전원 같아 기준선 PEHE₀ 가 0 — 비를 계산하지 않는다")
+    return out
+
+
+def sleeping_dog_targeting(assigned: Sequence[str], true_quadrant_by_arm: Sequence[dict[str, str]],
+                           control_arm: str = "T0", alpha: float = 0.05) -> dict[str, Any]:
+    """전략 분기의 Sleeping Dog 타게팅 비율(DR-S8 M6 — 사후 진단 전용, 판정에 쓰지 않는다).
+
+    ``assigned[i]`` 는 고객 i 가 실제로 받은 팔, ``true_quadrant_by_arm[i][팔]`` 은 그 팔에서의 참 4분면이다
+    (같은 파일의 채점 고객 전원, 같은 순서).
+
+      - 관측 = 처치받은 고객(``assigned ≠ control_arm``) 가운데, 받은 팔에서 참 Sleeping Dog 인 비율.
+      - 기준 = 같은 파일 전원에서 그 전략의 팔 구성대로 무작위로 골랐을 때의 기대 비율
+        Σ_팔 (그 팔을 받은 수 ÷ 처치받은 수) × (전원 가운데 그 팔의 참 Sleeping Dog 비율).
+      - 검정 = 단측 정확 이항검정(관측이 기준보다 낮은가): p = P(X ≤ 관측 건수 | n, 기준).
+
+    처치받은 고객이 없으면 계산 불가다(``None`` + 사유).
+    """
+    if len(assigned) != len(true_quadrant_by_arm):
+        raise ValueError(f"길이가 다르다: assigned={len(assigned)} quadrants={len(true_quadrant_by_arm)}")
+    treated = [(arm, quads) for arm, quads in zip(assigned, true_quadrant_by_arm) if arm != control_arm]
+    n = len(treated)
+    if n == 0:
+        return {"n_treated": 0, "rate": None, "baseline": None, "p_value": None, "significantly_lower": None,
+                "alpha": alpha, "reason": "처치받은 고객이 없다"}
+    counts: dict[str, int] = {}
+    hits = 0
+    for arm, quads in treated:
+        if arm not in quads:
+            raise ValueError(f"받은 팔 {arm!r} 의 참 4분면이 없다")
+        counts[arm] = counts.get(arm, 0) + 1
+        hits += 1 if quads[arm] == SLEEPING_DOG else 0
+    total = len(assigned)
+    share: dict[str, float] = {}
+    for arm in counts:
+        known = [quads[arm] for quads in true_quadrant_by_arm if arm in quads]
+        if len(known) != total:
+            raise ValueError(f"{arm} 의 참 4분면이 없는 고객이 있다 — 전원 기준 비율을 낼 수 없다")
+        share[arm] = sum(1 for q in known if q == SLEEPING_DOG) / total
+    baseline = sum(counts[arm] / n * share[arm] for arm in counts)
+    p_value = float(binom.cdf(hits, n, baseline)) if 0.0 < baseline < 1.0 else None
+    return {
+        "n_treated": n, "n_population": total, "n_sleeping_dog_treated": hits, "rate": hits / n,
+        "arm_mix": {arm: counts[arm] for arm in sorted(counts)},
+        "population_sleeping_dog_share": {arm: share[arm] for arm in sorted(share)},
+        "baseline": baseline, "p_value": p_value, "alpha": alpha,
+        "significantly_lower": None if p_value is None else bool(p_value < alpha),
+        "reason": None if p_value is not None else "기준 비율이 0 또는 1 — 이항검정을 하지 않는다",
+    }
 
 
 def _pearson(a: np.ndarray, b: np.ndarray) -> float:
