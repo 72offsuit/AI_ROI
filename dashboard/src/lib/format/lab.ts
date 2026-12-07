@@ -62,19 +62,20 @@ export function strategyShort(id: unknown): string | null {
 
 /**
  * Sizes offered for a one-click start. The last one is the assignment's own scale (20,000 customers, 12 months).
- * The minutes are what one laptop took on 2026-12-06 ~ 07 with a 12-month history (2,000: 2m03s · 5,000: 5m31s ·
- * 20,000: 25m09s); they are a guide, not a promise.
+ * The minutes are single measurements on one laptop with a 12-month history — a reference, not a typical time and not
+ * a promise: 20,000 was measured once with the current code (27m04s, 2026-12-07); 2,000 (2m03s) and 5,000 (5m31s) were
+ * measured on 2026-12-06 with the code before the timeline was added and have not been measured again.
  */
 export const AUTO_SIZES = [
   { customers: 2000, label: "빠르게", people: "2,000명", time: "약 2분" },
   { customers: 5000, label: "보통", people: "5,000명", time: "약 6분" },
-  { customers: 20000, label: "과제 규모", people: "20,000명", time: "약 25분" },
+  { customers: 20000, label: "과제 규모", people: "20,000명", time: "약 27분" },
 ] as const;
 
-/** "이 규모는 보통 약 25분 걸립니다" — only for a size in the table; any other size has no measured time to quote. */
+/** "이 규모는 한 번 잰 값으로 약 27분 걸렸습니다" — only for a size in the table; any other size has no measured time to quote. */
 export function autoEstimate(customers: unknown): string | null {
   const size = AUTO_SIZES.find((item) => item.customers === customers);
-  return size === undefined ? null : `이 규모는 보통 ${size.time} 걸립니다`;
+  return size === undefined ? null : `이 규모는 한 번 잰 값으로 ${size.time} 걸렸습니다(참고 실측)`;
 }
 
 /** Order the forms list strategies in. */
@@ -279,7 +280,23 @@ export function holdNotice(hold: LabHold | null | undefined): HoldWords | null {
  * stopped, from the engine's own progress record — it does not claim "nothing changed" when earlier segments of a
  * schedule are already in the record. A refusal is not a failure: nothing ran.
  */
-export function jobNotice(job: LabJob | null | undefined, world?: LabWorld | null): JobNotice | null {
+export function jobNotice(job: LabJob | null | undefined, world?: LabWorld | null, held = false): JobNotice | null {
+  const notice = commandNotice(job, world);
+  if (notice === null || !held || (notice.tone !== "failed" && notice.tone !== "refused")) return notice;
+  // 보류가 서 있으면(`standingHold` — 보류 기록이 남았거나 지난 명령의 적용이 불명) 버튼은 잠겨 있다. 그때 「다시 실행할 수
+  // 있습니다」라고 안내하면 안내와 동작이 어긋난다(#381 승인 리뷰 P3: 보류 기록은 썼는데 확인용 읽기만 실패한 경우).
+  const lines = notice.lines
+    .map((line) => line.replace(/\s*(값을 고쳐 |같은 조건으로 |조건을 바꿔 )?다시 실행할 수 있습니다\.?$/, "").trim())
+    .filter((line) => line.length > 0);
+  // 이미 「버튼이 잠긴다」고 말한 문장이 있으면 덧붙이지 않는다 — 오류 문장에 「보류」라는 말이 들어 있는 것만으로는 그 안내가 아니다
+  if (!lines.some((line) => /잠(겨|급니다|깁니다)/.test(line))) lines.push(HELD_LINE);
+  return { ...notice, lines };
+}
+
+const HELD_LINE = "이 세계의 진행이 보류돼 있어 결정 · 진행 버튼이 잠겨 있습니다 — 본선 상태가 확인되면 풀립니다.";
+
+/** The words for the last command from its own record alone — `jobNotice` adjusts them when a hold stands on the world. */
+function commandNotice(job: LabJob | null | undefined, world?: LabWorld | null): JobNotice | null {
   if (job === null || job === undefined) return null;
   const error = typeof job.error === "string" && job.error.length > 0 ? job.error : "사유가 기록되지 않았습니다";
   if (job.status === "starting") {

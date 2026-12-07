@@ -28,7 +28,7 @@ import time
 from datetime import timedelta
 from typing import Any, Mapping
 
-from src.orchestration import lab
+from src.orchestration import lab, lab_timeline
 from src.orchestration import run_sprint as rs
 from src.simulator import api as sim
 
@@ -117,8 +117,11 @@ class Board:
 
 # ── 분기 하나 ───────────────────────────────────────────────────────────────
 def run_branch(world_id: str, index: int, attempt: str, tag: str, strategy: str, point: Mapping[str, Any], budget_krw: float | None,
-               days: int, snapshot: Any, main_proof: Mapping[str, Any], roots: list) -> tuple[dict[str, Any], Any, dict[str, str]]:
-    """전략 하나를 같은 시점에서 갈라 ``days`` 일 돌린다. `lab.cmd_compare` 의 분기와 같은 순서 · 같은 함수다."""
+               days: int, snapshot: Any, main_proof: Mapping[str, Any], roots: list,
+               series: dict[str, Any] | None = None) -> tuple[dict[str, Any], Any, dict[str, str]]:
+    """전략 하나를 같은 시점에서 갈라 ``days`` 일 돌린다. `lab.cmd_compare` 의 분기와 같은 순서 · 같은 함수다.
+
+    ``series`` 를 주면 이 분기의 날짜별 · 고객별 구매(`lab_timeline.branch_series`)를 ``series[strategy]`` 에 남긴다."""
     entry: dict[str, Any] = {"id": strategy, "name": rs._strategy_name(strategy)}
     try:
         assignments = lab.plan_for(strategy, point["scores"], budget_krw, point["costs"], None)
@@ -133,8 +136,12 @@ def run_branch(world_id: str, index: int, attempt: str, tag: str, strategy: str,
         sim.apply_treatment(assignments)
     summary = sim.advance(days)
     metrics, raw = lab.window_metrics(point["at"], summary.end)
-    churn = lab.churn_rate_in(point["events"], root, point["at"], days, summary, raw, main_proof, point["eligible"])
+    kept: dict[str, Any] = {}
+    churn = lab.churn_rate_in(point["events"], root, point["at"], days, summary, raw, main_proof, point["eligible"], keep=kept)
     outcomes = churn.pop("outcomes")
+    if series is not None:
+        series[strategy] = lab_timeline.branch_series(kept.get("events"), point["at"], summary.end,
+                                                      lab_timeline.window_evidence(point["at"], days, kept.get("observation")))
     entry.update(status="ok", reason=None, end=lab.iso(summary.end), event_count=summary.event_count,
                  metrics={k: metrics[k] for k in ("revenue", "contribution_profit", "marketing_cost")}, churn_rate=churn)
     return entry, outcomes, dict(assignments)
@@ -458,12 +465,13 @@ def explore(world_id: str, job: lab.Job, board: Board, days: int) -> dict[str, A
         board.plan_branches(len(PORTFOLIO) + len([s for s in BUDGET_SHARES if s != 1.0]))
         rows: list[dict[str, Any]] = []
         plans: dict[str, dict[str, str]] = {}
+        series: dict[str, Any] = {}
         check: dict[str, Any] = {"status": "not_run", "reason": "아무것도 하지 않은 세계(S0)의 결과가 없다"}
         for strategy in PORTFOLIO:
             job.stage(f"{strategy} — 같은 시점에서 갈라 {days}일 진행")
             board.branch(strategy)
             entry, outcomes, plan = run_branch(world_id, index, attempt, "", strategy, point, budget["planning_krw"], days, snapshot,
-                                               main_proof, roots)
+                                               main_proof, roots, series)
             rows.append(entry)
             plans[strategy] = plan
             if strategy == "S0" and outcomes is not None and "churn_p" in point["scores"]:
@@ -526,7 +534,11 @@ def explore(world_id: str, job: lab.Job, board: Board, days: int) -> dict[str, A
                                  "definitions": {"conversion_rate": "쿠폰을 보낼 수 있는 고객 가운데 그 기간에 구매한 비율(1 − 떠난 비율)",
                                                  "saved_customers": "(아무것도 하지 않았을 때 떠난 비율 − 이 방법에서 떠난 비율) × 쿠폰을 보낼 수 있는 고객 수",
                                                  "return_per_won": "(이 방법의 이익 − 아무것도 하지 않았을 때의 이익) ÷ 쓴 마케팅비"}},
-            "decision": decision, "targets": targets, "attempt": attempt, "models": point["models"], "portfolio": "standard-v1",
+            "decision": decision, "targets": targets,
+            # 날짜별 구매 · 미리 본 다음 구간 · 고객별 두 세계 비교 — 못 만들어도 실험은 남는다(칸마다 자기 상태와 사유)
+            "timeline": lab_timeline.build(world, point["events"], at, at + timedelta(days=days), series, decision.get("pick"), plans, rows,
+                                           lab_timeline.main_evidence(point["main_root"], main_proof, point.get("history_raw"))),
+            "attempt": attempt, "models": point["models"], "portfolio": "standard-v1",
             "world_advanced": False, "measure": lab.MEASURE_NOTE, "created_at": lab.now_iso(), "seconds": round(time.time() - t0, 1),
         }
         world["steps"].append(step)

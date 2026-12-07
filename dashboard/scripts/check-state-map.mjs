@@ -24,6 +24,7 @@ import {
 } from "../src/lib/format/metric.ts";
 import { fmtId, fmtPp, fmtSigned, fmtStamp, outcomeName } from "../src/lib/format/sprint.ts";
 import { strategyGloss } from "../src/lib/format/sprint-strategy.ts";
+import { LOOP, UNVERIFIED_REASON, blockReason, circled, dayOf, eventOrder, eventWord, loopStage, monthTicks, worldTimeline } from "../src/lib/format/lab-timeline.ts";
 import { AUTO_SIZES, autoEstimate, churnModelTitle, isComparison, jobActive, jobNotice, pendingDecision, phaseWord, restoreConditions, ruleSentence, stepTitle, strategyPlain, strategyShort, strategyTitle, strategyWho, verdictMark, verdictWords } from "../src/lib/format/lab.ts";
 import { resolveFolder, resolvePython } from "../src/lib/lab/paths.ts";
 import { autoBriefFor, labEnabledFor } from "../src/lib/lab/enabled.ts";
@@ -1126,7 +1127,7 @@ ok("lab job: a request that was accepted always has something to show — waitin
   assert.deepEqual(bare.lines, ["사유가 기록되지 않았습니다", "이 명령은 단계로 남지 않았습니다. 조건을 바꿔 다시 실행할 수 있습니다."]);
 
   const views = codeOnly("../src/components/lab/views.tsx");
-  assert.ok(views.includes("const notice = jobNotice(job, world);"), "진행 배너가 같은 문구 함수를 쓰지 않는다");
+  assert.ok(views.includes("const notice = jobNotice(job, world, held);"), "진행 배너가 같은 문구 함수를 쓰지 않는다");
   assert.ok(!views.includes("실패 전 상태 그대로"), "실패 배너가 기록을 보지 않고 「그대로」라고 말한다");
   const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
   assert.ok(page.includes('if (jobLoad.kind !== "ok") notFound();') && page.includes("<JobBanner job={pending} />"), "세계 기록이 아직 없을 때 접수 기록을 보이지 않는다");
@@ -1271,7 +1272,8 @@ ok("auto words: the picked row carries the verdict's word, and the headline's wh
   for (const odd of [null, undefined, {}, { verdict: "recommended" }]) assert.equal(verdictMark(odd), "판정하지 못함");
   for (const id of ["S1", "S2", "S3", "S4", "S5", "S6"]) assert.ok((strategyWho(id) ?? "").endsWith("고객"), `${id} 의 「누구에게」 문구가 없다`);
   for (const odd of ["S0", "S9", "RULE", "toString", null]) assert.equal(strategyWho(odd), null);
-  assert.equal(autoEstimate(20000), "이 규모는 보통 약 25분 걸립니다");
+  assert.equal(autoEstimate(20000), "이 규모는 한 번 잰 값으로 약 27분 걸렸습니다(참고 실측)");
+  assert.ok(!autoEstimate(5000).includes("보통"), "한 번 잰 시간을 「보통」이라고 적는다(#383 재리뷰)");
   for (const odd of [1000, 20001, "20000", null]) assert.equal(autoEstimate(odd), null, "재지 않은 규모의 시간을 적는다");
   assert.deepEqual(AUTO_SIZES.map((x) => x.customers), [2000, 5000, 20000]);
 });
@@ -1344,9 +1346,9 @@ ok("auto failure: applied, not applied and unconfirmed are three different sente
   assert.equal(jobNotice({ status: "refused", error: "x", command: "cycle", progress: { kind: "auto", command: "cycle", apply_state: { state: "not_applied" } } }).title, "실행하지 않았습니다");
 
   const views = codeOnly("../src/components/lab/views.tsx");
-  assert.ok(views.includes("const notice = jobNotice(job, world);"), "실패 배너가 세계 기록을 넘기지 않는다");
+  assert.ok(views.includes("const notice = jobNotice(job, world, held);"), "실패 배너가 세계 기록을 넘기지 않는다");
   const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
-  assert.ok(page.includes("<JobBanner job={job} world={world} />"), "세계 화면이 실패 배너에 세계 기록을 넘기지 않는다");
+  assert.ok(page.includes("<JobBanner job={job} world={world} held={hold !== null} />"), "세계 화면이 실패 배너에 세계 기록을 넘기지 않는다");
 });
 ok("auto failure: a stop before the next experiment began is not called an experiment failure (#381 P3)", () => {
   const applied = { step: 4, strategy: "S3", at: "2026-01-01T00:00:00+09:00", end: "2026-01-08T00:00:00+09:00", days: 7 };
@@ -1499,6 +1501,26 @@ ok("hold: an unknown application keeps the decision locked even when no hold fil
   assert.ok(notice.lines.join("\n").includes("보류 기록은 남기지 못했습니다") && notice.lines.join("\n").includes("결정 · 진행 버튼을 잠급니다"), notice.lines.join("\n"));
   const stuck = jobNotice({ status: "failed", error: "x", job_id: "job-1", command: "cycle", progress: { kind: "auto", command: "cycle", main_line: "unchanged", held: true, apply_state: { state: "not_applied", reason: "같다고 확인했다" } } });
   assert.ok(stuck.lines.join("\n").includes("보류 기록을 지우지 못해 버튼이 잠겨 있습니다") && !stuck.lines.join("\n").includes("다시 실행할 수 있습니다"), stuck.lines.join("\n"));
+  // #381 승인 리뷰 P3 — 보류 기록은 썼는데 확인용 읽기만 실패했다: 처치는 실행되지 않았고(not_applied) 진행 기록의 held 는 비어 있지만
+  // 보류 파일이 남아 버튼은 잠긴다. 화면이 읽은 보류 상태를 배너도 써서 「다시 실행할 수 있습니다」라고 하지 않는다
+  const reread = { status: "failed", error: "보류 기록을 쓰지 못했다 — 쓴 기록이 다시 읽히지 않는다", job_id: "job-1", command: "cycle", progress: { kind: "auto", command: "cycle", apply_state: { state: "not_applied", reason: null } } };
+  assert.ok(jobNotice(reread).lines.join("\n").includes("다시 실행할 수 있습니다"), "보류가 없을 때의 안내가 바뀌었다");
+  const locked = jobNotice(reread, null, true);
+  assert.ok(!locked.lines.join("\n").includes("다시 실행할 수 있습니다") && locked.lines.join("\n").includes("버튼이 잠겨 있습니다"), locked.lines.join("\n"));
+  assert.equal(locked.title, jobNotice(reread).title, "보류 상태가 실패의 이름까지 바꾼다");
+  for (const other of [{ status: "failed", error: "x", command: "explore", progress: { kind: "auto", command: "explore" } }, { status: "refused", error: "값이 범위 밖이다", command: "advance" }, { status: "failed", error: "x", command: "compare", progress: { kind: "compare" } }]) {
+    const n = jobNotice(other, null, true);
+    assert.ok(!n.lines.join("\n").includes("다시 실행할 수 있습니다") && n.lines.join("\n").includes("버튼이 잠겨 있습니다"), `${other.command}: ${n.lines.join(" / ")}`);
+    assert.ok(n.lines.every((line) => line.length > 0));
+  }
+  assert.equal(jobNotice({ status: "running", command: "cycle" }, null, true).tone, "running", "돌고 있는 명령의 안내를 보류 문구로 바꾼다");
+  // 이미 잠금을 말한 안내에는 같은 말을 두 번 붙이지 않는다
+  const once = jobNotice(record, null, true).lines.filter((line) => /잠(겨|급니다|깁니다)/.test(line));
+  assert.equal(once.length, 1, once.join(" / "));
+  assert.equal(jobNotice(null, null, true), null);
+  const banner = codeOnly("../src/components/lab/views.tsx");
+  assert.ok(banner.includes("const notice = jobNotice(job, world, held);"), "실패 배너가 화면의 보류 상태를 받지 않는다");
+  assert.ok(page.includes("<JobBanner job={job} world={world} held={hold !== null} />"), "세계 화면이 배너에 보류 상태를 넘기지 않는다");
 });
 ok("auto decision: its period and conditions come from the experiment's record, never from the request (#381)", () => {
   const route = codeOnly("../src/app/api/lab/worlds/[world]/steps/route.ts");
@@ -1524,6 +1546,203 @@ ok("auto briefing: asked without a click only when the key is in the server's en
     const code = codeOnly(rel);
     assert.ok(!/ANTHROPIC_API_KEY\s*[}`]|\{\s*process\.env\.ANTHROPIC_API_KEY/.test(code), `${rel} 가 키 값을 화면 · 응답에 싣는다`);
   }
+});
+
+ok("timeline: days are joined in step order, a day without an amount stays null, and nothing is added up on screen", () => {
+  const day = (date, revenue, orders = 1) => ({ date, orders, revenue });
+  const seg = (from, to, rows, max) => ({ status: "ok", reason: null, evidence: { status: "ok", basis: "b" }, from, to, rows, revenue_max: max });
+  const t = (d) => `2026-01-0${d}T00:00:00+09:00`;
+  const steps = [
+    { index: 0, kind: "create", at: t(1), end: t(3) },
+    { index: 1, kind: "explore", at: t(3), timeline: { note: "n", main: seg(t(1), t(3), [day("2026-01-01", 100), day("2026-01-02", null)], 100), preview: seg(t(3), t(5), [day("2026-01-03", 70), day("2026-01-04", 80)], 80) }, decision: { pick: "S3" } },
+    { index: 2, kind: "advance", at: t(3), end: t(5), decided: { from_step: 1, advance_step: 2, applied: "S3" } },
+    { index: 3, kind: "explore", at: t(5), timeline: { main: seg(t(3), t(5), [day("2026-01-03", 70), day("2026-01-04", 300)], 300), preview: { ...seg(t(5), t(7), [day("2026-01-05", 90), day("2026-01-06", 0, 0)], 90), strategy: "S4" } }, decision: { pick: "S4" } },
+  ];
+  const ledger = { entries: [{ advance_step: 2, applied: "S3", measured: { n_targeted: 7 } }] };
+  const line = worldTimeline(steps, ledger, t(5));
+  assert.deepEqual(line.days.map((d) => [d.date, d.revenue, d.kind]), [
+    ["2026-01-01", 100, "main"], ["2026-01-02", null, "main"], ["2026-01-03", 70, "main"], ["2026-01-04", 300, "main"], ["2026-01-05", 90, "preview"], ["2026-01-06", 0, "preview"],
+  ]);
+  assert.equal(line.mainDays, 4);
+  assert.deepEqual([line.from, line.to, line.scale, line.behind], [t(1), t(5), 300, false]);
+  assert.deepEqual(line.unknownDates, ["2026-01-02"], "금액이 빈 날을 0 으로 읽거나 빠뜨린다");
+  assert.equal(line.days[5].revenue, 0, "측정된 0 을 결손으로 읽는다");
+  assert.deepEqual(line.markers.map((m) => [m.number, m.index, m.date, m.entry?.measured?.n_targeted, m.source?.index]), [[1, 2, "2026-01-03", 7, 1]]);
+  assert.equal(line.preview?.index, 3);
+  assert.deepEqual([line.problems, line.gaps], [[], []]);
+  // 결정이 적용된 뒤에는 지난 실험의 미리 보기를 잇지 않는다 — 본선의 실제 기록이 그 자리에 있다
+  assert.equal(worldTimeline(steps.slice(0, 3), ledger, t(5)).preview, null);
+  assert.equal(worldTimeline(steps.slice(0, 3), ledger, t(5)).behind, true, "본선이 기록보다 앞서 있는 것을 알리지 않는다");
+  // 만들지 못한 조각은 줄을 보태지 않고 사유를 남긴다. 이어지지 않는 조각은 그렇게 적는다
+  const broken = [steps[0], { index: 1, kind: "explore", at: t(3), timeline: { main: { status: "not_run", reason: "이벤트 표를 읽지 못했다" } }, decision: { pick: "S3" } }];
+  const b = worldTimeline(broken, null, t(3));
+  assert.equal(b.days.length, 0);
+  assert.equal(b.problems[0].reason, "이벤트 표를 읽지 못했다");
+  const gapped = [steps[1], { ...steps[3], timeline: { main: seg(t(4), t(5), [day("2026-01-04", 300)], 300) } }];
+  assert.deepEqual(worldTimeline(gapped, null, t(5)).gaps, [{ after: t(3), next: t(4) }]);
+  assert.equal(worldTimeline([{ index: 0, kind: "create" }, { index: 1, kind: "explore", at: t(3) }], null, t(3)).days.length, 0, "타임라인 기록이 없는 옛 실험에서 줄을 지어낸다");
+  // 직접 진행한 구간은 번호 없는 선이다
+  const manual = worldTimeline([...steps.slice(0, 2), { index: 2, kind: "advance", at: t(3), end: t(5) }, steps[3]], null, t(5));
+  assert.deepEqual(manual.markers.map((m) => [m.number, m.index]), [[null, 2]]);
+  // 직접 진행한 구간은 선은 긋되 「결정을 적용한 날」 색을 시작하지 않는다(#383 리뷰) — 색은 번호가 붙은 첫 결정부터다
+  assert.deepEqual([manual.appliedFrom, manual.manual], [null, true], "결정 기록이 없는 진행을 결정 적용으로 칠한다");
+  assert.deepEqual([line.appliedFrom, line.manual], [2, false]);
+  const mixed = worldTimeline([steps[0], steps[1], { index: 2, kind: "advance", at: t(3), end: t(5) }, steps[3], { index: 4, kind: "advance", at: t(5), end: t(7), decided: { from_step: 3, advance_step: 4, applied: "S4" } },
+    { index: 5, kind: "explore", at: t(7), timeline: { main: seg(t(5), t(7), [day("2026-01-05", 90), day("2026-01-06", 10)], 90) }, decision: { pick: "S3" } }], null, t(7));
+  assert.deepEqual([mixed.markers.map((m) => [m.number, m.index]), mixed.appliedFrom, mixed.manual], [[[null, 2], [1, 4]], 4, true]);
+  // 그 뒤의 자동 실험이 아직 없으면 그 구간의 날짜 기록도 아직 없다 — 선을 그릴 자리가 없고(-1), 화면은 기록이 뒤처졌다고 적는다
+  const unseen = worldTimeline([...steps.slice(0, 2), { index: 2, kind: "advance", at: t(3), end: t(5) }], null, t(5));
+  assert.deepEqual([unseen.markers.map((m) => m.index), unseen.behind], [[-1], true]);
+  for (const odd of [null, undefined, "x"]) assert.equal(worldTimeline(odd, null, null).days.length, 0);
+});
+ok("timeline: one piece of evidence per date — unmarked old segments are not drawn, a re-recorded stretch is drawn once (#383 재리뷰 P2)", () => {
+  const day = (date, revenue, orders = 1) => ({ date, orders, revenue });
+  const marked = (from, to, rows, max) => ({ status: "ok", reason: null, evidence: { status: "ok", basis: "b" }, from, to, rows, revenue_max: max });
+  const old = (from, to, rows, max) => ({ status: "ok", reason: null, from, to, rows, revenue_max: max });   // 근거 확인 규칙 전의 저장 형식 — 표식이 없다
+  const t = (d) => `2026-01-0${d}T00:00:00+09:00`;
+  const dates = (line) => line.days.map((d) => d.date);
+  const once = (line) => assert.equal(new Set(dates(line)).size, dates(line).length, "같은 날짜를 두 번 그린다");
+  // ① 리뷰어의 기록 — 옛 형식이 관측되지 않은 이틀을 ok · 0원으로 저장했고, 대기 중 미리보기도 옛 형식의 0원이다
+  const legacy = [
+    { index: 0, kind: "create", at: t(1), end: t(3) },
+    { index: 1, kind: "explore", at: t(3), timeline: { main: old(t(1), t(3), [day("2026-01-01", 0, 0), day("2026-01-02", 0, 0)], 0), preview: old(t(3), t(5), [day("2026-01-03", 0, 0), day("2026-01-04", 0, 0)], 0) }, decision: { pick: "S3" } },
+  ];
+  const a = worldTimeline(legacy, null, t(3));
+  assert.deepEqual(a.days.map((d) => [d.date, d.revenue, d.unverified]), [["2026-01-01", null, true], ["2026-01-02", null, true]], "근거를 확인하지 않은 옛 0 을 값으로 그린다");
+  assert.deepEqual([a.scale, a.preview, a.unknownDates], [null, null, []], "옛 형식의 미리보기를 0원으로 그리거나, 옛 기록을 「금액이 빈 날」로 부른다");
+  assert.deepEqual(a.unverified, [{ step: 1, from: t(1), to: t(3) }]);
+  assert.deepEqual(a.problems, [{ step: 1, block: "미리 본 다음 구간", reason: UNVERIFIED_REASON }]);
+  // ② 다음 자동 실험이 근거를 확인하고 처음부터 다시 실었다(구매 120원이 있었다) — 옛 0 은 남지 않고, 날짜는 한 번씩이다
+  const healed = [...legacy, { index: 2, kind: "advance", at: t(3), end: t(5), decided: { from_step: 1, advance_step: 2, applied: "S3" } },
+    { index: 3, kind: "explore", at: t(5), timeline: { main: marked(t(1), t(5), [day("2026-01-01", 0, 0), day("2026-01-02", 120), day("2026-01-03", 70), day("2026-01-04", 300)], 300) }, decision: { pick: "S4" } }];
+  const b = worldTimeline(healed, null, t(5));
+  once(b);
+  assert.deepEqual(b.days.map((d) => [d.date, d.revenue, d.unverified]), [["2026-01-01", 0, false], ["2026-01-02", 120, false], ["2026-01-03", 70, false], ["2026-01-04", 300, false]]);
+  assert.deepEqual([b.unverified, b.replaced, b.gaps, b.scale, b.from, b.to], [[], [], [], 300, t(1), t(5)], "다시 실린 옛 조각을 여전히 미확인으로 적거나 끊긴 기록으로 적는다");
+  assert.deepEqual(b.markers.map((m) => [m.number, m.index]), [[1, 2]]);
+  // ③ 일부만 다시 실렸으면 나머지 날짜는 여전히 값 없이 자리만 지킨다
+  const partly = [legacy[0], legacy[1], { index: 2, kind: "explore", at: t(5), timeline: { main: marked(t(2), t(5), [day("2026-01-02", 120), day("2026-01-03", 70), day("2026-01-04", 300)], 300) } }];
+  const c = worldTimeline(partly, null, t(5));
+  once(c);
+  assert.deepEqual(c.days.map((d) => [d.date, d.revenue, d.unverified]), [["2026-01-01", null, true], ["2026-01-02", 120, false], ["2026-01-03", 70, false], ["2026-01-04", 300, false]]);
+  assert.deepEqual(c.unverified, [{ step: 1, from: t(1), to: t(3) }]);
+  // ④ 확인된 조각끼리 겹치면(보정 조각) 나중에 실은 값 하나만 쓰고, 그 사실을 적는다 — 「끊긴 기록」이 아니다
+  const overlap = [legacy[0], { index: 1, kind: "explore", at: t(3), timeline: { main: marked(t(1), t(3), [day("2026-01-01", 100), day("2026-01-02", 50)], 100) } },
+    { index: 2, kind: "explore", at: t(5), timeline: { main: marked(t(2), t(5), [day("2026-01-02", 60), day("2026-01-03", 70), day("2026-01-04", 80)], 80) } }];
+  const d = worldTimeline(overlap, null, t(5));
+  once(d);
+  assert.deepEqual(d.days.map((x) => [x.date, x.revenue]), [["2026-01-01", 100], ["2026-01-02", 60], ["2026-01-03", 70], ["2026-01-04", 80]]);
+  assert.deepEqual([d.replaced, d.gaps, d.unverified], [[{ step: 2, from: t(2), to: t(5) }], [], []]);
+  // ⑤ 확인된 값이 먼저 있으면 뒤에 온 옛 조각이 그것을 덮지 못한다
+  const reversed = [legacy[0], overlap[1], { index: 2, kind: "explore", at: t(5), timeline: { main: old(t(2), t(4), [day("2026-01-02", 0, 0), day("2026-01-03", 0, 0)], 0) } }];
+  const e = worldTimeline(reversed, null, t(5));
+  once(e);
+  assert.deepEqual(e.days.map((x) => [x.date, x.revenue, x.unverified]), [["2026-01-01", 100, false], ["2026-01-02", 50, false], ["2026-01-03", null, true]]);
+  // ⑥ 미리 본 구간이 본선이 가진 날짜와 겹치면 본선 것만 그린다
+  const clash = [legacy[0], { index: 1, kind: "explore", at: t(3), timeline: { main: marked(t(1), t(3), [day("2026-01-01", 100), day("2026-01-02", 50)], 100), preview: marked(t(3), t(5), [day("2026-01-02", 999), day("2026-01-03", 70)], 999) }, decision: { pick: "S3" } }];
+  const f = worldTimeline(clash, null, t(3));
+  once(f);
+  assert.deepEqual(f.days.map((x) => [x.date, x.revenue, x.kind]), [["2026-01-01", 100, "main"], ["2026-01-02", 50, "main"], ["2026-01-03", 70, "preview"]]);
+
+  // ⑦ 3차 리뷰 P2 — 확인된 [1일, 2일) · [3일, 4일) 사이의 빈 곳은 「이어지지 않음」이다. 그 빈 곳을 [2일, 5일) 보정 조각이 메우면
+  //    네 날짜가 모두 그려지고, 경고는 남지 않는다(단계 순서대로 보면 이미 메워진 빈 곳이 끊김으로 남았다)
+  const hole = [legacy[0], { index: 1, kind: "explore", at: t(2), timeline: { main: marked(t(1), t(2), [day("2026-01-01", 0, 0)], 0) } },
+    { index: 2, kind: "explore", at: t(4), timeline: { main: marked(t(3), t(4), [day("2026-01-03", 0, 0)], 0) } }];
+  const g0 = worldTimeline(hole, null, t(4));
+  assert.deepEqual([dates(g0), g0.gaps], [["2026-01-01", "2026-01-03"], [{ after: t(2), next: t(3) }]], "남아 있는 빈 곳을 적지 않는다");
+  const fixed = [...hole, { index: 3, kind: "explore", at: t(5), timeline: { main: marked(t(2), t(5), [day("2026-01-02", 120), day("2026-01-03", 0, 0), day("2026-01-04", 0, 0)], 120) } }];
+  const g1 = worldTimeline(fixed, null, t(5));
+  once(g1);
+  assert.deepEqual(g1.days.map((x) => [x.date, x.revenue]), [["2026-01-01", 0], ["2026-01-02", 120], ["2026-01-03", 0], ["2026-01-04", 0]]);
+  assert.deepEqual([g1.gaps, g1.unverified, g1.from, g1.to, g1.behind], [[], [], t(1), t(5), false], "메워진 빈 곳을 여전히 「이어지지 않음」으로 적는다");
+  assert.deepEqual(g1.replaced, [{ step: 3, from: t(2), to: t(5) }]);
+  // 단계 순서와 무관하다 — 보정 조각이 기록에서 먼저 나와도 같다. 합친 뒤에도 남은 빈 곳은 여전히 적는다
+  assert.deepEqual(worldTimeline([fixed[0], fixed[3], fixed[1], fixed[2]], null, t(5)).gaps, []);
+  const still = [...hole, { index: 3, kind: "explore", at: t(7), timeline: { main: marked(t(5), t(7), [day("2026-01-05", 5), day("2026-01-06", 6)], 6) } }];
+  assert.deepEqual(worldTimeline(still, null, t(7)).gaps, [{ after: t(2), next: t(3) }, { after: t(4), next: t(5) }]);
+  // 표식 없는 옛 조각이 차지한 기간은 빈 곳이 아니다(값만 그리지 않는다)
+  assert.deepEqual(worldTimeline([legacy[0], hole[1], { index: 2, kind: "explore", at: t(3), timeline: { main: old(t(2), t(3), [day("2026-01-02", 0, 0)], 0) } }, hole[2]], null, t(4)).gaps, []);
+
+  // ⑧ 3차 리뷰 P3 — 막대 높이의 기준은 실제로 그려지는 날의 값에서 온다. 다른 조각에 날짜를 내준 조각의 최대값(900원)이나
+  //    그리지 않는 미리보기 줄의 값(999원)이 축에 남지 않는다
+  const swapped = [legacy[0], { index: 1, kind: "explore", at: t(3), timeline: { main: marked(t(1), t(3), [day("2026-01-01", 10), day("2026-01-02", 900)], 900) } },
+    { index: 2, kind: "explore", at: t(4), timeline: { main: marked(t(2), t(4), [day("2026-01-02", 60), day("2026-01-03", 70)], 70) } }];
+  const h = worldTimeline(swapped, null, t(4));
+  assert.deepEqual([h.days.map((x) => x.revenue), h.scale], [[10, 60, 70], 70], "교체된 날짜의 옛 금액이 차트 최대값에 남는다");
+  assert.equal(f.scale, 100, "그리지 않는 미리보기 줄의 값이 차트 최대값에 든다");
+  assert.equal(a.scale, null, "값이 하나도 그려지지 않는데 기준이 있다");
+  assert.equal(b.scale, 300);
+  assert.equal(worldTimeline([legacy[0], { index: 1, kind: "explore", at: t(3), timeline: { main: marked(t(1), t(3), [day("2026-01-01", 0, 0), day("2026-01-02", null)], 0) } }], null, t(3)).scale, 0, "측정된 0 뿐인 날들의 기준을 결손으로 읽는다");
+  for (const line of [b, c, d, e, f, g1, h]) {
+    const drawn = line.days.filter((x) => x.revenue !== null).map((x) => x.revenue);
+    assert.ok(drawn.includes(line.scale) && drawn.every((v) => v <= line.scale), "막대 높이의 기준이 그려진 날의 값이 아니다");
+  }
+  const lib2 = codeOnly("../src/lib/format/lab-timeline.ts");
+  assert.ok(!lib2.includes("widen(") && !/scale[^;]*revenue_max/.test(lib2), "조각의 최대값을 막대 높이의 기준으로 쓴다");
+
+  // 조각을 그릴지의 판독은 한 곳 — 기록 없음 · ok 아님 · 표식 없는 ok 는 모두 사유이고 0 이 아니다
+  assert.equal(blockReason({ status: "ok", evidence: { status: "ok" } }), null);
+  assert.equal(blockReason({ status: "ok" }), UNVERIFIED_REASON);
+  assert.equal(blockReason({ status: "ok", evidence: { status: "not_run" } }), UNVERIFIED_REASON);
+  assert.equal(blockReason({ status: "ok", evidence: null }), UNVERIFIED_REASON);
+  assert.equal(blockReason({ status: "not_run", reason: "읽지 못했다", evidence: { status: "ok" } }), "읽지 못했다");
+  for (const none of [undefined, null]) assert.ok(blockReason(none).includes("타임라인 기록이 없습니다"));
+  assert.ok(!/권장|추천|권고/.test(UNVERIFIED_REASON));
+  // 화면 — 미확인 구간 · 다시 실은 구간을 늘 적고, 고객별 보기도 같은 판독을 쓴다
+  const code = codeOnly("../src/components/lab/timeline.tsx");
+  assert.ok(code.includes("line.unverified.map") && code.includes("{UNVERIFIED_REASON}") && code.includes("line.replaced.map"), "미확인 구간 · 다시 실은 구간을 화면에 적지 않는다");
+  const customers = code.slice(code.indexOf("export function CustomerWorlds"));
+  assert.ok(customers.includes("const why = blockReason(view);") && customers.includes("if (why !== null)"), "고객별 보기가 표식 없는 옛 기록을 값으로 그린다");
+  assert.ok(!/view\.status !== "ok"\) \{/.test(customers), "고객별 보기가 status 만 보고 그린다");
+  const lib = codeOnly("../src/lib/format/lab-timeline.ts");
+  assert.ok(lib.includes('main.evidence?.status !== "ok"') && lib.includes("const why = blockReason(block);"), "본선 조각 · 미리보기의 표식을 보지 않는다");
+});
+ok("timeline: labels and order are read off the record — event names, month ticks, numbers, the loop's stage", () => {
+  assert.equal(eventWord("purchase"), "구매");
+  assert.equal(eventWord("new_kind"), "new_kind", "모르는 이벤트 이름을 바꾸거나 숨긴다");
+  assert.deepEqual(eventOrder(["search", "new_kind", "purchase", "session_start"]), ["session_start", "search", "purchase", "new_kind"]);
+  assert.equal(eventOrder(["purchase", "x", "y"]).length, 3, "표시 순서를 정하다 이름을 빠뜨린다");
+  assert.equal(dayOf("2026-01-01T00:00:00+09:00"), "2026-01-01");
+  for (const odd of [null, 20260101, "어제"]) assert.equal(dayOf(odd), null);
+  const days = ["2025-12-30", "2025-12-31", "2026-01-01", "2026-01-02", "2026-02-01"].map((date) => ({ date, orders: 1, revenue: 1, kind: "main" }));
+  assert.deepEqual(monthTicks(days), [{ index: 0, label: "2025 · 12월" }, { index: 2, label: "2026 · 1월" }, { index: 4, label: "2월" }]);
+  assert.deepEqual([circled(1), circled(3), circled(21), circled(null)], ["①", "③", "21", "직접"]);
+  assert.equal(loopStage("auto", "branches", true, false), "experiment");
+  assert.equal(loopStage("cycle", "apply", true, false), "apply");
+  assert.equal(loopStage("cycle", "branches", true, false), "experiment");
+  assert.equal(loopStage(null, undefined, false, true), "decide");
+  assert.equal(loopStage(null, undefined, false, false), "idle");
+  assert.deepEqual(LOOP.map((x) => x.key), ["experiment", "decide", "apply"]);
+});
+ok("timeline screens: bars not lines, missing days marked apart, sums and picks are the engine's, caveats always visible", () => {
+  const code = codeOnly("../src/components/lab/timeline.tsx");
+  assert.ok(!/<(path|polyline|line)\b/.test(code), "시간을 선으로 잇는다(DG-19)");
+  assert.ok(!/\.reduce\(/.test(code) && !/\+=\s*(day|week|row)\./.test(code), "화면이 날짜 · 주 · 고객의 값을 더한다(DG-3)");
+  const chart = code.slice(code.indexOf("export function WorldTimeline"), code.indexOf("function PairBar"));
+  assert.ok(chart.includes("day.revenue === null || line.scale === null") && chart.includes('className="fill-(--obs-notrun-border)"'), "금액이 빈 날을 높이 0 인 막대로 그린다");
+  assert.ok(chart.includes("line.unknownDates.join") && chart.includes("line.problems.map") && chart.includes("line.gaps.map"), "빈 날 · 만들지 못한 조각 · 끊긴 기록을 적지 않는다");
+  assert.ok(chart.includes("previewBlock.revenue_total") && chart.includes("previewBlock.matches_window === false"), "미리 본 구간의 합을 엔진 값으로 보이지 않거나 구간 매출과 어긋난 것을 표시하지 않는다");
+  assert.ok(chart.includes('role="note"') && chart.includes("timeline?.note"), "날짜별 막대가 순매출이고 이익이 아니라는 문장을 늘 보이지 않는다");
+  assert.ok(!/<details/.test(chart), "타임라인의 주의 문장 · 결손 표시를 접는다(DG-11 · DG-14)");
+  assert.ok(chart.includes("const firstApplied = line.appliedFrom;") && chart.includes("line.manual ?") && chart.includes("결정 기록 없이 직접 실험에서 진행한 구간"), "직접 진행한 구간의 선을 결정처럼 칠하거나 뜻을 밝히지 않는다");
+  const live = code.slice(code.indexOf("export function LiveHistory"), code.indexOf("export function RecordedEvents"));
+  assert.ok(live.includes("history.days_done") && live.includes("history.events") && live.includes("history.weeks_total"), "만드는 동안의 날 수 · 건수 · 구간 수를 엔진 기록에서 읽지 않는다");
+  assert.ok(live.includes("border-dashed"), "아직 살지 않은 주를 0 인 막대로 그린다");
+  const events = code.slice(code.indexOf("export function RecordedEvents"), code.indexOf("export function LoopStrip"));
+  assert.ok(events.includes('live.status !== "ok"') && events.includes("live.reason"), "종류별 건수를 세지 못했을 때 사유를 보이지 않는다");
+  const people = code.slice(code.indexOf("export function CustomerWorlds"));
+  assert.ok(people.includes("const why = blockReason(view);") && people.includes("<Txt text={why} />"), "고객별 비교를 만들지 못했을 때 사유를 보이지 않는다");
+  for (const key of ["view.buyers_with", "view.buyers_without", "view.bought_more", "view.bought_same", "view.bought_less", "view.revenue_difference", "view.rows_order", "view.others?.changed", "view.amount_unknown", "view.revenue_reason"]) {
+    assert.ok(people.includes(key), `고객별 비교가 엔진의 ${key} 를 읽지 않는다`);
+  }
+  assert.ok(people.includes("view.note") && people.includes('role="note"'), "두 세계 비교가 가상 고객이라 가능하다는 문장을 늘 보이지 않는다");
+  assert.ok(!/<details/.test(people), "고객별 비교의 주의 문장을 접는다");
+  assert.ok(!/권장|추천|권고/.test(code), "타임라인 화면이 권장 · 추천이라고 말한다");
+  const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
+  assert.ok(page.includes("<WorldTimeline steps={steps} ledger={world.ledger}") && page.includes("<CustomerWorlds step={pending} />"), "세계 화면이 타임라인 · 고객별 비교를 보이지 않는다");
+  assert.ok(page.indexOf("<DecisionHero") < page.indexOf("{timeline}"), "결론(결정 카드)보다 타임라인을 먼저 보인다");
+  const auto = codeOnly("../src/components/lab/auto.tsx");
+  assert.ok(auto.includes("<LiveHistory history={job.progress?.history} />") && auto.includes("<RecordedEvents created={created} history={job.progress?.history} />"), "진행 화면이 생성 과정을 보이지 않는다");
 });
 
 console.log(`\n${passed} assertions passed.`);

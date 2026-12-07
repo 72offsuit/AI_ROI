@@ -17,6 +17,7 @@ import { armTitle, jobNotice, phaseWord, strategyPlain, strategyTitle, strategyW
 import { fmtDec, fmtInt, fmtKrw, fmtPct, fmtSeconds, fmtStamp, isNum } from "@/lib/format/sprint";
 import { StateChip } from "@/components/StateChip";
 import { DecideButton } from "@/components/lab/controls";
+import { LiveHistory, RecordedEvents } from "@/components/lab/timeline";
 import { Prediction, QUADRANT } from "@/components/lab/views";
 import { LabeledBars } from "@/components/sprint/charts";
 import { Section, TableWrap, TD, TDR, TH, THR } from "@/components/sprint/SprintFrame";
@@ -57,7 +58,7 @@ function nowLine(key: string | undefined, made: string | null, span: string | nu
 }
 
 /** The live board: where the run is, and which parallel worlds have finished. Re-read by the page while it runs. */
-export function AutoProgress({ job, estimate = null }: { job: LabJob; estimate?: string | null }) {
+export function AutoProgress({ job, estimate = null, created = null }: { job: LabJob; estimate?: string | null; created?: LabStep | null }) {
   const notice = jobNotice(job);
   const phases = job.progress?.phases ?? [];
   const branches = job.progress?.branches;
@@ -122,6 +123,10 @@ export function AutoProgress({ job, estimate = null }: { job: LabJob; estimate?:
           })}
         </ol>
       )}
+
+      {/* 가상 고객의 지난 생활이 기록되는 과정 — 엔진이 주마다 적는 값을 그대로 그린다. 세계가 다 만들어지면 그 기록의 종류별 건수 */}
+      <LiveHistory history={job.progress?.history} />
+      <RecordedEvents created={created} history={job.progress?.history} />
 
       {isNum(branches?.total) && branches.total > 0 ? (
         <div className="flex flex-col gap-sm">

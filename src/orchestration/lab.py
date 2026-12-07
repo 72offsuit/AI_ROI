@@ -33,6 +33,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
 import secrets
@@ -670,14 +671,21 @@ def plan_for(strategy: str, scores: Mapping[str, Any], budget: float | None, cos
 
 
 def churn_rate_in(events: Any, branch_root: Path, at: datetime, days: int, summary: Any, raw_metrics: Any,
-                  main_proof: Mapping[str, Any], eligible: list[str]) -> dict[str, Any]:
-    """분기 창의 이탈률 — 학습과 같은 라벨 함수(`build_outcomes`)로, Eligible 고객 안에서 센다."""
+                  main_proof: Mapping[str, Any], eligible: list[str], keep: dict[str, Any] | None = None) -> dict[str, Any]:
+    """분기 창의 이탈률 — 학습과 같은 라벨 함수(`build_outcomes`)로, Eligible 고객 안에서 센다.
+
+    ``keep`` 을 주면 읽은 분기 이벤트 표를 ``keep["events"]`` 에, 그 실행의 관측 근거를 ``keep["observation"]`` 에 남긴다 —
+    타임라인(`lab_timeline`)이 같은 표를 다시 읽지 않고, 근거가 부족한 표를 「구매 0」으로 읽지 않게."""
     try:
         proof = rs.verify_event_run(branch_root, summary.run_id)
         if proof.get("status") != "ok":
             proof = rs.verify_event_run(branch_root, summary.run_id, history_evidence=main_proof)
         observation = rs.outcome_observation(summary, branch_root, raw_metrics, proof)
+        if keep is not None:
+            keep["observation"] = observation      # 같은 실행의 읽기 · 쓰기 근거 — 표만으로는 「빠짐없이 관측됐다」를 말할 수 없다
         branch = rs.decision_fn("load_events")(branch_root)
+        if keep is not None:
+            keep["events"] = branch
         both = rs._pd().concat([events, branch], ignore_index=True)
         outcomes = rs.decision_fn("build_outcomes")(both, at, window_days=days, observation=observation)
         labels = outcomes["churn"].reindex(eligible).dropna()
@@ -739,6 +747,37 @@ def strategy_entry(strategy: str, assignments: Mapping[str, str], costs: Mapping
     return entry
 
 
+HISTORY_CHUNK_DAYS = 7
+
+
+def week_plan(days: int) -> list[int]:
+    """``days`` 일을 끊는 구간들의 날 수 — 남는 날이 맨 앞, 그 뒤는 7일씩."""
+    if type(days) is not int or days < 1:
+        raise LabError("진행할 날 수는 1 이상의 정수다")
+    head = days % HISTORY_CHUNK_DAYS
+    return ([head] if head else []) + [HISTORY_CHUNK_DAYS] * (days // HISTORY_CHUNK_DAYS)
+
+
+def advance_in_weeks(days: int, on_week: Any = None) -> Any:
+    """``days`` 일을 주 단위로 끊어 진행하고, 끊을 때마다 그 구간에 기록된 이벤트 수를 알린다(세계를 만드는 동안의 진행 화면).
+
+    공개 계약이 `advance(a)` 뒤 `advance(b)` 는 `advance(a+b)` 와 이벤트 단위로 같다고 보장한다(`docs/simulator_api.md`) —
+    끊어도 세계는 같다. 7 로 나누어떨어지지 않으면 남는 날을 **맨 앞** 구간에 둔다(뒤 구간들이 결정 시점에서 주 단위로 끝나게).
+    돌려주는 요약은 전체 창(`start` ~ `end`) · 건수의 합 · 마지막 실행 기록의 ID 다.
+    """
+    from types import SimpleNamespace
+
+    first = last = None
+    total = 0
+    for n in week_plan(days):
+        last = sim.advance(n)
+        first = first or last
+        total += last.event_count
+        if on_week is not None:
+            on_week({"start": iso(last.start), "end": iso(last.end), "days": n, "events": last.event_count})
+    return SimpleNamespace(run_id=last.run_id, start=first.start, end=last.end, event_count=total)
+
+
 # ── 명령 ───────────────────────────────────────────────────────────────────
 def cmd_create(args: argparse.Namespace, outer: "Job | None" = None, on_phase: Any = None) -> str:
     """세계를 만든다. ``outer`` 는 자동 실험(`lab_auto`)이 넘기는 진행 기록이다 — 있으면 이 단계가 끝내지 않는다.
@@ -776,7 +815,34 @@ def cmd_create(args: argparse.Namespace, outer: "Job | None" = None, on_phase: A
         if on_phase is not None:
             on_phase("history", f"{args.warmup_days}일")
         job.stage(f"과거 {args.warmup_days}일 시뮬레이션")
-        summary = sim.advance(args.warmup_days)
+        weeks: list[dict[str, Any]] = []
+        tally: dict[str, int] = {}
+        types: dict[str, Any] = {"status": "ok", "reason": None}
+
+        def count_types(week: Mapping[str, Any]) -> None:
+            """그 구간에 기록된 이벤트를 종류별로 센다(의사결정 계층의 함수). 구간의 기록 건수와 다르면 그 뒤로는 싣지 않는다."""
+            if types["status"] != "ok":
+                return
+            try:
+                counted = importlib.import_module("src.decision.lab_series").add_recorded_counts(
+                    tally, main_root, parse_stamp(week["start"]), parse_stamp(week["end"]))
+                if counted != week["events"]:
+                    raise ValueError(f"날짜 폴더에서 센 {counted:,}건이 그 구간의 기록 {week['events']:,}건과 다르다")
+            except Exception as error:  # noqa: BLE001 — 종류별 건수를 못 내도 세계는 만든다
+                types.update(status="not_run", reason=f"{type(error).__name__}: {error}")
+
+        def recorded(week: dict[str, Any] | None = None) -> None:
+            # 화면이 더하지 않도록(DG-3) 지금까지의 날 수 · 건수를 여기서 더해 적는다
+            if week is not None:
+                weeks.append(week)
+                count_types(week)
+            job.progress(history={"customers": args.customers, "days_total": args.warmup_days,
+                                  "days_done": sum(w["days"] for w in weeks), "events": sum(w["events"] for w in weeks),
+                                  "weeks_total": len(week_plan(args.warmup_days)), "weeks": list(weeks),
+                                  "by_type": {**types, "counts": dict(sorted(tally.items())) if types["status"] == "ok" else None}})
+
+        recorded()
+        summary = advance_in_weeks(args.warmup_days, recorded)
         job.stage("기록 집계")
         metrics, _ = window_metrics(summary.start, summary.end)
         state_id = sim.save_state()
@@ -787,7 +853,7 @@ def cmd_create(args: argparse.Namespace, outer: "Job | None" = None, on_phase: A
         world["state"] = {"state_id": state_id, "main_root": str(main_root), "main_run_id": summary.run_id}
         world["steps"].append({
             "index": 0, "kind": "create", "at": iso(summary.start), "end": iso(summary.end), "days": args.warmup_days,
-            "customers": args.customers, "event_count": summary.event_count, "metrics": metrics,
+            "customers": args.customers, "event_count": summary.event_count, "metrics": metrics, "weeks": weeks,
             "created_at": now_iso(), "seconds": round(time.time() - t0, 1),
         })
         world["status"] = "ready"
@@ -842,7 +908,7 @@ def _decision_point(world: Mapping[str, Any], job: Job, conditions: Mapping[str,
     budget["c_rule_krw"] = c_rule
     budget["planning_krw"] = budget["krw"] if budget["mode"] == "explicit" else c_rule
     eligible = [cid for cid, flag in scores["eligible"].items() if flag] if "eligible" in scores else []
-    return {"main_root": main_root, "at": at, "events": events, "scores": scores, "prediction": prediction,
+    return {"main_root": main_root, "at": at, "events": events, "history_raw": history_raw, "scores": scores, "prediction": prediction,
             "costs": costs, "cost_source": cost_source, "budget": budget, "eligible": eligible, "models": models}
 
 
