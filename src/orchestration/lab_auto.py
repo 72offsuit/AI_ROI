@@ -671,12 +671,17 @@ def cmd_cycle(args: argparse.Namespace) -> str:
         if (progress.get("apply_state") or {}).get("state") == "applied":
             return                          # 적용이 저장된 것을 이미 안다 — 뒤의 실패가 그 사실을 바꾸지 않는다
         state = apply_state(args.world, job.job_id, progress)
-        if state["state"] == "unknown" and lab.read_hold(args.world) is None:
-            # 확인하지 못한 적용은 진행 기록만으로 두지 않는다 — 다음 접수가 이 기록을 덮어도 보류는 남는다(#381 재리뷰)
-            check = progress.get("main_line_check") if isinstance(progress.get("main_line_check"), Mapping) else {
-                "state": "unknown", "reason": state["reason"], "recorded_run_id": None, "head_run_id": None, "checked_at": lab.now_iso()}
-            lab.write_hold(args.world, job, check, state["reason"])
-            progress = {**progress, "held": True}
+        if state["state"] == "unknown":
+            # 확인하지 못한 적용은 진행 기록만으로 두지 않는다 — 다음 접수가 이 기록을 덮어도 보류는 남는다(#381 재리뷰).
+            # 보통은 본선을 바꾸기 전에 남긴 기록이 이미 있다(`lab.mark_changing`). 없으면 여기서 쓰고, 그 쓰기가 실패해도
+            # 「적용 불명 · 보류 기록 없음」을 닫는 기록에 그대로 적는다 — 다음 접수가 그것을 보류 기록으로 옮긴다
+            # (`lab_launch.keep_unsettled`, 4차 리뷰 P2).
+            held = lab.read_hold(args.world) is not None
+            if not held:
+                check = progress.get("main_line_check") if isinstance(progress.get("main_line_check"), Mapping) else {
+                    "state": "unknown", "reason": state["reason"], "recorded_run_id": None, "head_run_id": None, "checked_at": lab.now_iso()}
+                held = lab.try_hold(args.world, job, check, state["reason"], None)
+            progress = {**progress, "held": held}
         job.body["progress"] = {**progress, "apply_state": state}
 
     job.before_fail = closing

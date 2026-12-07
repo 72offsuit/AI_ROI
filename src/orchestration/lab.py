@@ -132,9 +132,21 @@ def read_world(world_id: str) -> dict[str, Any]:
 # 모른다」 — 그 상태에서 같은 결정을 다시 접수하면 진행 기록(`job.json`)이 덮여 사라지고, 화면은 누를 수 있는 버튼을 보인다
 # (#381 재리뷰). 그래서 그 상태는 세계 폴더의 **보류 기록** `hold.json` 으로 따로 남기고, 본선을 바꾸는 명령은 시작할 때
 # 세계 기록이 가리키는 본선과 본선 루트의 실제 계보를 맞대 본다. 판정은 여기(엔진) 한 곳이 하고 화면은 그 기록을 읽기만 한다.
-HOLD_FILE = "hold.json"
-HOLD_RELEASE = "본선의 마지막 실행 기록이 세계 기록의 것과 같다고 확인되면 풀린다 — 「본선 확인」(check)이나 본선을 바꾸는 다음 명령이 확인한다"
-MAIN_LINE_UNSAVED = "본선에 적용 · 진행을 시작한 뒤 세계 기록을 저장하기 전에 멈췄다"
+#
+# 보류 기록은 **본선을 바꾸기 전에** 쓴다(#381 4차 리뷰 P2). 전에는 멈춘 **뒤에** 썼는데, 그때 쓰지 못하면 「적용 불명」이
+# 진행 기록에만 남았고 다음 접수가 그것을 덮었다. 이제 순서는 ① 「이 명령이 지금부터 본선을 바꾼다」(``status: "changing"``)를
+# 보류 기록에 쓴다 — 못 쓰면 본선을 바꾸지 않는다(`mark_changing`) ② 본선을 바꾼다 ③ 세계 기록을 저장한다 ④ 그 기록을
+# 지운다(`settle_saved`). ②와 ③ 사이에 멈추면 — 예외든 강제 종료든 — ①의 기록이 그대로 남아 보류가 된다. 멈춘 뒤의 본선
+# 확인(`hold_if_unsettled`)은 그 기록을 지우거나(본선이 그대로다) 확인 결과를 덧붙일 뿐이고, 그 쓰기가 실패해도 보류는 남는다.
+HOLD_FILE = lab_launch.HOLD_NAME
+HOLD_RELEASE = lab_launch.HOLD_RELEASE
+MAIN_LINE_UNSAVED = lab_launch.MAIN_LINE_UNSAVED
+#: 보류 기록의 ``status`` — ``changing`` 은 본선을 바꾸는 명령이 시작 전에 남긴 것, ``held`` 는 멈춘 뒤 본선 확인 결과를 적은 것이다.
+#: 어느 쪽이든 기록이 있는 동안 본선을 바꾸는 명령은 본선 확인을 통과해야 한다.
+HOLD_CHANGING = "changing"
+HOLD_HELD = "held"
+MAIN_LINE_CHANGING = "이 명령이 본선을 바꾸기 시작했다 — 세계 기록이 저장되면 이 기록은 지워진다. 남아 있으면 저장 전에 멈춘 것이다"
+HOLD_NOT_WRITTEN = "본선을 바꾸기 전에 남겨야 하는 보류 기록을 쓰지 못했다 — 본선에는 아무것도 적용하지 않았다"
 
 
 def main_line_check(world: Mapping[str, Any]) -> dict[str, Any]:
@@ -190,15 +202,81 @@ def read_hold(world_id: str) -> dict[str, Any] | None:
     return body if isinstance(body, dict) else {"lab": LAB, "world_id": world_id, "status": "held", "unreadable": "보류 기록의 형식이 맞지 않는다"}
 
 
-def write_hold(world_id: str, job: "Job | None", check: Mapping[str, Any], reason: str, previous: Mapping[str, Any] | None = None) -> dict[str, Any]:
+def write_hold(world_id: str, job: "Job | None", check: Mapping[str, Any], reason: str, previous: Mapping[str, Any] | None = None,
+               status: str = HOLD_HELD) -> dict[str, Any]:
     """보류를 건다(이미 있으면 처음 건 명령 · 시각은 두고 본선 확인 결과와 사유만 새로 적는다)."""
     by = (previous or {}).get("by")
     if not isinstance(by, Mapping):
         by = None if job is None else {"job_id": job.job_id, "command": job.body.get("command"), "args": job.body.get("args")}
-    body = {"lab": LAB, "world_id": world_id, "status": "held", "created_at": (previous or {}).get("created_at") or now_iso(),
+    body = {"lab": LAB, "world_id": world_id, "status": status, "created_at": (previous or {}).get("created_at") or now_iso(),
             "updated_at": now_iso(), "by": by, "reason": reason, "main_line": dict(check), "release": HOLD_RELEASE}
+    if (previous or {}).get("carried_from"):
+        body["carried_from"] = previous["carried_from"]      # 앞 명령의 진행 기록에서 옮겨 온 보류라는 표시는 지우지 않는다
     write_json(hold_path(world_id), body)
     return body
+
+
+def _own_mark(hold: Mapping[str, Any] | None, job: "Job") -> bool:
+    """이 보류 기록이 이 명령이 본선을 바꾸기 전에 남긴 것인가(다른 명령의 보류는 이 명령이 지우지 않는다)."""
+    by = hold.get("by") if isinstance(hold, Mapping) else None
+    return isinstance(by, Mapping) and hold.get("status") == HOLD_CHANGING and by.get("job_id") == job.job_id
+
+
+def mark_changing(world_id: str, job: "Job") -> None:
+    """본선을 바꾸기 **직전** 에 부른다 — 「이 명령이 지금부터 본선을 바꾼다」를 보류 기록에 먼저 남긴다(#381 4차 리뷰 P2).
+
+    이 기록이 디스크에서 다시 읽힌 뒤에만 본선을 바꾼다. 쓰지 못했거나 읽어 보니 이 명령의 것이 아니면 `LabError` 로 멈춘다 —
+    본선은 그대로다. 세계 기록이 저장되면 `settle_saved` 가 지우고, 저장 전에 멈추면(예외 · 강제 종료 어느 쪽이든) 그대로 남아
+    보류가 된다. 다른 명령이 남긴 보류가 있으면 덮어쓰지 않는다(`guard_main_line` 을 지난 뒤라 올 수 없는 자리지만, 왔다면 멈춘다).
+    """
+    existing = read_hold(world_id)
+    if existing is not None and not _own_mark(existing, job):
+        raise LabError("이 세계에 풀리지 않은 보류 기록이 있다 — 본선에는 아무것도 적용하지 않았다")
+    check = {"state": "unknown", "reason": "아직 대조하지 않았다 — 본선을 바꾸는 명령이 끝을 남기지 않았다", "recorded_run_id": None,
+             "head_run_id": None, "checked_at": None}
+    try:
+        write_hold(world_id, job, check, MAIN_LINE_CHANGING, previous=existing, status=HOLD_CHANGING)
+        _sync(hold_path(world_id))
+        written = read_hold(world_id)
+    except Exception as error:  # noqa: BLE001 — 남기지 못했으면 바꾸지 않는다
+        raise LabError(f"{HOLD_NOT_WRITTEN} — {type(error).__name__}: {error}") from error
+    if not _own_mark(written, job):
+        raise LabError(f"{HOLD_NOT_WRITTEN} — 쓴 기록이 다시 읽히지 않는다")
+
+
+def _sync(path: Path) -> None:
+    """파일 내용을 디스크까지 내려보낸다(되는 만큼). 못 해도 멈추지 않는다 — 기록 자체는 이미 바꿔치기로 놓였다."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def settle_saved(world_id: str, job: "Job") -> None:
+    """세계 기록을 저장한 **직후** 에 부른다 — 이 명령의 「바꾸는 중」 기록을 지우고 진행 기록에 저장됐다고 적는다. 예외를 올리지 않는다.
+
+    지우지 못하면 보류가 남는다(막히는 쪽으로 틀린다) — 다음 본선 확인이 「같다」를 확인하고 푼다. 진행 기록의 ``main_line`` 은
+    ``saved`` 로 바꾼다: 뒤 구간이 본선을 바꾸기 전에 멈췄을 때 앞 구간의 ``changing`` 이 「바꾸는 중」으로 읽히지 않게.
+    """
+    left = False
+    try:
+        if _own_mark(read_hold(world_id), job):
+            hold_path(world_id).unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001
+        left = True
+    try:
+        if left:
+            job.progress(main_line="saved", held=True)
+        else:
+            job.progress(main_line="saved")
+    except Exception:  # noqa: BLE001 — 세계 기록은 이미 저장됐다. 진행 기록을 못 써도 그 사실은 바뀌지 않는다
+        pass
 
 
 def guard_main_line(world_id: str, world: Mapping[str, Any], job: "Job", explicit: bool = False) -> dict[str, Any]:
@@ -208,6 +286,10 @@ def guard_main_line(world_id: str, world: Mapping[str, Any], job: "Job", explici
       - 본선이 앞서 있다 · 어긋났다: 보류를 걸고(있으면 유지하고) 거절한다 — 그 세계는 이어서 쓸 수 없다.
       - 대조하지 못했다: 보류가 있으면 거절한다(유지). 보류가 없으면 막지 않는다 — 어긋났다는 근거 없이 멈추지 않는다
         (실행 기록을 남기기 전의 세계 · 시험 대역). ``explicit`` (사람이 누른 「본선 확인」)이면 그 사실을 거절로 알린다.
+
+    보류는 ``held`` (멈춘 뒤 확인 결과를 적은 것)와 ``changing`` (본선을 바꾸던 명령이 시작 전에 남기고 끝을 남기지 못한 것)을
+    같이 본다. 앞 명령의 「적용 불명」이 진행 기록에만 남은 경우는 접수할 때 이미 보류 기록으로 옮겨져 있다
+    (`lab_launch.keep_unsettled` — 옮기지 못하면 접수 자체가 거절된다). 그래서 「보류가 없다」는 「불명이 없다」와 같다.
     """
     hold = read_hold(world_id)
     check = main_line_check(world)
@@ -222,18 +304,35 @@ def guard_main_line(world_id: str, world: Mapping[str, Any], job: "Job", explici
             if explicit:
                 raise LabError(f"본선을 대조하지 못했다 — {check['reason']}")
             return check
-        write_hold(world_id, job, check, hold.get("reason") or MAIN_LINE_UNSAVED, previous=hold)
+        reason = hold.get("reason") if hold.get("status") == HOLD_HELD else None
+        try_hold(world_id, job, check, reason or MAIN_LINE_UNSAVED, hold)      # 못 써도 있던 보류 기록은 그대로 남는다
         raise LabError(f"지난 명령의 적용이 저장됐는지 확인하지 못해 이 세계의 진행을 보류하고 있고, 지금도 본선을 대조하지 못했다 — {check['reason']}")
     what = "본선이 세계 기록보다 앞서 있어" if check["state"] == "ahead" else "본선의 실행 기록과 디스크가 어긋나"
-    write_hold(world_id, job, check, check["reason"], previous=hold)
+    # 보류 기록을 못 써도 거절한다 — 이 판정은 본선 루트에서 매번 다시 읽는 것이라, 기록이 없어도 다음 명령이 같은 답을 받는다
+    try_hold(world_id, job, check, check["reason"], hold)
     raise LabError(f"이 세계는 {what} 이어서 쓸 수 없다 — 새 세계로 시작한다({check['reason']})")
+
+
+def try_hold(world_id: str, job: "Job | None", check: Mapping[str, Any], reason: str, previous: Mapping[str, Any] | None) -> bool:
+    """보류 기록에 본선 확인 결과를 적는다. 쓰지 못해도 예외를 올리지 않고 False — 부르는 쪽은 어느 쪽이든 멈춘다."""
+    try:
+        write_hold(world_id, job, check, reason, previous=previous)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def hold_if_unsettled(world_id: str, job: "Job") -> None:
     """본선을 바꾸기 시작한 뒤 세계 기록을 저장하지 못하고 멈춘 명령을 닫기 직전에 부른다.
 
-    그 자리에서 본선을 맞대 본다. 본선이 기록보다 나아가지 않았다고 확인되면(``same``) 진행 기록에 그렇게 적고 끝낸다 —
-    아무것도 남지 않았다. 그 밖(앞서 있다 · 어긋났다 · 대조하지 못했다)이면 보류를 건다. 어떤 예외도 올리지 않는다.
+    보류 기록은 본선을 바꾸기 전에 이미 남겼다(`mark_changing`). 여기서는 본선을 맞대 보고 그 기록을 정리한다.
+
+      - 본선이 기록보다 나아가지 않았다(``same``): 그 기록을 지우고 진행 기록에 ``unchanged`` 로 적는다 — 아무것도 남지 않았다.
+        지우지 못하면 보류는 남는다(``held: true``) — 다음 본선 확인이 푼다.
+      - 그 밖(앞서 있다 · 어긋났다 · 대조하지 못했다): 보류 기록에 확인 결과와 사유를 덧붙인다. **그 쓰기가 실패해도 먼저 남긴
+        기록이 디스크에 있으므로 보류는 유지된다** — ``held`` 는 「지금 보류 기록이 있는가」를 다시 읽어 적는다.
+
+    어떤 예외도 올리지 않는다.
     """
     try:
         progress = job.body.get("progress") or {}
@@ -245,12 +344,18 @@ def hold_if_unsettled(world_id: str, job: "Job") -> None:
             check = {"state": "unknown", "reason": f"세계 기록을 읽지 못했다 — {type(error).__name__}: {error}",
                      "recorded_run_id": None, "head_run_id": None, "checked_at": now_iso()}
         if check["state"] == "same":
-            job.body["progress"] = {**progress, "main_line": "unchanged", "main_line_check": check}
+            left = False
+            try:
+                if _own_mark(read_hold(world_id), job):
+                    hold_path(world_id).unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001
+                left = True
+            job.body["progress"] = {**progress, "main_line": "unchanged", "main_line_check": check, **({"held": True} if left else {})}
             return
-        held = True
+        try_hold(world_id, job, check, f"{MAIN_LINE_UNSAVED} — {check['reason']}", read_hold(world_id))
         try:
-            write_hold(world_id, job, check, f"{MAIN_LINE_UNSAVED} — {check['reason']}", previous=read_hold(world_id))
-        except Exception:  # noqa: BLE001 — 보류 기록을 못 써도 닫는 기록에는 남긴다
+            held = read_hold(world_id) is not None
+        except Exception:  # noqa: BLE001
             held = False
         job.body["progress"] = {**progress, "main_line_check": check, "held": held}
     except Exception:  # noqa: BLE001
@@ -273,13 +378,26 @@ class Job:
         self.before_fail: Any = None
         launcher = _launcher_pid()
         given = os.environ.get(lab_launch.JOB_ID_ENV)
-        accepted = None
+
+        def begin(accepted: Any) -> None:
+            self.body: dict[str, Any] = {
+                "lab": LAB, "world_id": world_id, "job_id": self.job_id, "command": command, "args": dict(args), "pid": os.getpid(),
+                "status": "running", "accepted_at": accepted, "started_at": now_iso(), "updated_at": now_iso(), "stage": "시작",
+                "log": [], "error": None, "progress": None,
+            }
+            self._t0 = time.time()
+            write_json(self.path, self.body)
+
         if launcher is not None:
-            # 창구가 접수 슬롯을 잡고 접수 기록을 써 뒀다. 그 기록이 **이 명령의 것**일 때만 이어받는다(식별자 대조).
-            previous = lab_launch.read_job(self.path)
-            if not lab_launch.valid_job_id(given) or previous is None or previous.get("job_id") != given:
+            # 창구가 접수 슬롯을 잡고 접수 기록을 써 뒀다. 슬롯과 그 기록이 **이 명령의 것**일 때만 이어받는다(식별자 대조).
+            # 확인 → 슬롯에 이 엔진의 PID 잇기 → 첫 기록 쓰기를 회수와 같은 보호 구간 안에서 한 번에 한다(`lab_launch.hand_over`).
+            # 그 사이 창구가 죽어 다른 명령이 슬롯을 회수했다면 여기서 아무것도 쓰지 않고 멈춘다(PR #380 리뷰 4차 P2).
+            if not lab_launch.valid_job_id(given):
                 raise LabError("접수 기록이 이 명령의 것이 아니다 — 이 세계에 다른 명령이 접수됐다")
-            self.job_id, self._owns_slot, accepted = given, False, previous.get("accepted_at")
+            self.job_id, self._owns_slot = given, False
+            refused = lab_launch.hand_over(world_id, given, os.getpid(), lambda previous: begin(previous.get("accepted_at")))
+            if refused is not None:
+                raise LabError(refused)
         else:
             # 창구 없이 바로 부른 경우(명령줄 · 시험) — 같은 슬롯을 여기서 잡는다. 끝낼 때 놓는다.
             self.job_id = lab_launch.new_job_id()
@@ -287,13 +405,14 @@ class Job:
             if busy is not None:
                 raise LabError(busy)
             self._owns_slot = True
-        self.body: dict[str, Any] = {
-            "lab": LAB, "world_id": world_id, "job_id": self.job_id, "command": command, "args": dict(args), "pid": os.getpid(),
-            "status": "running", "accepted_at": accepted, "started_at": now_iso(), "updated_at": now_iso(), "stage": "시작",
-            "log": [], "error": None, "progress": None,
-        }
-        self._t0 = time.time()
-        write_json(self.path, self.body)
+            # 이 접수가 진행 기록을 바꾸기 전에 — 앞 명령의 「적용 불명」이 그 기록에만 남아 있으면 보류 기록으로 옮긴다.
+            # 옮기지 못하면 접수하지 않는다(창구를 거친 접수는 창구가 같은 일을 한다 — `lab_launch.launch`).
+            kept = lab_launch.keep_unsettled(world_id)
+            if kept is not None:
+                lab_launch.release_slot(world_id, self.job_id)
+                self._owns_slot = False
+                raise LabError(kept)
+            begin(None)
 
     def stage(self, message: str) -> None:
         self.working = True
@@ -901,6 +1020,16 @@ def cmd_advance(args: argparse.Namespace, outer: Job | None = None, before_apply
     job = outer or Job(args.world, "advance", {"days": args.days, "strategy": args.strategy})
     t0 = time.time()
     saved = False
+    marked = False
+
+    def about_to_change() -> None:
+        """본선을 바꾸는 호출 바로 앞에서 부른다 — 보류 기록을 먼저 남기고(못 남기면 여기서 멈춘다) 진행 기록에 적는다."""
+        nonlocal marked
+        if not marked:
+            mark_changing(args.world, job)
+            marked = True
+        job.progress(main_line="changing")     # 여기부터 본선이 바뀐다 — 뒤에서 멈추면 「세계가 그대로」라고 말할 수 없다
+
     try:
         world = read_world(args.world)   # 접수 슬롯을 잡은 뒤의 최신 기록
         if world.get("status") != "ready":
@@ -924,13 +1053,13 @@ def cmd_advance(args: argparse.Namespace, outer: Job | None = None, before_apply
                 before_apply(applied, point)
             if assignments:
                 job.stage(f"{strategy} 적용 — {len(assignments):,}명")
-                job.progress(main_line="changing")     # 여기부터 본선이 바뀐다 — 뒤에서 멈추면 「세계가 그대로」라고 말할 수 없다
+                about_to_change()
                 sim.apply_treatment(assignments)
         else:
             job.stage("세계 이어 붙이기")
             _, at = resume(world)
         job.stage(f"{args.days}일 진행")
-        job.progress(main_line="changing")
+        about_to_change()
         summary = sim.advance(args.days)
         metrics, _ = window_metrics(at, summary.end)
         state_id = sim.save_state()
@@ -947,11 +1076,12 @@ def cmd_advance(args: argparse.Namespace, outer: Job | None = None, before_apply
             before_save(world, step)          # 단계와 같은 쓰기에 실려야 하는 것 — 따로 쓰면 한쪽만 남을 수 있다
         write_json(world_dir(args.world) / "world.json", world)
         saved = True
+        settle_saved(args.world, job)               # 세계 기록이 저장됐다 — 시작 전에 남긴 「바꾸는 중」 기록을 지운다
         if outer is None:
             job.finish("done")
     except Exception as error:
         if not saved:
-            hold_if_unsettled(args.world, job)      # 본선을 바꾸기 시작했는데 기록을 저장하지 못했으면 — 본선을 맞대 보고 보류를 건다
+            hold_if_unsettled(args.world, job)      # 본선을 바꾸기 시작했는데 기록을 저장하지 못했으면 — 본선을 맞대 보고 보류를 정리한다
         job.fail(error)
         raise
     return args.world

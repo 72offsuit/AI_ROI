@@ -28,8 +28,9 @@ import { LOOP, circled, dayOf, eventOrder, eventWord, loopStage, monthTicks, wor
 import { AUTO_SIZES, autoEstimate, churnModelTitle, isComparison, jobActive, jobNotice, pendingDecision, phaseWord, restoreConditions, ruleSentence, stepTitle, strategyPlain, strategyShort, strategyTitle, strategyWho, verdictMark, verdictWords } from "../src/lib/format/lab.ts";
 import { resolveFolder, resolvePython } from "../src/lib/lab/paths.ts";
 import { autoBriefFor, labEnabledFor } from "../src/lib/lab/enabled.ts";
-import { holdNotice } from "../src/lib/format/lab.ts";
+import { holdNotice, jobUnsettled, standingHold } from "../src/lib/format/lab.ts";
 import { readFileSync } from "node:fs";
+import { NO_ACCEPTED_RECORD, exitAnswer } from "../src/lib/lab/accept.ts";
 
 import {
   abSupplement,
@@ -1038,6 +1039,29 @@ ok("lab runner: arguments go to the engine as an argv array — nothing a browse
   const steps = codeOnly("../src/app/api/lab/worlds/[world]/steps/route.ts");
   assert.ok(steps.includes("isWorldId(world)") && steps.includes("const ID = /^[A-Z0-9]{2,6}$/"), "세계 ID · 전략 ID 의 형식 검사가 없다");
 });
+ok("lab runner: exit code 0 is not an acceptance — a world command needs its own accepted record (#380 review 3rd round)", () => {
+  const ID = "0123456789abcdef0123456789abcdef";
+  // 리뷰의 반례 — 창구가 접수 기록 없이 종료 코드 0 으로 먼저 끝났다. 전에는 { ok: true } 였다.
+  for (const record of [null, undefined, "", "ffffffffffffffffffffffffffffffff", 0, {}]) {
+    assert.deepEqual(exitAnswer(0, true, record, ID, ""), { ok: false, status: 500, message: NO_ACCEPTED_RECORD }, `record=${String(record)}`);
+  }
+  assert.ok(NO_ACCEPTED_RECORD.includes("접수 기록을 남기지 않고 끝났습니다"));
+  // 이 명령의 기록이 읽히면 접수다(빨리 끝난 명령 — 끝 상태의 기록이어도 같은 job_id 면 그 명령의 기록이다)
+  assert.deepEqual(exitAnswer(0, true, ID, ID, ""), { ok: true });
+  // 접수 기록을 쓰지 않는 명령(에이전트)은 종료 코드로 답한다
+  assert.deepEqual(exitAnswer(0, false, null, ID, ""), { ok: true });
+  // 0 이 아닌 종료는 그대로 — 거절(2 · 3)은 400, 나머지는 500, 문장은 엔진의 마지막 줄
+  assert.deepEqual(exitAnswer(2, true, ID, ID, "실행하지 않았다: 다른 명령이 돌고 있다"), { ok: false, status: 400, message: "실행하지 않았다: 다른 명령이 돌고 있다" });
+  assert.deepEqual(exitAnswer(3, false, null, ID, "거절"), { ok: false, status: 400, message: "거절" });
+  assert.deepEqual(exitAnswer(1, true, ID, ID, ""), { ok: false, status: 500, message: "엔진이 종료 코드 1 로 끝났습니다" });
+  assert.deepEqual(exitAnswer(null, true, ID, ID, ""), { ok: false, status: 500, message: "엔진이 종료 코드 null 로 끝났습니다" });
+  // 실행기가 종료 분기에서 이 규칙을 쓴다 — 종료 뒤에 접수 기록을 다시 읽어 넘기고, 종료 코드만 보고 성공으로 답하는 줄이 없다
+  const run = codeOnly("../src/lib/lab/run.ts");
+  assert.ok(/const ended = async \(code: number \| null\): Promise<StartResult> => \{[\s\S]*?await loadJob\(worldId\);[\s\S]*?exitAnswer\(code, true, job\.kind === "ok" \? job\.record\.job_id : null, jobId/.test(run),
+    "종료 뒤에 이 명령의 접수 기록을 다시 읽지 않는다");
+  assert.ok(run.includes("void ended(code).then(finish"), "종료 분기가 접수 기록 확인을 거치지 않는다");
+  assert.ok(!/code === 0\s*\?\s*\{ ok: true \}/.test(run), "종료 코드 0 만 보고 성공으로 답한다");
+});
 ok("lab runner: the front desk is what gets started, and environment paths are read from the dashboard folder", () => {
   const run = codeOnly("../src/lib/lab/run.ts");
   // 접수 기록을 먼저 쓰는 창구를 띄운다 — 엔진을 바로 띄우면 불러오다 죽은 요청이 「시작됨」으로 돌아가고 기록은 없다
@@ -1403,6 +1427,79 @@ ok("hold: an unconfirmed application locks the buttons that change the main line
   const unchanged = jobNotice({ status: "failed", error: "x", job_id: "job-1", command: "cycle", progress: { kind: "auto", command: "cycle", main_line: "unchanged", apply_state: { state: "not_applied", reason: "본선의 마지막 실행 기록이 세계 기록의 것과 같다고 확인했다" } } });
   assert.equal(unchanged.title, "적용하지 못했습니다");
   assert.ok(unchanged.lines.join("\n").includes("같다고 확인했다") && unchanged.lines.join("\n").includes("다시 실행할 수 있습니다"), unchanged.lines.join("\n"));
+});
+ok("hold: an unknown application keeps the decision locked even when no hold file could be written (#381 4차 리뷰 P2)", () => {
+  const said = (w) => w.lines.join("\n");
+  const check = { state: "unknown", reason: "본선에 실행 기록이 없어 대조하지 못했다", checked_at: "2026-01-08T10:00:01+09:00" };
+  // 리뷰가 화면에 넣어 본 기록 — 본선을 바꾸기 시작했고 · 확인은 unknown · 보류 기록은 쓰지 못했다(held=false)
+  const record = {
+    status: "failed", error: "x", job_id: "job-1", command: "cycle", args: { from_step: 3, strategy: "S3" }, updated_at: "2026-01-08T10:00:00+09:00",
+    progress: { kind: "auto", command: "cycle", main_line: "changing", held: false, main_line_check: check, apply_state: { state: "unknown", reason: "저장 전에 멈췄다" } },
+  };
+  assert.equal(jobUnsettled(record), true);
+  const read = standingHold(null, record);
+  assert.ok(read !== null, "보류 기록이 없다고 「적용 불명」 기록을 보류로 읽지 않는다 — 같은 결정 버튼이 눌린다");
+  assert.equal(read.status, "unsettled");
+  assert.deepEqual(read.by, { job_id: "job-1", command: "cycle", args: { from_step: 3, strategy: "S3" } });
+  const words = holdNotice(read);
+  assert.equal(words.unusable, false);
+  assert.ok(words.title.startsWith("진행을 보류했습니다"), words.title);
+  assert.ok(said(words).includes("단계 3 의 자동 실험") && said(words).includes("저장 전에 멈췄다") && said(words).includes("대조하지 못했다"), said(words));
+  assert.ok(said(words).includes("결정 · 진행 버튼을 잠갔습니다") && said(words).includes("보류 기록은 남지 않았고"), said(words));
+  assert.ok(!/권장|추천|권고/.test(words.title + said(words)));
+  // 진행 기록의 확인 결과가 「앞서 있다 · 어긋났다」면 이어서 쓸 수 없다고 말한다
+  const ahead = holdNotice(standingHold(null, { ...record, progress: { ...record.progress, main_line_check: { state: "ahead", reason: "본선의 마지막 실행 기록(r2)이 세계 기록의 것(r1)보다 뒤다" } } }));
+  assert.equal(ahead.unusable, true);
+  assert.ok(said(ahead).includes("r2"), said(ahead));
+
+  // 어떤 진행 기록이 「적용 불명」인가 — 엔진 접수 창구(lab_launch.unsettled)와 같은 판독이다. 같은 표를 엔진 쪽 시험
+  // (tests/test_orchestration_lab_auto.py 의 test_which_job_records_count_as_an_unknown_application)도 본다 — 한쪽을 고치면 다른 쪽도 고친다
+  const changing = { main_line: "changing" };
+  for (const [job, expected, why] of [
+    [{ status: "failed", progress: { ...changing, held: true, apply_state: { state: "unknown" } } }, true, "보류를 걸었다는 기록도 불명이다"],
+    [{ status: "failed", progress: { ...changing } }, true, "직접 진행 · 일정 — apply_state 가 없다"],
+    [{ status: "running", progress: { ...changing } }, true, "닫지 못한 명령"],
+    [{ status: "failed", progress: { ...changing, apply_state: { state: "applied", step: 4 } } }, false, "적용은 저장됐다"],
+    [{ status: "failed", progress: { ...changing, apply_state: { state: "not_applied" } } }, false, "적용 전에 멈췄다"],
+    [{ status: "done", progress: { ...changing } }, false, "끝까지 간 옛 기록"],
+    [{ status: "failed", progress: { main_line: "unchanged" } }, false, "본선이 그대로라고 확인됐다"],
+    [{ status: "failed", progress: { main_line: "saved" } }, false, "세계 기록을 저장했다"],
+    [{ status: "failed", progress: null }, false, "본선을 바꾸기 전"],
+    [{ status: "failed" }, false, "진행 기록 없음"],
+    [null, false, "기록 없음"],
+    [undefined, false, "기록 없음"],
+  ]) {
+    assert.equal(jobUnsettled(job), expected, why);
+  }
+
+  // 엔진이 본선을 바꾸기 전에 남기는 기록(changing) — 그 명령이 도는 동안은 보류가 아니고, 멈춘 뒤에는 보류다
+  const mark = { status: "changing", created_at: "2026-01-08T10:00:00+09:00", by: { job_id: "job-1", command: "cycle", args: { from_step: 3, strategy: "S3" } }, main_line: { state: "unknown", reason: "아직 대조하지 않았다" } };
+  assert.equal(standingHold(mark, { status: "running", job_id: "job-1", command: "cycle", progress: { main_line: "changing" } }), null, "돌고 있는 명령의 자기 기록을 보류로 보인다");
+  for (const job of [{ status: "failed", job_id: "job-1" }, { status: "running", job_id: "job-2" }, { status: "running" }, null]) {
+    assert.equal(standingHold(mark, job), mark, "멈춘 명령 · 다른 명령의 「바꾸는 중」 기록을 보류로 보지 않는다");
+  }
+  const stopped = holdNotice(mark);
+  assert.equal(stopped.unusable, false);
+  assert.ok(stopped.title.includes("끝을 남기지 않고 멈췄습니다") && said(stopped).includes("결정 · 진행 버튼을 잠갔습니다") && said(stopped).includes("보류가 풀리고 다시 진행할 수 있습니다"), said(stopped));
+  // 보류 기록이 있으면 그것이 먼저다 — 진행 기록에서 읽은 것으로 바꾸지 않는다. 돌고 있는 명령은 보류로 읽지 않는다(버튼은 「진행 중」으로 잠긴다)
+  const held = { status: "held", reason: "x", main_line: check };
+  assert.equal(standingHold(held, record), held);
+  assert.equal(standingHold(held, { status: "running", job_id: "job-9" }), held);
+  assert.equal(standingHold(null, { ...record, status: "running" }), null);
+  assert.equal(standingHold(null, { status: "failed", progress: { main_line: "saved" } }), null);
+  assert.equal(standingHold(null, null), null);
+
+  // 화면 — 보류 기록 파일만 보지 않고 그 판독을 거친 값으로 「준비됨」을 끈다
+  const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
+  assert.ok(page.includes("const hold = standingHold(holdFile, job);"), "세계 화면이 진행 기록의 「적용 불명」을 보류로 읽지 않는다");
+  assert.ok(page.indexOf("const hold = standingHold(holdFile, job);") < page.indexOf('const ready = world.status === "ready" && !running && hold === null;'), "「준비됨」이 그 판독보다 먼저 정해진다");
+  assert.ok(!/const ready = [^;]*holdFile/.test(page), "「준비됨」이 보류 기록 파일만 본다");
+  // 실패 안내 — 보류 기록을 남기지 못했어도 버튼이 잠긴다고 말한다. 본선이 그대로인데 보류 기록을 못 지운 경우도 그렇게 말한다
+  const notice = jobNotice(record);
+  assert.equal(notice.title, "적용이 저장됐는지 확인하지 못했습니다");
+  assert.ok(notice.lines.join("\n").includes("보류 기록은 남기지 못했습니다") && notice.lines.join("\n").includes("결정 · 진행 버튼을 잠급니다"), notice.lines.join("\n"));
+  const stuck = jobNotice({ status: "failed", error: "x", job_id: "job-1", command: "cycle", progress: { kind: "auto", command: "cycle", main_line: "unchanged", held: true, apply_state: { state: "not_applied", reason: "같다고 확인했다" } } });
+  assert.ok(stuck.lines.join("\n").includes("보류 기록을 지우지 못해 버튼이 잠겨 있습니다") && !stuck.lines.join("\n").includes("다시 실행할 수 있습니다"), stuck.lines.join("\n"));
 });
 ok("auto decision: its period and conditions come from the experiment's record, never from the request (#381)", () => {
   const route = codeOnly("../src/app/api/lab/worlds/[world]/steps/route.ts");
