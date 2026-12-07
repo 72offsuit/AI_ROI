@@ -706,6 +706,10 @@ def write_run(world_id, run_id, parent, day):
     (root / "runs" / f"run-{run_id}.json").write_text(json.dumps({"run_id": run_id, "parent_run_id": parent, "files": [name]}), encoding="utf-8")
 
 
+class Killed(BaseException):
+    """강제 종료의 대역 — `except Exception` 에 잡히지 않아 명령이 닫는 기록을 남기지 못한다."""
+
+
 @unittest.skipUnless(HAS_DEPS, "pandas · PyYAML 이 없다 — 실행 루프를 불러올 수 없다")
 class Hold(unittest.TestCase):
     """확인하지 못한 적용은 보류로 남고, 본선을 맞대 본 뒤에만 풀린다(#381 재리뷰 P2).
@@ -734,15 +738,23 @@ class Hold(unittest.TestCase):
         if main_line:
             write_run(world_id, "r1", None, "2025-11-08")
 
-    def engine(self, world_id, *, advance_fails=False, world_write_fails=False):
-        """시뮬레이터 대역과 함께 `lab.main` 을 돌릴 패치 묶음."""
+    def engine(self, world_id, *, advance_fails=False, world_write_fails=False, hold_write_fails=False, killed=False):
+        """시뮬레이터 대역과 함께 `lab.main` 을 돌릴 패치 묶음.
+
+        ``hold_write_fails`` 는 보류 기록(`hold.json`) 쓰기를 실패시킨다 — ``True`` 면 늘, 숫자면 그만큼 성공한 뒤부터.
+        ``killed`` 는 진행 도중의 강제 종료를 흉내 낸다(닫는 기록을 남기지 못하고 끝난다).
+        """
         from types import SimpleNamespace
 
         case = self
+        hold_writes = {"left": None if hold_write_fails is True else hold_write_fails if type(hold_write_fails) is int else -1}
 
         class Sim:
             @staticmethod
             def advance(days):
+                case.hold_at_change = case.hold(world_id)          # 본선을 바꾸는 호출이 불린 순간의 보류 기록
+                if killed:
+                    raise Killed("대역 — 진행 도중 프로세스가 죽었다")
                 if advance_fails:
                     raise OSError("대역 — 진행하다 멈췄다(아무것도 쓰지 못했다)")
                 case.advanced += 1
@@ -758,6 +770,10 @@ class Hold(unittest.TestCase):
         def write(path, body):
             if world_write_fails and path.name == "world.json":
                 raise OSError("대역 — 세계 기록을 쓰지 못했다")
+            if path.name == lab.HOLD_FILE and hold_writes["left"] != -1:
+                if hold_writes["left"] is None or hold_writes["left"] == 0:
+                    raise OSError("대역 — 보류 기록을 쓰지 못했다")
+                hold_writes["left"] -= 1
             real_write(path, body)
 
         stack = contextlib.ExitStack()
@@ -912,6 +928,214 @@ class Hold(unittest.TestCase):
         self.assertEqual(job["progress"]["apply_state"]["state"], "not_applied")   # 이 명령은 아무것도 적용하지 않았다 — 보류는 따로 남는다
         hold = self.hold("W-i")
         self.assertEqual((hold["main_line"]["state"], hold["by"]["job_id"]), ("ahead", job["job_id"]))
+
+    # ── 보류 기록을 본선보다 먼저 남긴다(#381 4차 리뷰 P2) ─────────────────────────────────────
+    def job(self, world_id):
+        return json.loads((lab.world_dir(world_id) / "job.json").read_text(encoding="utf-8"))
+
+    def test_the_hold_record_is_written_before_the_main_line_changes_and_removed_once_the_world_is_saved(self):
+        self.world("W-j")
+        with self.engine("W-j"):
+            code, job = self.cycle("W-j")
+        self.assertEqual((code, job["status"], self.advanced), (0, "done", 1))
+        seen = self.hold_at_change                                                # 본선을 바꾸는 호출이 불렸을 때 이미 디스크에 있었다
+        self.assertEqual((seen["status"], seen["by"]["job_id"], seen["by"]["command"], seen["main_line"]["state"]),
+                         (lab.HOLD_CHANGING, job["job_id"], "cycle", "unknown"))
+        self.assertEqual(seen["by"]["args"]["from_step"], 1)
+        self.assertIsNone(self.hold("W-j"))                                       # 세계 기록이 저장된 뒤에는 남지 않는다
+        self.assertEqual(job["progress"]["main_line"], "saved")
+        self.assertFalse(lab.lab_launch.unsettled(job))
+
+    def test_when_the_hold_record_cannot_be_written_the_main_line_is_not_changed(self):
+        """리뷰의 재현 — 본선을 대조할 수 없는 세계에서 보류 기록 쓰기만 계속 실패한다.
+
+        전에는 본선을 바꾼 뒤에야 보류를 쓰려다 실패해 진행 기록에 `main_line=changing` · `held=false` 만 남았고, 같은 결정의
+        재접수가 그 기록을 덮은 뒤 「보류가 없다」며 다시 적용 · 진행에 들어갔다. 이제는 본선을 바꾸기 전에 멈춘다.
+        """
+        self.world("W-k", main_line=False)                                        # 계보 확인은 unknown
+        for attempt in (1, 2):                                                    # 같은 결정을 다시 접수해도 같다
+            with self.subTest(attempt=attempt), self.engine("W-k", hold_write_fails=True):
+                code, job = self.cycle("W-k")
+                self.assertEqual((code, job["status"], self.advanced), (2, "failed", 0), "보류 기록 없이 본선을 바꿨다")   # 조건이 맞지 않아 멈춘 것(종료 코드 2) — 단계는 시작했으므로 기록은 failed
+                self.assertIn(lab.HOLD_NOT_WRITTEN, job["error"])
+                self.assertIn("보류 기록을 쓰지 못했다", job["error"])
+                self.assertNotEqual((job["progress"] or {}).get("main_line"), "changing")
+                self.assertEqual(job["progress"]["apply_state"], {"state": "not_applied", "reason": None})
+                self.assertFalse(lab.lab_launch.unsettled(job))                    # 아무것도 바꾸지 않았다 — 불명이 아니다
+                self.assertIsNone(self.hold("W-k"))
+                self.assertEqual(len(lab.read_world("W-k")["steps"]), 2)
+                self.assertFalse(lab.lab_launch.lock_path("W-k").exists())
+        with self.engine("W-k", hold_write_fails=True):                           # 직접 진행 · 일정도 같은 자리에서 멈춘다
+            for argv in (["advance", "--world", "W-k", "--days", "7"], ["schedule", "--world", "W-k", "--steps", "7:"]):
+                with self.subTest(command=argv[0]):
+                    code, job = self.run_main(argv)
+                    self.assertEqual((code, job["status"], self.advanced), (2, "failed", 0))
+                    self.assertIn(lab.HOLD_NOT_WRITTEN, job["error"])
+        with self.engine("W-k"):                                                  # 쓸 수 있게 되면 진행된다
+            code, job = self.cycle("W-k")
+        self.assertEqual((code, job["status"], self.advanced), (0, "done", 1))
+
+    def test_a_stop_after_the_change_stays_held_even_if_nothing_more_can_be_written(self):
+        """본선을 바꾼 뒤 세계 기록 저장이 실패했고, 그 뒤로는 보류 기록도 쓸 수 없다 — 먼저 남긴 기록이 보류로 남는다."""
+        self.world("W-l")
+        with self.engine("W-l", world_write_fails=True, hold_write_fails=1):      # 시작 전의 한 번만 써진다
+            code, first = self.cycle("W-l")
+        self.assertEqual((code, first["status"], self.advanced), (1, "failed", 1))
+        self.assertEqual((first["progress"]["main_line"], first["progress"]["main_line_check"]["state"], first["progress"]["held"]),
+                         ("changing", "ahead", True))
+        self.assertEqual(first["progress"]["apply_state"]["state"], "unknown")
+        hold = self.hold("W-l")
+        self.assertEqual((hold["status"], hold["by"]["job_id"]), (lab.HOLD_CHANGING, first["job_id"]))   # 확인 결과는 못 덧붙였다
+        with self.engine("W-l"):
+            code, again = self.cycle("W-l")
+        self.assertEqual((code, again["status"], self.advanced), (2, "refused", 1), "보류 중인 세계에 다시 적용했다")
+        kept = self.hold("W-l")
+        self.assertEqual((kept["status"], kept["by"]["job_id"], kept["main_line"]["state"]), (lab.HOLD_HELD, first["job_id"], "ahead"))
+
+    def test_a_command_killed_mid_change_leaves_the_hold_it_wrote_first(self):
+        """닫는 기록을 남기지 못하고 죽은 명령 — 전에는 진행 기록만 남았다. 이제 시작 전에 쓴 보류 기록이 남는다."""
+        self.world("W-m", main_line=False)
+        with self.engine("W-m", killed=True), self.assertRaises(Killed):
+            self.cycle("W-m")
+        first = self.job("W-m")
+        self.assertEqual((first["status"], first["progress"]["main_line"]), ("running", "changing"))
+        self.assertTrue(lab.lab_launch.unsettled(first))
+        hold = self.hold("W-m")
+        self.assertEqual((hold["status"], hold["by"]["job_id"]), (lab.HOLD_CHANGING, first["job_id"]))
+        lab.lab_launch.release_slot("W-m", first["job_id"])                       # 죽은 프로세스의 슬롯은 다음 접수가 회수한다 — 여기서는 손으로 놓는다
+        with self.engine("W-m"):
+            for argv in (["cycle", "--world", "W-m", "--from-step", "1", "--strategy", "S0"], ["advance", "--world", "W-m", "--days", "7"],
+                         ["check", "--world", "W-m"]):
+                with self.subTest(command=argv[0]):
+                    code, job = self.run_main(argv)
+                    self.assertEqual((code, job["status"], self.advanced), (2, "refused", 0))
+                    self.assertIn("본선을 대조하지 못했다", job["error"])
+        kept = self.hold("W-m")
+        self.assertEqual((kept["status"], kept["by"]["job_id"], kept["created_at"]), (lab.HOLD_HELD, first["job_id"], hold["created_at"]))
+        self.assertIn(lab.MAIN_LINE_UNSAVED, kept["reason"])
+        write_run("W-m", "r1", None, "2025-11-08")                               # 본선이 기록과 같다고 확인되면 풀린다
+        with self.engine("W-m"):
+            code, again = self.cycle("W-m")
+        self.assertEqual((code, again["status"], self.advanced), (0, "done", 1))
+        self.assertEqual(again["progress"]["hold_released"]["by"]["job_id"], first["job_id"])
+        self.assertIsNone(self.hold("W-m"))
+
+    def unsettled_record(self, world_id, job_id="old0old0old0old0"):
+        """진행 기록에만 남은 「적용 불명」 — 리뷰가 화면에 넣어 본 기록(보류 기록 쓰기가 실패해 `held=false`)."""
+        body = {"lab": lab.LAB, "world_id": world_id, "job_id": job_id, "command": "cycle", "status": "failed", "error": "대역",
+                "args": {"from_step": 1, "strategy": "S0", "days": None},
+                "progress": {"main_line": "changing", "held": False, "apply_state": {"state": "unknown", "reason": lab_auto.APPLY_UNSAVED},
+                             "main_line_check": {"state": "unknown", "reason": "본선에 실행 기록이 없어 대조하지 못했다", "checked_at": AT}}}
+        lab.write_json(lab.world_dir(world_id) / "job.json", body)
+        return body
+
+    def test_an_unknown_left_only_in_the_job_record_is_kept_before_a_new_command_replaces_it(self):
+        """리뷰의 두 번째 재현 — 새 접수가 앞 명령의 기록을 덮은 뒤 「보류가 없다」며 대조 불명을 지나갔다.
+
+        이제 접수가 그 기록을 바꾸기 전에 보류 기록으로 옮긴다. 본선을 바꾸는 명령은 그 보류 때문에 본선 확인을 통과해야 한다.
+        """
+        self.world("W-n", main_line=False)
+        old = self.unsettled_record("W-n")
+        with self.engine("W-n"):
+            code, job = self.cycle("W-n")
+        self.assertEqual((code, job["status"], self.advanced), (2, "refused", 0), "진행 기록에만 남은 불명을 지나 다시 적용했다")
+        self.assertIn("본선을 대조하지 못했다", job["error"])
+        self.assertNotEqual(job["job_id"], old["job_id"])                         # 진행 기록은 새 명령의 것으로 바뀌었지만
+        hold = self.hold("W-n")                                                   # 앞 명령의 불명은 보류 기록에 남았다
+        self.assertEqual((hold["status"], hold["by"]["job_id"], hold["by"]["command"], hold["by"]["args"]["from_step"]),
+                         (lab.HOLD_HELD, old["job_id"], "cycle", 1))
+        self.assertEqual((hold["carried_from"], hold["main_line"]["state"]), ("job.json", "unknown"))
+        self.assertIn(lab.MAIN_LINE_UNSAVED, hold["reason"])
+        write_run("W-n", "r1", None, "2025-11-08")
+        with self.engine("W-n"):
+            code, checked = self.run_main(["check", "--world", "W-n"])
+            self.assertEqual((code, checked["status"], checked["progress"]["hold_released"]["by"]["job_id"]), (0, "done", old["job_id"]))
+            code, again = self.cycle("W-n")
+        self.assertEqual((code, again["status"], self.advanced), (0, "done", 1))
+
+    def test_a_new_command_is_not_accepted_when_that_unknown_cannot_be_kept(self):
+        """옮길 보류 기록을 쓸 수 없으면 접수하지 않는다 — 앞 명령의 진행 기록이 유일한 근거라 덮지 않는다."""
+        self.world("W-o", main_line=False)
+        old = self.unsettled_record("W-o")
+        real_write = lab.lab_launch.write_job
+
+        def write(path, body):
+            if path.name == lab.HOLD_FILE:
+                raise OSError("대역 — 보류 기록을 쓰지 못했다")
+            real_write(path, body)
+
+        with self.engine("W-o"), mock.patch.object(lab.lab_launch, "write_job", write):
+            for argv in (["cycle", "--world", "W-o", "--from-step", "1", "--strategy", "S0"], ["advance", "--world", "W-o", "--days", "7"],
+                         ["explore", "--world", "W-o"], ["check", "--world", "W-o"]):
+                with self.subTest(command=argv[0]):
+                    with contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()):
+                        code = lab.main(argv)
+                    self.assertEqual((code, self.advanced), (2, 0))
+                    self.assertIn("보류 기록에 옮기지 못해 접수하지 않는다", err.getvalue())
+                    self.assertEqual(self.job("W-o"), json.loads(json.dumps(old)))    # 앞 명령의 기록 그대로다
+                    self.assertIsNone(self.hold("W-o"))
+                    self.assertFalse(lab.lab_launch.lock_path("W-o").exists())      # 슬롯은 놓았다
+
+    def test_which_job_records_count_as_an_unknown_application(self):
+        unsettled = lab.lab_launch.unsettled
+        changing = {"main_line": "changing"}
+        for record, expected, why in (
+            ({"status": "failed", "progress": {**changing, "held": False, "apply_state": {"state": "unknown"}}}, True, "리뷰의 기록"),
+            ({"status": "failed", "progress": {**changing, "held": True, "apply_state": {"state": "unknown"}}}, True, "보류를 걸었다는 기록도 불명이다"),
+            ({"status": "failed", "progress": dict(changing)}, True, "직접 진행 · 일정 — apply_state 가 없다"),
+            ({"status": "running", "progress": dict(changing)}, True, "닫지 못하고 죽은 명령"),
+            ({"status": "failed", "progress": {**changing, "apply_state": {"state": "applied", "step": 2}}}, False, "적용은 저장됐다"),
+            ({"status": "failed", "progress": {**changing, "apply_state": {"state": "not_applied"}}}, False, "적용 전에 멈췄다"),
+            ({"status": "done", "progress": dict(changing)}, False, "끝까지 간 옛 기록"),
+            ({"status": "failed", "progress": {"main_line": "unchanged"}}, False, "본선이 그대로라고 확인됐다"),
+            ({"status": "failed", "progress": {"main_line": "saved"}}, False, "세계 기록을 저장했다"),
+            ({"status": "failed", "progress": None}, False, "본선을 바꾸기 전"),
+            ({"status": "failed"}, False, "진행 기록 없음"),
+            (None, False, "기록 없음"),
+            ("깨진 기록", False, "형식이 아니다"),
+        ):
+            with self.subTest(why):
+                self.assertIs(unsettled(record), expected)
+
+    def test_a_closing_record_still_says_unknown_when_the_hold_cannot_be_written(self):
+        """닫는 기록 — 보류를 쓰지 못해도 「적용 불명 · 보류 없음」은 적는다(전에는 그 실패가 닫는 기록의 덧붙임을 통째로 버렸다)."""
+        self.world("W-p", main_line=False)
+        real_write = lab.write_json
+
+        def write(path, body):
+            if path.name == lab.HOLD_FILE:
+                raise OSError("대역 — 보류 기록을 쓰지 못했다")
+            real_write(path, body)
+
+        fake = Refusals.advance_double(stop="before_save")                       # 대역 — 보류를 먼저 남기지 않고 본선을 바꿨다고 적는다
+        with mock.patch.object(lab, "cmd_advance", fake), mock.patch.object(lab, "write_json", write):
+            code, job = self.cycle("W-p")
+        self.assertEqual((code, job["status"]), (1, "failed"))
+        self.assertEqual((job["progress"]["apply_state"]["state"], job["progress"]["held"]), ("unknown", False))
+        self.assertTrue(lab.lab_launch.unsettled(job))
+        self.assertIsNone(self.hold("W-p"))
+        with self.engine("W-p"):                                                  # 다음 접수가 그 기록을 보류로 옮기고, 본선을 대조하지 못해 멈춘다
+            code, again = self.cycle("W-p")
+        self.assertEqual((code, again["status"], self.advanced), (2, "refused", 0))
+        self.assertEqual(self.hold("W-p")["by"]["job_id"], job["job_id"])
+
+    def test_a_schedule_segment_that_stops_before_changing_anything_does_not_inherit_the_earlier_segment(self):
+        """앞 구간은 저장됐고(`saved`) 뒤 구간은 본선을 바꾸기 전에 멈췄다 — 앞 구간의 표시가 「바꾸는 중」으로 남지 않는다."""
+        self.world("W-q")
+        real_resume = {"calls": 0}
+
+        def resume(world):
+            real_resume["calls"] += 1
+            if real_resume["calls"] == 2:
+                raise lab.LabError("대역 — 두 번째 구간을 이어 붙이지 못했다")
+            return main_root_of("W-q"), at_time()
+
+        with self.engine("W-q"), mock.patch.object(lab, "resume", resume):
+            code, job = self.run_main(["schedule", "--world", "W-q", "--steps", "7:,7:"])
+        self.assertEqual((code, job["status"], self.advanced), (2, "failed", 1))
+        self.assertEqual((job["progress"]["main_line"], job["progress"]["completed"]), ("saved", 1))
+        self.assertFalse(lab.lab_launch.unsettled(job))
+        self.assertIsNone(self.hold("W-q"))
 
 
 if __name__ == "__main__":

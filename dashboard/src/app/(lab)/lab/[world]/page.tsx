@@ -12,7 +12,7 @@ import { notFound } from "next/navigation";
 
 import { isWorldId, loadHold, loadJob, loadLatestAgent, loadWorld } from "@/lib/artifacts/lab";
 import type { LabStep } from "@/lib/artifacts/lab-types";
-import { LAB_ARMS, LAB_STRATEGIES, autoEstimate, jobActive, pendingDecision, restoreConditions, type RestoredConditions } from "@/lib/format/lab";
+import { LAB_ARMS, LAB_STRATEGIES, autoEstimate, jobActive, pendingDecision, restoreConditions, standingHold, type RestoredConditions } from "@/lib/format/lab";
 import { agentKeyPresent, autoBrief, labEnabled } from "@/lib/lab/run";
 import { fmtId, fmtInt, fmtStamp, isNum } from "@/lib/format/sprint";
 import { StateChip } from "@/components/StateChip";
@@ -100,7 +100,10 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
   const agent = agentLoad.kind === "ok" ? agentLoad.record : null;
   const running = jobActive(job) || world.status === "running";
   // 보류 — 지난 명령의 적용이 저장됐는지 확인되지 않아 엔진이 남긴 기록. 읽지 못하는 보류 기록도 보류다(풀렸다고 볼 근거가 없다).
-  const hold = holdLoad.kind === "ok" ? holdLoad.record : holdLoad.kind === "unreadable" ? { status: "held", unreadable: holdLoad.message } : null;
+  const holdFile = holdLoad.kind === "ok" ? holdLoad.record : holdLoad.kind === "unreadable" ? { status: "held", unreadable: holdLoad.message } : null;
+  // 보류 기록이 없어도 지난 명령의 진행 기록이 「적용 불명」이면 보류다 — 같은 결정을 바로 누를 수 없게 한다(#381 4차 리뷰 P2).
+  // 돌고 있는 명령이 본선을 바꾸기 전에 남긴 자기 기록은 아직 보류가 아니다(그 명령이 도는 동안 버튼은 어차피 잠긴다).
+  const hold = standingHold(holdFile, job);
   // 보류 중에는 결정 · 진행 · 실험 버튼을 모두 잠근다 — 푸는 것은 엔진의 본선 확인뿐이다.
   const ready = world.status === "ready" && !running && hold === null;
   const enabled = labEnabled();

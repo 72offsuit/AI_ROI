@@ -272,7 +272,7 @@ export interface LabJobProgress {
    * record. When it found the main line no further than the record, `main_line` below reads "unchanged" instead of "changing".
    */
   main_line_check?: LabMainLineCheck;
-  /** True when that stop left a hold record (`hold.json`) on the world. */
+  /** Whether a hold record (`hold.json`) is on the world after that stop — false when the engine could not leave one. */
   held?: boolean;
   /** Set by a command that found the main line equal to the world record and lifted an earlier hold. */
   hold_released?: { by?: LabHold["by"]; reason?: string | null; held_since?: string; main_line?: LabMainLineCheck };
@@ -284,7 +284,11 @@ export interface LabJobProgress {
    * it stopped after the main line started changing and before the record was saved). Written when the command closes.
    */
   apply_state?: { state?: string; reason?: string | null; step?: number; at?: string; end?: string };
-  /** Set by the engine the moment it starts changing the main line (applying a treatment or advancing time). */
+  /**
+   * "changing" from the moment the engine starts changing the main line (applying a treatment or advancing time),
+   * "saved" once the world record is written, "unchanged" when a stop was checked and the main line had not moved.
+   * A record that ended while this still reads "changing" does not know whether its application was saved.
+   */
   main_line?: string;
 }
 
@@ -349,9 +353,17 @@ export interface LabMainLineCheck {
  * `hold.json` — left on a world when a command's application could not be confirmed as saved (#381 re-review). While
  * it exists the engine refuses to change the main line, and the screen locks the buttons that would. Only the engine
  * writes or removes it: it is lifted when a main-line check finds the main line equal to the world record.
+ *
+ * The engine writes it **before** it changes the main line (`status: "changing"`) and removes it once the world record
+ * is saved, so a command that dies in between leaves it behind. A stop that could still run its check rewrites it as
+ * `"held"` with the result. `"unsettled"` is never in the file: the page uses it for a hold it read off the last
+ * command's own record (`standingHold`) when that record says the application is unknown and no hold file exists.
  */
 export interface LabHold {
+  /** "changing" · "held" in the file; "unsettled" when read off the job record by the page. */
   status?: string;
+  /** "job.json" when the engine moved the hold here from the previous command's record before a new command replaced it. */
+  carried_from?: string;
   created_at?: string;
   updated_at?: string;
   /** The command that left the hold. */

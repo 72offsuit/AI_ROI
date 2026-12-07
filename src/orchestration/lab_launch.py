@@ -25,8 +25,13 @@
 접수도 인계도 **쓰기 전에 거절**한다. 「이 환경에는 파일 잠금이 없다」로 보는 것은 운영체제가 미지원이라고 답했고 **이 세계에서
 아무도 보호 잠금을 쥔 적이 없을 때**뿐이다 — 잠금이 동작한 적 있는 세계에서는 미지원 답을 받아도 보호 없이 가지 않는다(5차 P2).
 
+새 접수는 진행 기록(`job.json`)을 바꾼다. 앞 명령이 「본선을 바꾸기 시작했는데 세계 기록에 저장됐는지 모른다」로 끝났고 그 사실이
+진행 기록에만 남아 있으면, 바꾸기 **전에** 보류 기록(`hold.json`)으로 옮긴다(`keep_unsettled`). 옮기지 못하면 접수하지 않는다 —
+그 기록이 같은 결정의 재접수를 막는 유일한 근거이기 때문이다(#381 4차 리뷰 P2).
+
 이 모듈은 무거운 것을 import 하지 않는다(시뮬레이터 · pandas · 실행 루프 어느 것도). 엔진의 규칙을 다시 판정하지도 않는다 —
-허용 값은 엔진이 정하고, 여기서는 「이미 돌고 있는 명령이 있는가」만 본다(남의 진행 기록을 덮어쓰지 않으려고).
+허용 값은 엔진이 정하고, 여기서는 「이미 돌고 있는 명령이 있는가」와 「덮으면 사라지는 근거가 있는가」만 본다(남의 진행 기록을
+덮어쓰지 않으려고).
 """
 
 from __future__ import annotations
@@ -75,6 +80,12 @@ NO_LOCKS_ERRNO = frozenset(code for code in (getattr(errno, name, None) for name
 GUARD_MARK = b"flock\n"
 REFUSED_EXIT = 2
 STDERR_TAIL_CHARS = 2000
+#: 보류 기록 — 엔진(`lab`)이 쓰고 풀고, 화면이 읽는다. 이름과 문장은 엔진과 창구가 같은 것을 쓰도록 여기에 둔다.
+HOLD_NAME = "hold.json"
+HOLD_RELEASE = "본선의 마지막 실행 기록이 세계 기록의 것과 같다고 확인되면 풀린다 — 「본선 확인」(check)이나 본선을 바꾸는 다음 명령이 확인한다"
+MAIN_LINE_UNSAVED = "본선에 적용 · 진행을 시작한 뒤 세계 기록을 저장하기 전에 멈췄다"
+#: 닫는 기록의 ``apply_state.state`` 가운데 「적용이 어떻게 됐는지 안다」는 값.
+SETTLED_APPLY_STATES = ("applied", "not_applied")
 
 
 def results_root() -> Path:
@@ -378,6 +389,63 @@ def hand_over(world_id: str, job_id: str, engine_pid: int, write_first: Any = No
         return None
 
 
+def hold_path(world_id: str) -> Path:
+    return results_root() / world_id / HOLD_NAME
+
+
+def unsettled(record: Any) -> bool:
+    """이 진행 기록이 「본선을 바꾸기 시작했는데 세계 기록에 저장됐는지 모른다」로 남아 있는가 — 기록의 글자만 읽는다.
+
+    엔진은 본선을 바꾸기 직전에 ``progress.main_line`` 을 ``changing`` 으로 적고, 세계 기록을 저장하면 ``saved`` 로, 멈춘 뒤
+    본선이 그대로라고 확인하면 ``unchanged`` 로 바꾼다. 그래서 ``changing`` 으로 남은 기록은 저장도 확인도 되지 않은 것이다.
+    예외는 둘 — 끝까지 간 명령(``status: done`` · 이 규칙 전의 기록은 저장 뒤에도 ``changing`` 이었다)과, 닫는 기록이 적용의
+    결말을 따로 적은 경우(``apply_state`` 가 ``applied`` · ``not_applied``)다.
+    """
+    if not isinstance(record, Mapping) or record.get("status") == "done":
+        return False
+    progress = record.get("progress")
+    if not isinstance(progress, Mapping) or progress.get("main_line") != "changing":
+        return False
+    state = progress.get("apply_state")
+    return not (isinstance(state, Mapping) and state.get("state") in SETTLED_APPLY_STATES)
+
+
+def keep_unsettled(world_id: str) -> str | None:
+    """새 접수가 진행 기록을 바꾸기 **전** 에 부른다(슬롯을 잡은 뒤). 옮겼거나 옮길 것이 없으면 None, 못 옮겼으면 거절 사유.
+
+    앞 명령의 진행 기록이 「적용 불명」(`unsettled`)인데 보류 기록이 없으면, 그 기록에서 보류 기록을 만든다 — 누가 · 무엇을
+    하다가 · 그때의 본선 확인 결과가 무엇이었는지. 그 뒤에야 진행 기록을 바꿔도 근거가 남는다. 보류 기록을 쓰지 못하면 접수를
+    거절한다: 진행 기록은 그대로 두고, 화면은 그 기록을 읽어 결정 버튼을 잠근다.
+
+    풀지는 않는다 — 푸는 것은 엔진의 본선 확인뿐이다(`lab.guard_main_line`).
+    """
+    previous = read_job(job_path(world_id))
+    if not unsettled(previous):
+        return None
+    path = hold_path(world_id)
+    try:
+        if path.exists():
+            return None                      # 보류 기록이 이미 있다(읽지 못하는 것도 보류다) — 덮어쓰지 않는다
+        progress = previous.get("progress") or {}
+        check = progress.get("main_line_check")
+        if not isinstance(check, Mapping):
+            check = {"state": "unknown", "reason": "그 명령의 진행 기록에 본선 확인 결과가 없다", "recorded_run_id": None,
+                     "head_run_id": None, "checked_at": None}
+        stamp = now_iso()
+        write_job(path, {
+            "lab": LAB, "world_id": world_id, "status": "held", "created_at": stamp, "updated_at": stamp,
+            "by": {"job_id": previous.get("job_id"), "command": previous.get("command"), "args": previous.get("args")},
+            "reason": f"{MAIN_LINE_UNSAVED} — 그 명령의 진행 기록에만 남아 있던 것을 다음 접수 전에 옮겼다",
+            "main_line": dict(check), "release": HOLD_RELEASE, "carried_from": "job.json",
+        })
+        if read_job(path) is None:
+            raise OSError("쓴 보류 기록이 다시 읽히지 않는다")
+    except OSError as error:
+        return (f"앞 명령({previous.get('command')})의 적용이 저장됐는지 확인되지 않았는데, 그 사실을 보류 기록에 옮기지 못해 "
+                f"접수하지 않는다 — {type(error).__name__}: {error}")
+    return None
+
+
 def _relay(process: Any) -> str:
     """엔진의 표준 오류를 그대로 흘려보내고 그 끝부분을 돌려준다.
 
@@ -443,6 +511,10 @@ def launch(argv: Sequence[str], child: Sequence[str] | None = None) -> int:
     path = job_path(world_id)
     process: Any = None
     try:
+        kept = keep_unsettled(world_id)     # 앞 명령의 「적용 불명」을 덮기 전에 보류 기록으로 옮긴다 — 못 옮기면 접수하지 않는다
+        if kept is not None:
+            print(f"실행하지 않았다: {kept}", file=sys.stderr)
+            return REFUSED_EXIT
         started = time.time()
         accepted = now_iso()
         body: dict[str, Any] = {

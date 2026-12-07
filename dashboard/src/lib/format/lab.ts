@@ -130,6 +130,47 @@ export function jobActive(job: LabJob | null | undefined): boolean {
   return job !== null && job !== undefined && (job.status === "starting" || job.status === "running");
 }
 
+/**
+ * True when a command's own record says it started changing the main line and nothing in it says how that ended —
+ * the same reading the engine's front desk does before it lets a new command replace the record
+ * (`lab_launch.unsettled`): `main_line` still "changing", the command did not finish, and the closing record does not
+ * say "applied" or "not_applied". A reading of recorded fields, not a judgement of the main line.
+ */
+export function jobUnsettled(job: LabJob | null | undefined): boolean {
+  if (job === null || job === undefined || job.status === "done") return false;
+  const progress = job.progress;
+  if (progress === null || progress === undefined || progress.main_line !== "changing") return false;
+  const state = typeof progress.apply_state === "object" && progress.apply_state !== null ? progress.apply_state.state : undefined;
+  return !(state === "applied" || state === "not_applied");
+}
+
+/**
+ * The hold the page acts on: what locks the decision buttons and what the notice prints (#381 fourth review P2).
+ *
+ *  - A hold file marked "changing" by the command that is still running is that command's own write-ahead mark, not
+ *    a hold yet — the buttons are locked by the running command anyway. It becomes a hold the moment the command is
+ *    no longer running.
+ *  - Any other hold file is a hold.
+ *  - No hold file, but the last command's record says its application is unknown (`jobUnsettled`): still a hold. The
+ *    engine could not leave a hold file; the record itself is the evidence, and the same decision must not be one
+ *    click away. The engine moves it into a hold file when the next command is accepted.
+ */
+export function standingHold(hold: LabHold | null | undefined, job: LabJob | null | undefined): LabHold | null {
+  if (hold !== null && hold !== undefined) {
+    const own = hold.status === "changing" && jobActive(job) && typeof job?.job_id === "string" && job.job_id === hold.by?.job_id;
+    return own ? null : hold;
+  }
+  if (job === null || job === undefined || jobActive(job) || !jobUnsettled(job)) return null;
+  const closed = typeof job.progress?.apply_state === "object" && job.progress.apply_state !== null ? job.progress.apply_state : null;
+  return {
+    status: "unsettled",
+    created_at: job.updated_at,
+    by: { job_id: job.job_id, command: job.command, args: job.args },
+    reason: typeof closed?.reason === "string" && closed.reason.length > 0 ? closed.reason : null,
+    main_line: job.progress?.main_line_check,
+  };
+}
+
 export interface JobNotice {
   tone: "starting" | "running" | "failed" | "refused";
   title: string;
@@ -195,16 +236,32 @@ export function holdNotice(hold: LabHold | null | undefined): HoldWords | null {
       by.command === "cycle" && typeof asked.from_step === "number"
         ? ` — 단계 ${asked.from_step} 의 자동 실험에서 ${typeof asked.strategy === "string" && asked.strategy !== "S0" ? strategyTitle(asked.strategy) : "보내지 않고 진행"}을(를) 적용하던 결정`
         : "";
-    lines.push(`보류를 남긴 명령: ${by.command}${decision} · ${fmtStamp(hold.created_at) ?? "시각 미표기"}`);
+    lines.push(`${hold.status === "unsettled" ? "끝을 확인하지 못한 명령" : "보류를 남긴 명령"}: ${by.command}${decision} · ${fmtStamp(hold.created_at) ?? "시각 미표기"}`);
   }
   if (typeof hold.unreadable === "string") {
     lines.push(`보류 기록을 읽지 못했습니다 — ${hold.unreadable}`);
     lines.push("보류가 풀렸다고 볼 근거가 없어 결정 · 진행 버튼을 잠갔습니다. 본선 상태를 확인해 본선이 세계 기록과 같으면 풀립니다.");
     return { unusable: false, title: "진행을 보류했습니다 — 보류 기록을 읽지 못했습니다", lines };
   }
-  lines.push(typeof hold.reason === "string" && hold.reason.length > 0 ? hold.reason : "사유가 기록되지 않았습니다");
   const state = hold.main_line?.state;
   const checked = fmtStamp(hold.main_line?.checked_at);
+  if (hold.status === "changing") {
+    // 본선을 바꾸기 전에 엔진이 남긴 기록이 그대로 있다 — 그 명령은 세계 기록을 저장했다는 기록도, 멈춘 뒤의 확인도 남기지 못했다.
+    lines.push("이 명령은 본선을 바꾸기 시작한다는 기록을 남긴 뒤, 세계 기록을 저장했다는 기록 없이 멈췄습니다 — 적용이 저장됐는지 확인하지 못했습니다.");
+    lines.push("확인될 때까지 결정 · 진행 버튼을 잠갔습니다 — 같은 결정이 두 번 적용되지 않게 하기 위해서입니다.");
+    lines.push("본선 상태를 확인해 본선이 세계 기록과 같으면(적용 전에 멈춘 것이면) 보류가 풀리고 다시 진행할 수 있습니다.");
+    return { unusable: false, title: "진행을 보류했습니다 — 본선을 바꾸던 명령이 끝을 남기지 않고 멈췄습니다", lines };
+  }
+  if (hold.status === "unsettled" && state !== "ahead" && state !== "damaged") {
+    // 보류 기록은 없다 — 지난 명령의 진행 기록이 「적용 불명」이라고 말한다. 그 기록이 근거다.
+    if (typeof hold.reason === "string" && hold.reason.length > 0) lines.push(hold.reason);
+    lines.push("이 명령은 본선을 바꾸기 시작한 뒤, 적용이 세계 기록에 저장됐는지 확인하지 못한 채 끝났습니다. 보류 기록은 남지 않았고, 이 명령의 진행 기록이 근거입니다.");
+    if (state === "unknown") lines.push(`본선 확인(${checked ?? "시각 미표기"}): 대조하지 못했습니다 — ${hold.main_line?.reason ?? "사유 미표기"}`);
+    lines.push("확인될 때까지 결정 · 진행 버튼을 잠갔습니다 — 같은 결정이 두 번 적용되지 않게 하기 위해서입니다.");
+    lines.push("본선 상태를 확인하면 엔진이 이 기록을 보류 기록으로 옮기고 본선을 대조합니다 — 본선이 세계 기록과 같으면 풀리고 다시 진행할 수 있습니다.");
+    return { unusable: false, title: "진행을 보류했습니다 — 지난 적용이 저장됐는지 확인하지 못했습니다", lines };
+  }
+  lines.push(typeof hold.reason === "string" && hold.reason.length > 0 ? hold.reason : "사유가 기록되지 않았습니다");
   if (state === "ahead" || state === "damaged") {
     lines.push(`본선 확인(${checked ?? "시각 미표기"}): ${hold.main_line?.reason ?? "사유 미표기"}`);
     lines.push("본선(가상 고객의 행동 기록)과 세계 기록이 어긋나 있어, 이 세계에는 결정을 더 적용하지 않습니다 — 결정 · 진행 버튼을 잠갔습니다.");
@@ -303,12 +360,14 @@ export function jobNotice(job: LabJob | null | undefined, world?: LabWorld | nul
       lines.push("고른 방법의 적용이 세계 기록에 저장됐는지 확인하지 못했습니다 — 세계의 시간이 그대로인지도 알 수 없습니다.");
       lines.push("같은 결정을 바로 다시 누르지 않습니다. 세계 기록의 마지막 단계와 시각을 확인한 뒤 진행합니다.");
       if (progress.held === true) lines.push("이 세계의 진행을 보류했습니다 — 본선 상태가 확인될 때까지 결정 · 진행 버튼이 잠깁니다.");
+      else lines.push("보류 기록은 남기지 못했습니다. 이 기록이 남아 있는 동안 결정 · 진행 버튼을 잠급니다 — 본선 상태가 확인되어야 풀립니다.");
       return { tone: "failed", title: "적용이 저장됐는지 확인하지 못했습니다", lines };
     }
     if (state?.state === "not_applied") {
       if (typeof state.reason === "string" && state.reason.length > 0) lines.push(state.reason);
       lines.push("고른 방법을 적용하기 전에 멈췄습니다 — 아무것도 적용되지 않았고, 세계의 시간도 그대로입니다.");
-      lines.push("다시 실행할 수 있습니다.");
+      // 본선은 그대로라고 확인했지만 시작 전에 남긴 보류 기록을 지우지 못했다 — 버튼은 그 기록 때문에 잠겨 있다
+      lines.push(progress.held === true ? "다만 보류 기록을 지우지 못해 버튼이 잠겨 있습니다 — 본선 상태를 확인하면 풀립니다." : "다시 실행할 수 있습니다.");
       return { tone: "failed", title: "적용하지 못했습니다", lines };
     }
     lines.push("자동 실험은 일곱 방법이 전부 끝나야 단계로 남습니다 — 이번 실험은 기록에 남지 않았고, 세계의 시간도 그대로입니다.");
