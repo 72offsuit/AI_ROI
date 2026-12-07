@@ -1127,7 +1127,7 @@ ok("lab job: a request that was accepted always has something to show — waitin
   assert.deepEqual(bare.lines, ["사유가 기록되지 않았습니다", "이 명령은 단계로 남지 않았습니다. 조건을 바꿔 다시 실행할 수 있습니다."]);
 
   const views = codeOnly("../src/components/lab/views.tsx");
-  assert.ok(views.includes("const notice = jobNotice(job, world);"), "진행 배너가 같은 문구 함수를 쓰지 않는다");
+  assert.ok(views.includes("const notice = jobNotice(job, world, held);"), "진행 배너가 같은 문구 함수를 쓰지 않는다");
   assert.ok(!views.includes("실패 전 상태 그대로"), "실패 배너가 기록을 보지 않고 「그대로」라고 말한다");
   const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
   assert.ok(page.includes('if (jobLoad.kind !== "ok") notFound();') && page.includes("<JobBanner job={pending} />"), "세계 기록이 아직 없을 때 접수 기록을 보이지 않는다");
@@ -1346,9 +1346,9 @@ ok("auto failure: applied, not applied and unconfirmed are three different sente
   assert.equal(jobNotice({ status: "refused", error: "x", command: "cycle", progress: { kind: "auto", command: "cycle", apply_state: { state: "not_applied" } } }).title, "실행하지 않았습니다");
 
   const views = codeOnly("../src/components/lab/views.tsx");
-  assert.ok(views.includes("const notice = jobNotice(job, world);"), "실패 배너가 세계 기록을 넘기지 않는다");
+  assert.ok(views.includes("const notice = jobNotice(job, world, held);"), "실패 배너가 세계 기록을 넘기지 않는다");
   const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
-  assert.ok(page.includes("<JobBanner job={job} world={world} />"), "세계 화면이 실패 배너에 세계 기록을 넘기지 않는다");
+  assert.ok(page.includes("<JobBanner job={job} world={world} held={hold !== null} />"), "세계 화면이 실패 배너에 세계 기록을 넘기지 않는다");
 });
 ok("auto failure: a stop before the next experiment began is not called an experiment failure (#381 P3)", () => {
   const applied = { step: 4, strategy: "S3", at: "2026-01-01T00:00:00+09:00", end: "2026-01-08T00:00:00+09:00", days: 7 };
@@ -1501,6 +1501,26 @@ ok("hold: an unknown application keeps the decision locked even when no hold fil
   assert.ok(notice.lines.join("\n").includes("보류 기록은 남기지 못했습니다") && notice.lines.join("\n").includes("결정 · 진행 버튼을 잠급니다"), notice.lines.join("\n"));
   const stuck = jobNotice({ status: "failed", error: "x", job_id: "job-1", command: "cycle", progress: { kind: "auto", command: "cycle", main_line: "unchanged", held: true, apply_state: { state: "not_applied", reason: "같다고 확인했다" } } });
   assert.ok(stuck.lines.join("\n").includes("보류 기록을 지우지 못해 버튼이 잠겨 있습니다") && !stuck.lines.join("\n").includes("다시 실행할 수 있습니다"), stuck.lines.join("\n"));
+  // #381 승인 리뷰 P3 — 보류 기록은 썼는데 확인용 읽기만 실패했다: 처치는 실행되지 않았고(not_applied) 진행 기록의 held 는 비어 있지만
+  // 보류 파일이 남아 버튼은 잠긴다. 화면이 읽은 보류 상태를 배너도 써서 「다시 실행할 수 있습니다」라고 하지 않는다
+  const reread = { status: "failed", error: "보류 기록을 쓰지 못했다 — 쓴 기록이 다시 읽히지 않는다", job_id: "job-1", command: "cycle", progress: { kind: "auto", command: "cycle", apply_state: { state: "not_applied", reason: null } } };
+  assert.ok(jobNotice(reread).lines.join("\n").includes("다시 실행할 수 있습니다"), "보류가 없을 때의 안내가 바뀌었다");
+  const locked = jobNotice(reread, null, true);
+  assert.ok(!locked.lines.join("\n").includes("다시 실행할 수 있습니다") && locked.lines.join("\n").includes("버튼이 잠겨 있습니다"), locked.lines.join("\n"));
+  assert.equal(locked.title, jobNotice(reread).title, "보류 상태가 실패의 이름까지 바꾼다");
+  for (const other of [{ status: "failed", error: "x", command: "explore", progress: { kind: "auto", command: "explore" } }, { status: "refused", error: "값이 범위 밖이다", command: "advance" }, { status: "failed", error: "x", command: "compare", progress: { kind: "compare" } }]) {
+    const n = jobNotice(other, null, true);
+    assert.ok(!n.lines.join("\n").includes("다시 실행할 수 있습니다") && n.lines.join("\n").includes("버튼이 잠겨 있습니다"), `${other.command}: ${n.lines.join(" / ")}`);
+    assert.ok(n.lines.every((line) => line.length > 0));
+  }
+  assert.equal(jobNotice({ status: "running", command: "cycle" }, null, true).tone, "running", "돌고 있는 명령의 안내를 보류 문구로 바꾼다");
+  // 이미 잠금을 말한 안내에는 같은 말을 두 번 붙이지 않는다
+  const once = jobNotice(record, null, true).lines.filter((line) => /잠(겨|급니다|깁니다)/.test(line));
+  assert.equal(once.length, 1, once.join(" / "));
+  assert.equal(jobNotice(null, null, true), null);
+  const banner = codeOnly("../src/components/lab/views.tsx");
+  assert.ok(banner.includes("const notice = jobNotice(job, world, held);"), "실패 배너가 화면의 보류 상태를 받지 않는다");
+  assert.ok(page.includes("<JobBanner job={job} world={world} held={hold !== null} />"), "세계 화면이 배너에 보류 상태를 넘기지 않는다");
 });
 ok("auto decision: its period and conditions come from the experiment's record, never from the request (#381)", () => {
   const route = codeOnly("../src/app/api/lab/worlds/[world]/steps/route.ts");

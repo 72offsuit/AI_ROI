@@ -280,7 +280,23 @@ export function holdNotice(hold: LabHold | null | undefined): HoldWords | null {
  * stopped, from the engine's own progress record — it does not claim "nothing changed" when earlier segments of a
  * schedule are already in the record. A refusal is not a failure: nothing ran.
  */
-export function jobNotice(job: LabJob | null | undefined, world?: LabWorld | null): JobNotice | null {
+export function jobNotice(job: LabJob | null | undefined, world?: LabWorld | null, held = false): JobNotice | null {
+  const notice = commandNotice(job, world);
+  if (notice === null || !held || (notice.tone !== "failed" && notice.tone !== "refused")) return notice;
+  // 보류가 서 있으면(`standingHold` — 보류 기록이 남았거나 지난 명령의 적용이 불명) 버튼은 잠겨 있다. 그때 「다시 실행할 수
+  // 있습니다」라고 안내하면 안내와 동작이 어긋난다(#381 승인 리뷰 P3: 보류 기록은 썼는데 확인용 읽기만 실패한 경우).
+  const lines = notice.lines
+    .map((line) => line.replace(/\s*(값을 고쳐 |같은 조건으로 |조건을 바꿔 )?다시 실행할 수 있습니다\.?$/, "").trim())
+    .filter((line) => line.length > 0);
+  // 이미 「버튼이 잠긴다」고 말한 문장이 있으면 덧붙이지 않는다 — 오류 문장에 「보류」라는 말이 들어 있는 것만으로는 그 안내가 아니다
+  if (!lines.some((line) => /잠(겨|급니다|깁니다)/.test(line))) lines.push(HELD_LINE);
+  return { ...notice, lines };
+}
+
+const HELD_LINE = "이 세계의 진행이 보류돼 있어 결정 · 진행 버튼이 잠겨 있습니다 — 본선 상태가 확인되면 풀립니다.";
+
+/** The words for the last command from its own record alone — `jobNotice` adjusts them when a hold stands on the world. */
+function commandNotice(job: LabJob | null | undefined, world?: LabWorld | null): JobNotice | null {
   if (job === null || job === undefined) return null;
   const error = typeof job.error === "string" && job.error.length > 0 ? job.error : "사유가 기록되지 않았습니다";
   if (job.status === "starting") {
