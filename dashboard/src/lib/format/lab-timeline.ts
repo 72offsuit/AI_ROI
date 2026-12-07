@@ -3,15 +3,22 @@
  *
  * Each automatic experiment writes the days since the previous one (`step.timeline.main`), and the next stretch as its
  * picked strategy's parallel world ran it (`step.timeline.preview`). This file lays those rows out by date, finds where
- * each decision sits on that row of days (by matching the date text), and names things. It adds nothing up: totals and
- * the largest day are the engine's (`revenue_total` · `revenue_max`), a day whose amount is unknown stays `null`, and
- * a segment whose status is not "ok" contributes no rows and its reason is carried along.
+ * each decision sits on that row of days (by matching the date text), and names things. It adds nothing up: totals are
+ * the engine's (`revenue_total`), a day whose amount is unknown stays `null`, and a segment whose status is not "ok"
+ * contributes no rows and its reason is carried along. The bar scale is the largest value among the days actually
+ * drawn — a drawing scale, read off the same rows the bars are drawn from. A segment's own `revenue_max` is not used
+ * for it: once a later segment has taken over some of its dates, that maximum may belong to a day that is no longer
+ * on the chart (PR #383 third review P3).
  *
  * One piece of evidence per date (PR #383 re-review P2). A segment counts only when the engine marked it as recorded
  * after its observation evidence was checked (`evidence.status === "ok"`). When two marked segments cover the same
  * date — a later experiment went back and recorded an earlier stretch again — the later one is used and the date is
  * drawn once. A segment that reads "ok" without the mark was saved before that rule: its days keep their place on the
  * row but none of its values are drawn, and the reason is listed. A previewed stretch without the mark is not drawn.
+ *
+ * "Not continuous" is judged on everything laid out together, not segment by segment in step order: the stretches of
+ * all segments are merged first, and only a hole that is still there afterwards is reported. A hole that a later
+ * segment filled is not a break (third review P2).
  */
 import type { LabDecided, LabEvidence, LabLedger, LabStep } from "@/lib/artifacts/lab-types";
 
@@ -85,7 +92,7 @@ export interface WorldTimeline {
   mainDays: number;
   from: string | null;
   to: string | null;
-  /** The largest day among the segments' own `revenue_max` — only used to scale the bars. */
+  /** The largest amount among the days drawn (main and preview) — the scale the bars are drawn against. null when no day has a value. */
   scale: number | null;
   markers: TimelineMarker[];
   /**
@@ -99,7 +106,7 @@ export interface WorldTimeline {
   preview: LabStep | null;
   /** Segments that could not be made (step index + the engine's reason) — always listed under the chart. */
   problems: { step: number; block: string; reason: string }[];
-  /** Places where one segment does not start where the previous one ended. */
+  /** Holes left after every segment's stretch is merged — where the recorded days stop and where they pick up again. */
   gaps: { after: string; next: string }[];
   /** Dates whose amount is unknown, as written. */
   unknownDates: string[];
@@ -133,14 +140,14 @@ export function worldTimeline(steps: LabStep[] | null | undefined, ledger: LabLe
   const problems: WorldTimeline["problems"] = [];
   const gaps: WorldTimeline["gaps"] = [];
   const replaced: WorldTimeline["replaced"] = [];
-  // 조각들이 덮는 처음 · 끝과 막대 높이의 기준(엔진이 준 가장 큰 날) — 같은 형식의 시각 글자를 견줄 뿐, 시간대를 바꾸거나 계산하지 않는다
-  const seen: { from: string | null; to: string | null; scale: number | null } = { from: null, to: null, scale: null };
-  const widen = (max: unknown) => {
-    if (typeof max === "number" && Number.isFinite(max) && (seen.scale === null || max > seen.scale)) seen.scale = max;
-  };
+  // 조각들이 덮는 처음 · 끝 — 같은 형식의 시각 글자를 견줄 뿐, 시간대를 바꾸거나 계산하지 않는다
+  const seen: { from: string | null; to: string | null } = { from: null, to: null };
+  // 조각마다의 구간. 전부 놓은 뒤에 합쳐서 남은 빈 곳만 「이어지지 않음」으로 적는다(단계 순서대로 보면 나중에 메워진 빈 곳도 끊김으로 남는다)
+  const spans: { from: string; to: string }[] = [];
   const span = (block: { from?: string; to?: string }) => {
     if (typeof block.from === "string" && (seen.from === null || block.from < seen.from)) seen.from = block.from;
     if (typeof block.to === "string" && (seen.to === null || block.to > seen.to)) seen.to = block.to;
+    if (typeof block.from === "string" && typeof block.to === "string") spans.push({ from: block.from, to: block.to });
   };
   // 날짜마다 근거 하나 — 표식이 있는 조각의 줄이 그 날짜를 갖고, 같은 날짜에 둘이면 나중에 실은 것이 갖는다.
   // 표식 없는 옛 조각은 아무도 갖지 않은 날짜의 자리만 지킨다(값은 그리지 않는다).
@@ -172,8 +179,6 @@ export function worldTimeline(steps: LabStep[] | null | undefined, ledger: LabLe
       span(main);
       continue;
     }
-    // 앞 조각의 끝보다 뒤에서 시작하면 그 사이의 날짜가 없다. 앞에서 시작하면(겹침) 같은 날짜를 다시 실은 것이다 — 구멍이 아니다
-    if (typeof main.from === "string" && seen.to !== null && main.from > seen.to) gaps.push({ after: seen.to, next: main.from });
     let again = false;
     for (const row of rows) {
       const held = owner.get(row.date);
@@ -182,7 +187,13 @@ export function worldTimeline(steps: LabStep[] | null | undefined, ledger: LabLe
     }
     if (again) replaced.push({ step: step.index, from: typeof main.from === "string" ? main.from : null, to: typeof main.to === "string" ? main.to : null });
     span(main);
-    widen(main.revenue_max);
+  }
+  // 구간을 시작 순으로 놓고 이어 붙인다 — 앞 구간들의 끝보다 뒤에서 시작하는 구간이 있으면 그 사이가 남은 빈 곳이다.
+  // 앞에서 시작하는(겹치는) 구간은 같은 날짜를 다시 실은 것이라 빈 곳이 아니다
+  let reach: string | null = null;
+  for (const one of [...spans].sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0))) {
+    if (reach !== null && one.from > reach) gaps.push({ after: reach, next: one.from });
+    if (reach === null || one.to > reach) reach = one.to;
   }
   const days: TimelineDay[] = [...owner.values()].map((entry) => entry.day).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
   const mainDays = days.length;
@@ -200,12 +211,15 @@ export function worldTimeline(steps: LabStep[] | null | undefined, ledger: LabLe
         // 본선이 이미 가진 날짜는 미리 본 값으로 다시 그리지 않는다 — 날짜마다 근거 하나
         if (!owner.has(row.date)) days.push({ date: row.date, orders: row.orders, revenue: row.revenue, kind: "preview", unverified: false });
       }
-      widen(block?.revenue_max);
     } else if (why !== null && last.timeline !== undefined && last.decision?.pick) {
       problems.push({ step: last.index, block: "미리 본 다음 구간", reason: why });
     }
   }
   const unknownDates = days.filter((d) => !d.unverified && d.revenue === null).map((d) => d.date);
+  // 막대 높이의 기준 — 실제로 그려지는 날(본선 + 미리 본 구간) 가운데 가장 큰 값. 다른 조각에 날짜를 내준 조각의 최대값이나
+  // 그리지 않는 미리보기 줄의 값은 여기에 들지 않는다
+  let scale: number | null = null;
+  for (const d of days) if (d.revenue !== null && (scale === null || d.revenue > scale)) scale = d.revenue;
 
   const entries = Array.isArray(ledger?.entries) ? ledger.entries : [];
   const markers: TimelineMarker[] = [];
@@ -228,7 +242,7 @@ export function worldTimeline(steps: LabStep[] | null | undefined, ledger: LabLe
   for (const m of markers) if (m.number !== null && m.index >= 0 && (appliedFrom === null || m.index < appliedFrom)) appliedFrom = m.index;
   const manual = markers.some((m) => m.number === null && m.index >= 0);
   return {
-    days, mainDays, from: seen.from, to: seen.to, scale: seen.scale, markers, appliedFrom, manual, preview, problems, gaps, unknownDates, unverified, replaced,
+    days, mainDays, from: seen.from, to: seen.to, scale, markers, appliedFrom, manual, preview, problems, gaps, unknownDates, unverified, replaced,
     behind: typeof worldNow === "string" && seen.to !== null && worldNow !== seen.to,
   };
 }

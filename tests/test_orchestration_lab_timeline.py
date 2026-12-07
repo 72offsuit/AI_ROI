@@ -227,8 +227,40 @@ class Evidence(unittest.TestCase):
         # 다음 조각은 빈 곳(2일째)부터 지금까지를 한 번에 다시 싣는다 — 뒤쪽의 확인된 날짜와 겹쳐도 된다(화면이 나중 것 하나만 쓴다)
         again = lab_timeline.main_segment(self.sent, self.world_with(first, old, late), day(5), OK)
         self.assertEqual((again["from"], again["to"]), (lab.iso(day(2)), lab.iso(day(5))))
-        whole = lab_timeline.main_segment(self.sent, self.world_with(first, again), day(6), OK)      # 이어진 뒤에는 끝에서 잇는다
-        self.assertEqual(whole["from"], lab.iso(day(5)))
+        # 보정 조각이 실린 뒤 — 앞의 조각들을 **모두 남긴** 기록에서도 완료 경계는 보정 조각의 끝이고, 다음 조각은 거기서 잇는다
+        mixed = self.world_with(first, old, late, again)
+        self.assertEqual(lab_timeline.covered_until(mixed["steps"], start), lab.iso(day(5)))
+        whole = lab_timeline.main_segment(self.sent, mixed, day(6), OK)
+        self.assertEqual((whole["from"], whole["to"]), (lab.iso(day(5)), lab.iso(day(6))))
+
+    def test_a_correction_that_fills_a_hole_moves_the_boundary_past_the_later_segments(self):
+        """3차 리뷰의 반례: 확인된 [1일, 2일) · [3일, 4일) 사이의 빈 곳을 [2일, 5일) 보정 조각이 메웠다. 1 ~ 4일이 모두 확인됐으므로
+        완료 경계는 5일이다. 전에는 단계 순서대로 보다가 [3일, 4일)에서 멈춰 2일을 돌려줬고, 실험할 때마다 같은 기간을 다시 실었다."""
+        def marked(low, high):
+            return {"status": "ok", "evidence": {"status": "ok", "basis": "b"}, "from": lab.iso(low), "to": lab.iso(high), "rows": []}
+        start = lab.iso(day(1))
+        world = {"timeline": {"start": start}, "steps": [{"index": 0, "kind": "create"}]}
+        def steps(*mains):
+            return [world["steps"][0], *({"index": i + 1, "kind": "explore", "timeline": {"main": main}} for i, main in enumerate(mains))]
+        holed = steps(marked(day(1), day(2)), marked(day(3), day(4)))
+        self.assertEqual(lab_timeline.covered_until(holed, start), lab.iso(day(2)))                # 빈 곳이 있으면 그 앞까지다
+        recovered = events([("purchase", day(2, 9), "C1", 120)])
+        fix = lab_timeline.main_segment(recovered, {**world, "steps": holed}, day(5), OK)
+        self.assertEqual((fix["from"], fix["to"], [row["revenue"] for row in fix["rows"]]), (lab.iso(day(2)), lab.iso(day(5)), [120, 0, 0]))
+        healed = steps(marked(day(1), day(2)), marked(day(3), day(4)), fix)
+        self.assertEqual(lab_timeline.covered_until(healed, start), lab.iso(day(5)), "빈 곳을 메운 보정 조각을 보지 못한다")
+        # 같은 시점에서 한 번 더 실험해도 이미 복구된 기간을 다시 싣지 않는다 — 실을 날짜가 없다(빈 조각)
+        again = lab_timeline.main_segment(recovered, {**world, "steps": healed}, day(5), OK)
+        self.assertEqual((again["status"], again["from"], again["to"], again["rows"]), ("ok", lab.iso(day(5)), lab.iso(day(5)), []))
+        later = lab_timeline.main_segment(recovered, {**world, "steps": healed}, day(7), OK)
+        self.assertEqual((later["from"], [row["date"] for row in later["rows"]]), (lab.iso(day(5)), ["2026-01-06", "2026-01-07"]))
+        # 단계 순서와 무관하다 — 보정 조각이 먼저 적혀 있어도, 구간이 겹치거나 한 조각이 다른 조각을 품어도 같다
+        for order in ([fix, marked(day(3), day(4)), marked(day(1), day(2))], [marked(day(1), day(2)), fix, marked(day(3), day(4))],
+                      [marked(day(1), day(5))], [marked(day(1), day(3)), marked(day(2), day(5)), marked(day(2), day(3))]):
+            self.assertEqual(lab_timeline.covered_until(steps(*order), start), lab.iso(day(5)))
+        # 합친 뒤에도 남은 빈 곳이 있으면 그 앞에서 멈춘다. 처음부터 이어지지 않으면 실은 것이 없다
+        self.assertEqual(lab_timeline.covered_until(steps(marked(day(1), day(2)), marked(day(3), day(4)), marked(day(5), day(6))), start), lab.iso(day(2)))
+        self.assertIsNone(lab_timeline.covered_until(steps(marked(day(3), day(4)), fix), start))
 
     def test_what_counts_as_a_marked_segment(self):
         ok = {"status": "ok", "evidence": {"status": "ok", "basis": "x"}}

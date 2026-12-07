@@ -230,7 +230,7 @@ export function WorldTimeline({ steps, ledger, worldNow, stage }: { steps: LabSt
               날짜별 구매 금액(순매출) · <Txt text={fmtStamp(line.from)} /> ~ <Txt text={fmtStamp(line.to)} />
               {line.preview === null ? "" : " · 그 뒤는 미리 본 구간"}
             </p>
-            <p className="text-body-sm text-text-secondary">막대 높이의 기준 — 가장 많이 팔린 날 <Val text={fmtKrw(line.scale)} /></p>
+            <p className="text-body-sm text-text-secondary">막대 높이의 기준 — 그려진 날 가운데 가장 큰 금액 <Val text={fmtKrw(line.scale)} /></p>
           </div>
           <div className="relative pt-lg">
             <div className="relative h-44 rounded-md border border-border bg-surface" aria-hidden="true">

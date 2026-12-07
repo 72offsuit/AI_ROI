@@ -22,7 +22,8 @@
     그 날짜들이 관측 검증을 거쳤는지 기록에 없다. 그런 조각은 실은 것으로 치지 않는다(`verified` · `covered_until`) — 다음
     자동 실험이 근거를 확인한 뒤 같은 날짜를 처음부터 다시 집계한다. 화면도 표식 없는 조각의 값을 그리지 않고, 같은 날짜에 조각이
     둘이면 나중에 확인해 실은 것 하나만 쓴다.
-  - 화면이 더하거나 고르지 않도록 합계 · 가장 큰 값 · 보여 줄 고객을 여기서 정한다(대시보드 DG-3).
+  - 화면이 더하거나 고르지 않도록 합계 · 보여 줄 고객을 여기서 정한다(대시보드 DG-3). 조각마다 가장 큰 날(``revenue_max``)도 싣지만,
+    화면의 막대 높이 기준은 실제로 그려지는 날에서 읽는다 — 조각이 겹쳐 날짜를 내주면 그 조각의 최대값은 차트에 없는 날의 것일 수 있다.
 """
 
 from __future__ import annotations
@@ -140,17 +141,13 @@ def branch_series(events: Any, start: datetime, end: datetime, evidence: Mapping
 def covered_until(steps: list[Mapping[str, Any]], start: str | None = None) -> str | None:
     """지난 자동 실험들이 본선의 날짜별 구매를 **근거를 확인해** 어디까지 실었나 — 없으면 ``None``(``start`` 부터 다시 싣는다).
 
-    확인된 조각(`verified`)이 ``start``(세계의 처음)부터 **끊기지 않고** 이어진 끝을 돌려준다. 표식 없는 옛 조각과 실패한 조각은
-    건너뛴다 — 그 날짜들은 실리지 않은 것이다. 확인된 조각이 앞의 끝보다 뒤에서 시작하면(사이에 확인되지 않은 날이 있다) 거기서
-    멈춘다: 다음 조각은 그 빈 곳부터 지금까지를 한 번에 다시 싣고, 뒤쪽의 이미 확인된 날짜와 겹치는 부분은 화면이 나중 것 하나만 쓴다.
+    확인된 조각(`verified`)의 구간을 **모두 합친 뒤**, ``start``(세계의 처음)부터 끊기지 않고 이어진 끝을 돌려준다. 표식 없는 옛
+    조각과 실패한 조각은 세지 않는다 — 그 날짜들은 실리지 않은 것이다. 단계 순서는 따지지 않는다: 빈 곳을 나중 단계가 메웠으면
+    (보정 조각) 그 뒤의 이미 확인된 구간까지 이어서 센다(PR #383 3차 리뷰 P2 — 전에는 단계 순서대로 보다가 첫 빈 곳에서 멈춰,
+    그 빈 곳을 메운 뒤 조각을 보지 못하고 같은 기간을 실험마다 다시 실었다). 합친 뒤에도 남은 빈 곳이 있으면 그 앞에서 멈춘다:
+    다음 조각은 그 빈 곳부터 지금까지를 한 번에 다시 싣는다.
     """
-    covered = None
-    until = None
-    if isinstance(start, str):
-        try:
-            covered = lab.parse_stamp(start)
-        except Exception:  # noqa: BLE001 — 처음 시각을 읽지 못하면 첫 확인된 조각에서 시작한다
-            covered = None
+    spans: list[tuple[datetime, datetime, str]] = []
     for step in steps:
         if not isinstance(step, Mapping) or step.get("kind") != "explore":
             continue
@@ -158,13 +155,26 @@ def covered_until(steps: list[Mapping[str, Any]], start: str | None = None) -> s
         if not verified(main) or not isinstance(main.get("from"), str) or not isinstance(main.get("to"), str):
             continue
         try:
-            low, high = lab.parse_stamp(main["from"]), lab.parse_stamp(main["to"])
-        except Exception:  # noqa: BLE001
+            spans.append((lab.parse_stamp(main["from"]), lab.parse_stamp(main["to"]), main["to"]))
+        except Exception:  # noqa: BLE001 — 시각을 읽지 못한 조각은 세지 않는다
             continue
-        if covered is not None and low > covered:
-            break
-        if covered is None or high > covered:
-            covered, until = high, main["to"]
+    if not spans:
+        return None
+    covered = None
+    if isinstance(start, str):
+        try:
+            covered = lab.parse_stamp(start)
+        except Exception:  # noqa: BLE001 — 처음 시각을 읽지 못하면 가장 이른 확인된 조각에서 시작한다
+            covered = None
+    if covered is None:
+        covered = min(low for low, _, _ in spans)
+    until = None
+    grew = True
+    while grew:
+        grew = False
+        for low, high, text in spans:
+            if low <= covered < high:
+                covered, until, grew = high, text, True
     return until
 
 

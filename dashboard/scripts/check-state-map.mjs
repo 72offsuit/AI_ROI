@@ -1644,6 +1644,42 @@ ok("timeline: one piece of evidence per date — unmarked old segments are not d
   once(f);
   assert.deepEqual(f.days.map((x) => [x.date, x.revenue, x.kind]), [["2026-01-01", 100, "main"], ["2026-01-02", 50, "main"], ["2026-01-03", 70, "preview"]]);
 
+  // ⑦ 3차 리뷰 P2 — 확인된 [1일, 2일) · [3일, 4일) 사이의 빈 곳은 「이어지지 않음」이다. 그 빈 곳을 [2일, 5일) 보정 조각이 메우면
+  //    네 날짜가 모두 그려지고, 경고는 남지 않는다(단계 순서대로 보면 이미 메워진 빈 곳이 끊김으로 남았다)
+  const hole = [legacy[0], { index: 1, kind: "explore", at: t(2), timeline: { main: marked(t(1), t(2), [day("2026-01-01", 0, 0)], 0) } },
+    { index: 2, kind: "explore", at: t(4), timeline: { main: marked(t(3), t(4), [day("2026-01-03", 0, 0)], 0) } }];
+  const g0 = worldTimeline(hole, null, t(4));
+  assert.deepEqual([dates(g0), g0.gaps], [["2026-01-01", "2026-01-03"], [{ after: t(2), next: t(3) }]], "남아 있는 빈 곳을 적지 않는다");
+  const fixed = [...hole, { index: 3, kind: "explore", at: t(5), timeline: { main: marked(t(2), t(5), [day("2026-01-02", 120), day("2026-01-03", 0, 0), day("2026-01-04", 0, 0)], 120) } }];
+  const g1 = worldTimeline(fixed, null, t(5));
+  once(g1);
+  assert.deepEqual(g1.days.map((x) => [x.date, x.revenue]), [["2026-01-01", 0], ["2026-01-02", 120], ["2026-01-03", 0], ["2026-01-04", 0]]);
+  assert.deepEqual([g1.gaps, g1.unverified, g1.from, g1.to, g1.behind], [[], [], t(1), t(5), false], "메워진 빈 곳을 여전히 「이어지지 않음」으로 적는다");
+  assert.deepEqual(g1.replaced, [{ step: 3, from: t(2), to: t(5) }]);
+  // 단계 순서와 무관하다 — 보정 조각이 기록에서 먼저 나와도 같다. 합친 뒤에도 남은 빈 곳은 여전히 적는다
+  assert.deepEqual(worldTimeline([fixed[0], fixed[3], fixed[1], fixed[2]], null, t(5)).gaps, []);
+  const still = [...hole, { index: 3, kind: "explore", at: t(7), timeline: { main: marked(t(5), t(7), [day("2026-01-05", 5), day("2026-01-06", 6)], 6) } }];
+  assert.deepEqual(worldTimeline(still, null, t(7)).gaps, [{ after: t(2), next: t(3) }, { after: t(4), next: t(5) }]);
+  // 표식 없는 옛 조각이 차지한 기간은 빈 곳이 아니다(값만 그리지 않는다)
+  assert.deepEqual(worldTimeline([legacy[0], hole[1], { index: 2, kind: "explore", at: t(3), timeline: { main: old(t(2), t(3), [day("2026-01-02", 0, 0)], 0) } }, hole[2]], null, t(4)).gaps, []);
+
+  // ⑧ 3차 리뷰 P3 — 막대 높이의 기준은 실제로 그려지는 날의 값에서 온다. 다른 조각에 날짜를 내준 조각의 최대값(900원)이나
+  //    그리지 않는 미리보기 줄의 값(999원)이 축에 남지 않는다
+  const swapped = [legacy[0], { index: 1, kind: "explore", at: t(3), timeline: { main: marked(t(1), t(3), [day("2026-01-01", 10), day("2026-01-02", 900)], 900) } },
+    { index: 2, kind: "explore", at: t(4), timeline: { main: marked(t(2), t(4), [day("2026-01-02", 60), day("2026-01-03", 70)], 70) } }];
+  const h = worldTimeline(swapped, null, t(4));
+  assert.deepEqual([h.days.map((x) => x.revenue), h.scale], [[10, 60, 70], 70], "교체된 날짜의 옛 금액이 차트 최대값에 남는다");
+  assert.equal(f.scale, 100, "그리지 않는 미리보기 줄의 값이 차트 최대값에 든다");
+  assert.equal(a.scale, null, "값이 하나도 그려지지 않는데 기준이 있다");
+  assert.equal(b.scale, 300);
+  assert.equal(worldTimeline([legacy[0], { index: 1, kind: "explore", at: t(3), timeline: { main: marked(t(1), t(3), [day("2026-01-01", 0, 0), day("2026-01-02", null)], 0) } }], null, t(3)).scale, 0, "측정된 0 뿐인 날들의 기준을 결손으로 읽는다");
+  for (const line of [b, c, d, e, f, g1, h]) {
+    const drawn = line.days.filter((x) => x.revenue !== null).map((x) => x.revenue);
+    assert.ok(drawn.includes(line.scale) && drawn.every((v) => v <= line.scale), "막대 높이의 기준이 그려진 날의 값이 아니다");
+  }
+  const lib2 = codeOnly("../src/lib/format/lab-timeline.ts");
+  assert.ok(!lib2.includes("widen(") && !/scale[^;]*revenue_max/.test(lib2), "조각의 최대값을 막대 높이의 기준으로 쓴다");
+
   // 조각을 그릴지의 판독은 한 곳 — 기록 없음 · ok 아님 · 표식 없는 ok 는 모두 사유이고 0 이 아니다
   assert.equal(blockReason({ status: "ok", evidence: { status: "ok" } }), null);
   assert.equal(blockReason({ status: "ok" }), UNVERIFIED_REASON);
