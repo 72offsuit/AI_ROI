@@ -24,7 +24,11 @@ import {
 } from "../src/lib/format/metric.ts";
 import { fmtId, fmtPp, fmtSigned, fmtStamp, outcomeName } from "../src/lib/format/sprint.ts";
 import { strategyGloss } from "../src/lib/format/sprint-strategy.ts";
+import { churnModelTitle, jobActive, jobNotice, restoreConditions, ruleSentence, stepTitle, strategyPlain, strategyTitle } from "../src/lib/format/lab.ts";
+import { resolveFolder, resolvePython } from "../src/lib/lab/paths.ts";
+import { labEnabledFor } from "../src/lib/lab/enabled.ts";
 import { readFileSync } from "node:fs";
+import { NO_ACCEPTED_RECORD, exitAnswer } from "../src/lib/lab/accept.ts";
 
 import {
   abSupplement,
@@ -969,7 +973,214 @@ ok("shell: the current screen is marked by aria-current, weight and tint togethe
   assert.ok(!on[2].includes("font-semibold") && !on[2].includes("bg-surface-selected"), "현재 화면이 아닌 줄이 같은 표시를 쓴다");
   const sidebar = codeOnly("../src/components/Sidebar.tsx");
   assert.ok(sidebar.includes("OBSERVABILITY.map(") && sidebar.includes("SPRINT_ROUTES.map("), "사이드바가 두 화면군을 모두 그리지 않는다");
-  assert.equal((sidebar.match(/<NavLink /g) ?? []).length, 2, "사이드바 줄이 NavLink 를 거치지 않는다");
+  assert.equal((sidebar.match(/<NavLink /g) ?? []).length, 3, "사이드바 줄이 NavLink 를 거치지 않는다");
+});
+
+/* ── Experiment lab (2026-12-06) ────────────────────────────────────────────
+ * The lab is the one part of the dashboard that runs a command. These pin the three things that
+ * could go wrong quietly: a browser value reaching a shell, a missing value drawn as a number, and
+ * a gloss standing in for what the engine recorded. */
+ok("lab words: strategy names follow the deck, the id is always printed, unknown ids are shown as written", () => {
+  assert.equal(strategyPlain("S5"), "AI ④ + 예산 최적화");
+  assert.equal(strategyTitle("S1"), "S1 · 기존 규칙");
+  assert.equal(strategyTitle("RULE"), "RULE · 사용자 규칙");
+  assert.equal(strategyTitle("S9"), "S9");
+  assert.equal(strategyTitle(null), "전략 미표기");
+  for (const v of ["constructor", "__proto__", "", 5, undefined]) assert.equal(strategyPlain(v), null, String(v));
+  assert.equal(churnModelTitle("lstm"), "딥러닝(LSTM) — 이 세계의 과거로 학습");
+  assert.equal(churnModelTitle("something"), "something");
+  assert.equal(churnModelTitle(undefined), null);
+});
+ok("lab words: a custom rule is a sentence only when every value is there — never a half-filled one", () => {
+  const rule = { min_days_since_last_purchase: 14, max_days_since_last_purchase: 60, min_lifetime_order_count: 1, action: "T2" };
+  assert.equal(ruleSentence(rule), "마지막 구매 후 14~60일 · 누적 1회 이상 구매한 고객에게 T2(3,000원 쿠폰)");
+  assert.equal(ruleSentence({ ...rule, action: "T9" }), "마지막 구매 후 14~60일 · 누적 1회 이상 구매한 고객에게 T9");
+  for (const broken of [null, undefined, {}, { ...rule, min_days_since_last_purchase: "14" }, { ...rule, action: 3 }]) {
+    assert.equal(ruleSentence(broken), null);
+  }
+  assert.equal(stepTitle({ index: 2, kind: "advance", applied: { id: "S5" } }), "적용해 진행 — S5 · AI ④ + 예산 최적화");
+  assert.equal(stepTitle({ index: 2, kind: "advance", applied: { id: null } }), "처치 없이 진행");
+  assert.equal(stepTitle({ index: 9, kind: "mystery" }), "알 수 없는 단계 · mystery");
+});
+ok("lab switch: on only where the dashboard listens on this machine, unless the deployment says otherwise", () => {
+  // 설정이 없으면 이 기기에서만 여는 주소일 때만 켠다 — 컨테이너(0.0.0.0)에서 포트를 연 것만으로 엔진 실행 버튼이 열리지 않는다
+  for (const host of [undefined, "", "127.0.0.1", "localhost", "::1", " 127.0.0.1 "]) {
+    assert.equal(labEnabledFor({ AIROI_DASHBOARD_HOST: host }), true, `host=${host}`);
+  }
+  for (const host of ["0.0.0.0", "::", "192.168.0.10", "dashboard.internal"]) {
+    assert.equal(labEnabledFor({ AIROI_DASHBOARD_HOST: host }), false, `host=${host}`);
+  }
+  // 명시한 값이 이긴다 — 0 은 켬, 그 밖의 비어 있지 않은 값은 끔
+  assert.equal(labEnabledFor({ AIROI_DASHBOARD_HOST: "0.0.0.0", AIROI_LAB_DISABLE: "0" }), true);
+  for (const flag of ["1", "true", "yes"]) {
+    assert.equal(labEnabledFor({ AIROI_DASHBOARD_HOST: "127.0.0.1", AIROI_LAB_DISABLE: flag }), false, `flag=${flag}`);
+  }
+  assert.equal(labEnabledFor({ AIROI_DASHBOARD_HOST: "0.0.0.0", AIROI_LAB_DISABLE: " " }), false); // 빈 값은 설정이 아니다
+  const run = codeOnly("../src/lib/lab/run.ts");
+  assert.ok(run.includes("labEnabledFor(process.env)"), "실행기가 같은 판정을 쓰지 않는다");
+});
+ok("lab runner: arguments go to the engine as an argv array — nothing a browser sends reaches a shell", () => {
+  const run = codeOnly("../src/lib/lab/run.ts");
+  assert.ok(run.includes('spawn(python, ["-m", module, ...args]'), "엔진을 argv 배열로 띄우지 않는다");
+  assert.ok(!/shell\s*:\s*true/.test(run) && !/\bexec(?:Sync)?\(/.test(run), "셸을 거쳐 실행한다");
+  assert.ok(run.includes("AIROI_LAB_DISABLE") && run.includes('"application/json"'), "제어 끄기 · 같은 출처 JSON 검사가 없다");
+  for (const rel of ["../src/app/api/lab/worlds/route.ts", "../src/app/api/lab/worlds/[world]/steps/route.ts", "../src/app/api/lab/worlds/[world]/agent/route.ts"]) {
+    const route = codeOnly(rel);
+    assert.ok(route.includes("refuseRequest(request)"), `${rel} 가 요청 검사를 건너뛴다`);
+    assert.ok(!route.includes("child_process"), `${rel} 가 실행기를 거치지 않고 직접 실행한다`);
+  }
+  const steps = codeOnly("../src/app/api/lab/worlds/[world]/steps/route.ts");
+  assert.ok(steps.includes("isWorldId(world)") && steps.includes("const ID = /^[A-Z0-9]{2,6}$/"), "세계 ID · 전략 ID 의 형식 검사가 없다");
+});
+ok("lab runner: exit code 0 is not an acceptance — a world command needs its own accepted record (#380 review 3rd round)", () => {
+  const ID = "0123456789abcdef0123456789abcdef";
+  // 리뷰의 반례 — 창구가 접수 기록 없이 종료 코드 0 으로 먼저 끝났다. 전에는 { ok: true } 였다.
+  for (const record of [null, undefined, "", "ffffffffffffffffffffffffffffffff", 0, {}]) {
+    assert.deepEqual(exitAnswer(0, true, record, ID, ""), { ok: false, status: 500, message: NO_ACCEPTED_RECORD }, `record=${String(record)}`);
+  }
+  assert.ok(NO_ACCEPTED_RECORD.includes("접수 기록을 남기지 않고 끝났습니다"));
+  // 이 명령의 기록이 읽히면 접수다(빨리 끝난 명령 — 끝 상태의 기록이어도 같은 job_id 면 그 명령의 기록이다)
+  assert.deepEqual(exitAnswer(0, true, ID, ID, ""), { ok: true });
+  // 접수 기록을 쓰지 않는 명령(에이전트)은 종료 코드로 답한다
+  assert.deepEqual(exitAnswer(0, false, null, ID, ""), { ok: true });
+  // 0 이 아닌 종료는 그대로 — 거절(2 · 3)은 400, 나머지는 500, 문장은 엔진의 마지막 줄
+  assert.deepEqual(exitAnswer(2, true, ID, ID, "실행하지 않았다: 다른 명령이 돌고 있다"), { ok: false, status: 400, message: "실행하지 않았다: 다른 명령이 돌고 있다" });
+  assert.deepEqual(exitAnswer(3, false, null, ID, "거절"), { ok: false, status: 400, message: "거절" });
+  assert.deepEqual(exitAnswer(1, true, ID, ID, ""), { ok: false, status: 500, message: "엔진이 종료 코드 1 로 끝났습니다" });
+  assert.deepEqual(exitAnswer(null, true, ID, ID, ""), { ok: false, status: 500, message: "엔진이 종료 코드 null 로 끝났습니다" });
+  // 실행기가 종료 분기에서 이 규칙을 쓴다 — 종료 뒤에 접수 기록을 다시 읽어 넘기고, 종료 코드만 보고 성공으로 답하는 줄이 없다
+  const run = codeOnly("../src/lib/lab/run.ts");
+  assert.ok(/const ended = async \(code: number \| null\): Promise<StartResult> => \{[\s\S]*?await loadJob\(worldId\);[\s\S]*?exitAnswer\(code, true, job\.kind === "ok" \? job\.record\.job_id : null, jobId/.test(run),
+    "종료 뒤에 이 명령의 접수 기록을 다시 읽지 않는다");
+  assert.ok(run.includes("void ended(code).then(finish"), "종료 분기가 접수 기록 확인을 거치지 않는다");
+  assert.ok(!/code === 0\s*\?\s*\{ ok: true \}/.test(run), "종료 코드 0 만 보고 성공으로 답한다");
+});
+ok("lab runner: the front desk is what gets started, and environment paths are read from the dashboard folder", () => {
+  const run = codeOnly("../src/lib/lab/run.ts");
+  // 접수 기록을 먼저 쓰는 창구를 띄운다 — 엔진을 바로 띄우면 불러오다 죽은 요청이 「시작됨」으로 돌아가고 기록은 없다
+  assert.ok(run.includes('return start("src.orchestration.lab_launch", args, worldId);'), "엔진을 접수 창구 없이 바로 띄운다");
+  // 「접수됨」은 이 명령의 접수 기록(같은 job_id)이 읽힐 때만 답한다 — 정해진 시간이 지났다고 성공으로 답하지 않는다
+  assert.ok(run.includes("AIROI_LAB_JOB_ID: jobId") && run.includes('job.kind === "ok" && job.record.job_id === jobId'), "접수 기록을 확인하지 않고 접수됐다고 답한다");
+  assert.ok(run.includes("접수 기록이 준비되지 않았습니다"), "접수 기록이 끝내 안 생긴 경우의 사유가 없다");
+  assert.ok(/worldId === null\) \{\s*handles\.timer = setTimeout/.test(run), "접수 기록이 없는 명령(에이전트) 말고도 시간만 보고 답한다");
+  assert.ok(run.includes("resolvePython(process.env.AIROI_PYTHON, process.cwd())") && run.includes("resolveFolder(process.env.AIROI_LAB_MODELS, process.cwd())"),
+    "환경 변수의 상대 경로를 대시보드 폴더 기준으로 풀지 않는다");
+  // 문서의 예: cd dashboard && AIROI_PYTHON=../.venv/bin/python AIROI_LAB_MODELS=../models/RUN npm run dev — 엔진은 저장소 루트에서 돈다
+  assert.equal(resolvePython("../.venv/bin/python", "/repo/dashboard"), "/repo/.venv/bin/python");
+  assert.equal(resolvePython("./py", "/repo/dashboard"), "/repo/dashboard/py");
+  assert.equal(resolvePython("/usr/bin/python3", "/repo/dashboard"), "/usr/bin/python3");
+  for (const bare of ["python3", " python3.12 "]) assert.equal(resolvePython(bare, "/repo/dashboard"), bare.trim()); // 이름만이면 PATH 에 맡긴다
+  for (const unset of [undefined, "", "  "]) assert.equal(resolvePython(unset, "/repo/dashboard"), "python3");
+  assert.equal(resolveFolder("../models/SP-1", "/repo/dashboard"), "/repo/models/SP-1");
+  assert.equal(resolveFolder("/data/models/SP-1", "/repo/dashboard"), "/data/models/SP-1");
+  for (const unset of [undefined, "", "  "]) assert.equal(resolveFolder(unset, "/repo/dashboard"), null);
+});
+ok("lab job: a request that was accepted always has something to show — waiting, refused, or failed with how far it got", () => {
+  assert.equal(jobNotice(null), null);
+  assert.equal(jobNotice({ status: "done" }), null);
+  assert.equal(jobActive({ status: "starting" }) && jobActive({ status: "running" }), true);
+  for (const idle of [null, undefined, { status: "done" }, { status: "failed" }, { status: "refused" }, {}]) assert.equal(jobActive(idle), false);
+
+  const starting = jobNotice({ status: "starting", command: "create" });
+  assert.equal(starting.tone, "starting");
+  assert.match(starting.title, /시작 대기/);
+  assert.ok(starting.lines.some((l) => l.includes("AIROI_PYTHON")), "오래 대기할 때 볼 곳을 말하지 않는다");
+
+  // 거절은 실패가 아니다 — 아무것도 실행되지 않았다
+  const refused = jobNotice({ status: "refused", error: "비교 기간은 7 ~ 180 일 사이로 고른다" });
+  assert.equal(refused.tone, "refused");
+  assert.equal(refused.lines[0], "비교 기간은 7 ~ 180 일 사이로 고른다");
+
+  // 일정이 앞 구간을 남기고 실패 — 「그대로」라고 말하지 않고 끝난 구간 · 시각 · 멈춘 자리를 말한다
+  const schedule = jobNotice({
+    status: "failed", command: "schedule", error: "RuntimeError: 시험",
+    progress: { kind: "schedule", total: 3, completed: 1, completed_until: "2025-12-09T00:00:00+09:00", steps_recorded: [2], current: { number: 2, days: 60, strategy: "S1" } },
+  });
+  assert.equal(schedule.lines[0], "RuntimeError: 시험");
+  assert.ok(schedule.lines.includes("일정 3구간 중 1구간까지는 끝나 단계로 남았습니다 — 세계의 시각은 2025-12-09 입니다."), schedule.lines.join(" | "));
+  assert.ok(schedule.lines.includes("2번째 구간(60일 · S1 · 기존 규칙)에서 멈췄습니다. 그 뒤 구간은 실행되지 않았습니다."), schedule.lines.join(" | "));
+  assert.ok(!schedule.lines.join(" ").includes("그대로"), "앞 구간이 기록됐는데 그대로라고 말한다");
+  const none = jobNotice({ status: "failed", progress: { kind: "schedule", total: 2, completed: 0, current: { number: 1, days: 30, strategy: null } } });
+  assert.ok(none.lines.includes("일정 2구간 중 끝난 구간이 없습니다 — 단계는 늘지 않았습니다."));
+  assert.ok(none.lines.some((l) => l.startsWith("1번째 구간(30일 · 처치 없이)")));
+
+  // 비교가 도중에 실패 — 기록에 남지 않았고, 이번 시도의 분기를 지웠고, 같은 조건으로 다시 할 수 있다
+  const compare = jobNotice({
+    status: "failed", command: "compare", error: "RuntimeError: 시험",
+    progress: { kind: "compare", strategies: ["S0", "S1", "S5"], done: ["S0"], current: "S1", recorded: false, cleanup: { removed: 2, not_removed: [] } },
+  });
+  assert.ok(compare.lines.includes("끝난 전략: S0 · 멈춘 자리: S1"));
+  assert.ok(compare.lines.includes("이번 시도가 만든 분기 2개는 지웠습니다."));
+  assert.ok(compare.lines.includes("같은 조건으로 다시 실행할 수 있습니다."));
+  const early = jobNotice({ status: "failed", progress: { kind: "compare", done: [], current: null, recorded: false, cleanup: { removed: 0, not_removed: [] } } });
+  assert.ok(early.lines.includes("끝난 전략: 없음 · 멈춘 자리: 전략을 가르기 전(예측 준비)"));
+  assert.ok(early.lines.includes("분기를 만들기 전에 멈췄습니다 — 지울 것이 없습니다."));
+  // 기록에 없는 것은 지어내지 않는다
+  const bare = jobNotice({ status: "failed" });
+  assert.deepEqual(bare.lines, ["사유가 기록되지 않았습니다", "이 명령은 단계로 남지 않았습니다. 조건을 바꿔 다시 실행할 수 있습니다."]);
+
+  const views = codeOnly("../src/components/lab/views.tsx");
+  assert.ok(views.includes("const notice = jobNotice(job);"), "진행 배너가 같은 문구 함수를 쓰지 않는다");
+  assert.ok(!views.includes("실패 전 상태 그대로"), "실패 배너가 기록을 보지 않고 「그대로」라고 말한다");
+  const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
+  assert.ok(page.includes('if (jobLoad.kind !== "ok") notFound();') && page.includes("<JobBanner job={pending} />"), "세계 기록이 아직 없을 때 접수 기록을 보이지 않는다");
+  assert.ok(page.includes("const running = jobActive(job) || world.status"), "시작 대기 중에는 화면을 다시 읽지 않는다");
+});
+ok("lab conditions: 「이걸로 진행」 runs with the comparison's own conditions, read back from its record", () => {
+  // 리뷰의 반례 — LSTM · 35,000원 · T2 · 사용자 규칙(18~54일 / 1회 / T2). 전에는 저장 모델 · C_rule · 전체 처치 · 기본 규칙으로 돌아갔다
+  const rule = { min_days_since_last_purchase: 18, max_days_since_last_purchase: 54, min_lifetime_order_count: 1, action: "T2" };
+  const step = {
+    index: 3, kind: "compare", at: "2025-11-09T00:00:00+09:00", days: 30,
+    conditions: { strategies: ["S0", "RULE"], arms: ["T2"], rule, churn_model: "lstm", budget: { mode: "explicit", krw: 35000, planning_krw: 35000 } },
+  };
+  const same = restoreConditions(step, "2025-11-09T00:00:00+09:00");
+  assert.deepEqual(
+    { i: same.stepIndex, d: same.days, b: same.budgetKrw, a: same.arms, m: same.churnModel, r: same.rule, moved: same.moved },
+    { i: 3, d: 30, b: 35000, a: ["T2"], m: "lstm", r: { lo: 18, hi: 54, orders: 1, action: "T2" }, moved: null },
+  );
+  assert.ok(same.lines.some((l) => l.includes("딥러닝(LSTM)")) && same.lines.some((l) => l.includes("직접 입력")) && same.lines.some((l) => l.includes("18~54일")));
+  // 비교 뒤로 세계가 진행됐으면 그 사실을 말한다 — 예전 카드는 지금의 세계에 적용된다
+  const later = restoreConditions(step, "2026-01-08T00:00:00+09:00");
+  assert.match(later.moved, /2025-11-09 시점의 것이고, 세계는 그 뒤 2026-01-08 까지 진행됐습니다/);
+  assert.match(later.moved, /지금 시점의 예측으로 다시 정하므로/);
+  // 예산이 기존 규칙의 비용이었으면 금액을 옮기지 않는다(진행하는 시점에 다시 계산된다)
+  const cRule = restoreConditions({ ...step, conditions: { ...step.conditions, rule: null, budget: { mode: "c_rule", krw: null, planning_krw: 5553900 } } }, step.at);
+  assert.equal(cRule.budgetKrw, null);
+  assert.equal(cRule.rule, null);
+  assert.ok(cRule.lines.some((l) => l.includes("진행하는 시점에 다시 계산")) && cRule.lines.includes("사용자 규칙 — 쓰지 않음"));
+  // 비교 단계가 아니거나 조건 기록이 없으면 불러올 것이 없다 — 기본값으로 채워 「불러왔다」고 하지 않는다
+  for (const none of [null, undefined, { index: 1, kind: "advance", conditions: step.conditions }, { index: 1, kind: "compare" }]) {
+    assert.equal(restoreConditions(none, step.at), null);
+  }
+  const views = codeOnly("../src/components/lab/views.tsx");
+  assert.ok(views.includes("&from=${step.index}#next"), "「이걸로 진행」 링크가 어느 비교에서 왔는지 싣지 않는다");
+  const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
+  assert.ok(page.includes("restoreConditions(steps.find((s) => s.index === index), worldNow)"), "조건을 단계 기록에서 다시 읽지 않는다");
+  const controls = codeOnly("../src/components/lab/controls.tsx");
+  assert.ok(controls.includes("restored.lines.map(") && controls.includes("restored.moved === null ? null"), "불러온 조건 · 시점 차이를 제출 전에 보이지 않는다");
+});
+ok("lab compare: the two experiments' churn models are a condition row, and each row's shown value and compared value are one entry", () => {
+  const page = codeOnly("../src/app/(lab)/lab/compare/page.tsx");
+  for (const label of ["이탈 예측 모델", "모델 버전", "모델을 학습한 기록"]) assert.ok(page.includes(`label: "${label}"`), `나란히 보기에 「${label}」 줄이 없다`);
+  assert.ok(page.includes("s.step.models?.trained_run"), "모델의 학습 기록을 그 단계가 실제로 불러온 묶음에서 읽지 않는다");
+  assert.ok(page.includes("s.step.prediction?.churn?.model ?? s.step.conditions?.churn_model"), "모델을 예측 기록에서 읽지 않는다");
+  assert.ok(page.includes("conditions.map(({ label, cell, key })") && !page.includes("function conditionKey("), "조건 줄과 「같은가」의 값이 따로 놓여 있다");
+});
+ok("lab screens: a value is drawn only when its status is ok, and no missing value becomes a number", () => {
+  const views = codeOnly("../src/components/lab/views.tsx");
+  assert.ok(views.includes('m.status === "ok" && isNum(m.value) ? m.value : null'), "값의 status 를 보지 않고 그린다");
+  for (const rel of ["../src/components/lab/views.tsx", "../src/components/lab/controls.tsx", "../src/app/(lab)/lab/page.tsx", "../src/app/(lab)/lab/[world]/page.tsx", "../src/app/(lab)/lab/compare/page.tsx", "../src/lib/artifacts/lab.ts"]) {
+    const code = codeOnly(rel);
+    assert.ok(!/\?\?\s*0\b|\|\|\s*0\b|\bNumber\(|parseFloat\(|toFixed\(|toLocaleString\(/.test(code), `${rel} 에 0 채우기 · 화면 계산 패턴이 있다`);
+  }
+  assert.ok(views.includes("탐색 실행") && views.includes("봉인한 최종 평가"), "탐색 실행 고지가 화면 머리에 없다");
+  const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
+  assert.ok(page.includes("[...steps].reverse()"), "단계 순서를 기록의 순서에서 뒤집는 것 말고 다르게 바꾼다");
+});
+ok("lab reader: only plain world ids are opened, through the artifact whitelist", () => {
+  const reader = codeOnly("../src/lib/artifacts/lab.ts");
+  assert.ok(reader.includes("resolveArtifactPath(") && reader.includes("/^[A-Za-z0-9-]{1,64}$/"), "세계 기록을 화이트리스트 · ID 검사 없이 읽는다");
+  assert.ok(!reader.includes("data/"), "화면이 시뮬레이터 출력 폴더를 읽는다");
 });
 
 console.log(`\n${passed} assertions passed.`);

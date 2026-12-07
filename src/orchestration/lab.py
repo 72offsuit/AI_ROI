@@ -1,0 +1,828 @@
+"""실험실(Lab) 엔진 — 세계를 만들고, 기간을 진행하고, 전략을 분기해 비교하는 **탐색 실행** (리드 결정 2026-12-06).
+
+    python -m src.orchestration.lab create  --customers 2000 --seed 7 --warmup-days 312 [--name 이름]
+    python -m src.orchestration.lab compare --world W-… --strategies S0,S1,S5 [--days 42] [--budget-krw 금액]
+                                            [--arms T1,T2,T3,T4] [--rule-min-days 28 --rule-max-days 90
+                                             --rule-min-orders 2 --rule-action T3]
+    python -m src.orchestration.lab advance --world W-… --days 30 [--strategy S5 …같은 조건 인자]
+    python -m src.orchestration.lab schedule --world W-… --steps "30:,60:S1,60:S5"   # 구간을 차례로
+
+무엇인가 — 실행 루프(`run_sprint`)는 "과거 312일 → 실험 42일 → 일곱 전략 42일"을 한 번에 끝까지 돌리는 **정해진 한 편**이다.
+이 모듈은 같은 조각을 **단계로 쪼개** 사람이 고르게 한다: 몇 명을, 며칠 동안 만들지(`create`) · 지금 시점에서 어떤 전략들을
+어떤 예산 · 규칙으로 견줄지(`compare` — 같은 시점에서 갈라 본 뒤 본선은 그대로 둔다) · 그중 무엇을 실제로 적용해 시간을
+보낼지(`advance`). 단계마다 기록이 `results/lab/<world_id>/world.json` 에 쌓여, 실험 이력을 다시 열고 서로 견줄 수 있다.
+
+지키는 것
+  - 시뮬레이터는 공개 계약(`docs/simulator_api.md` — init · advance · snapshot · restore · apply_treatment · metrics ·
+    save_state · load_state · exchange_bundle)만 부른다. 생성 설정(`config_path`)은 넘기지 않는다 — 고객의 성향은 시뮬레이터가
+    정하고 이 모듈은 인원 · seed · 기간만 고른다. 숨김 영역 · 정답지는 읽지 않는다.
+  - 예측 · 전략은 의사결정 모듈을 그대로 부른다(`run_sprint.decision_fn` · `call_plan`). 모델은 저장된 묶음을 **불러와 쓰기만**
+    한다(다시 학습하지 않는다). 전략 S0~S6 의 정의는 바꾸지 않는다 — 사용자 규칙은 별도 ID `RULE` 이고, S1 의 규칙 값을
+    이 호출 동안만 바꿔 같은 플래너로 고른다(`override_attr`).
+  - **봉인된 평가와 섞지 않는다.** 결과는 `results/lab/` 아래에만 쓰고(`results/sprint-v0/` 를 건드리지 않는다), 최종 평가 ·
+    재평가에 쓴 seed(``RESERVED_SEEDS``)로는 세계를 만들지 않는다 — 같은 세계를 조건을 바꿔 가며 다시 여는 길이 되기 때문이다
+    (DR-226 HOLD-002).
+  - 수치의 뜻이 정식 실행과 다르다는 것을 기록에 적는다: 이익 · 매출 · 마케팅비는 `sim.metrics` 의 **세계 전체 · 창
+    [T, T+일수)** 값이고(정식 실행은 Eligible 모집단의 측정 계층 재계산 + 구간 추정), 한 번의 실행이다. 방향을 보는 용도다.
+  - 값이 없으면 없다고 적는다(`status` · `reason`). 0 으로 채우지 않는다.
+
+한 프로세스에 활성 세계는 하나다(공개 계약). 명령 하나가 프로세스 하나이고, 단계 사이의 세계는 `save_state` / `load_state`
+로 잇는다. 분기는 한 명령 안에서 `snapshot` → `restore`(빈 루트) → `apply_treatment` → `advance` 로 만든다.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import secrets
+import shutil
+import sys
+import time
+import traceback
+from collections import Counter
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Mapping
+
+from src.measurement import contracts as mc
+from src.orchestration import lab_launch
+from src.orchestration import run_sprint as rs
+from src.simulator import api as sim
+
+LAB = lab_launch.LAB
+REPO_ROOT = rs.REPO_ROOT
+KST = rs.KST
+
+#: 최종 평가(DR-226) · 새 세계 재평가(DR-274)에 쓴 seed. 실험실에서 이 세계를 다시 만들지 않는다.
+RESERVED_SEEDS: frozenset[int] = frozenset({20260910, 20260911})
+STRATEGY_IDS: tuple[str, ...] = (*rs.STRATEGIES, "RULE")
+ARMS: tuple[str, ...] = ("T1", "T2", "T3", "T4")
+#: 이탈 예측에 쓸 모델. hist_gb = 저장 묶음의 모델(개발 세계에서 학습 · 고정), lstm = 이 세계의 과거로 그 자리에서 학습(`lab_dl`).
+CHURN_MODELS: tuple[str, ...] = ("hist_gb", "lstm")
+MAX_CUSTOMERS = 20000          # 화면에서 기다릴 수 있는 크기. 5만 명 정식 실행은 run_sprint 의 일이다.
+MAX_STEP_DAYS = 180
+MAX_SCHEDULE_STEPS = 12
+PROFILE = "reference"
+MEASURE_NOTE = ("탐색 실행 — 이익 · 매출 · 마케팅비는 sim.metrics 의 세계 전체 · 창 [T, T+일수) 값이다. "
+                "정식 실행(run_sprint)의 Eligible 모집단 측정 · 95% 구간과 정의가 다르고, 한 번의 실행이다.")
+
+
+class LabError(Exception):
+    """입력이나 상태가 맞지 않아 실행하지 않는다 — 사유를 그대로 화면에 보인다."""
+
+
+def results_root() -> Path:
+    """기록 폴더 — 접수 창구(`lab_launch`)와 같은 함수다(정의가 두 벌이면 접수 기록과 엔진 기록이 다른 곳에 쌓인다)."""
+    return lab_launch.results_root()
+
+
+def data_root() -> Path:
+    return Path(os.environ.get("AIROI_LAB_DATA") or REPO_ROOT / "data" / "lab")
+
+
+def default_models() -> Path | None:
+    value = os.environ.get("AIROI_LAB_MODELS")
+    return Path(value) if value else None
+
+
+def now_iso() -> str:
+    return datetime.now(KST).isoformat(timespec="seconds")
+
+
+def iso(stamp: Any) -> str | None:
+    return stamp.isoformat() if isinstance(stamp, datetime) else None
+
+
+def parse_stamp(text: str) -> datetime:
+    """기록의 시각 문자열 → 시간대가 있는 datetime. 저장소 규칙대로 `timeparse` 를 거친다(3.10 의 `Z` 접미사)."""
+    from src.measurement.timeparse import parse_datetime
+
+    return parse_datetime(text)
+
+
+# ── 기록 ───────────────────────────────────────────────────────────────────
+def world_dir(world_id: str) -> Path:
+    if not world_id or any(ch not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-" for ch in world_id):
+        raise LabError(f"세계 ID 형식이 아니다: {world_id!r}")
+    return results_root() / world_id
+
+
+def write_json(path: Path, body: Mapping[str, Any]) -> None:
+    """같은 폴더의 임시 파일에 쓰고 바꿔치기한다 — 화면이 반쯤 쓴 파일을 읽지 않게."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(rs.to_jsonable(body), ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def read_world(world_id: str) -> dict[str, Any]:
+    path = world_dir(world_id) / "world.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as error:
+        raise LabError(f"세계 기록이 없다: {world_id}") from error
+
+
+class Job:
+    """한 명령의 진행 기록 `job.json` — 화면이 이것을 읽어 지금 무엇을 하는지 보인다.
+
+    화면에서 띄운 명령은 접수 창구(`lab_launch`)가 먼저 ``status: "starting"`` 기록을 써 둔다. 여기서는 그 기록을 이어받아
+    ``running`` 으로 바꾼다(접수 시각은 남긴다). 창구 없이 명령줄에서 바로 돌려도 똑같이 동작한다.
+    """
+
+    def __init__(self, world_id: str, command: str, args: Mapping[str, Any]) -> None:
+        self.world_id = world_id
+        self.path = world_dir(world_id) / "job.json"
+        #: 실제 일을 시작했는가 — 그 전에 조건이 맞지 않아 멈추면 「거절」이고(아무것도 하지 않았다), 그 뒤면 「실패」다.
+        self.working = False
+        launcher = _launcher_pid()
+        given = os.environ.get(lab_launch.JOB_ID_ENV)
+
+        def begin(accepted: Any) -> None:
+            self.body: dict[str, Any] = {
+                "lab": LAB, "world_id": world_id, "job_id": self.job_id, "command": command, "args": dict(args), "pid": os.getpid(),
+                "status": "running", "accepted_at": accepted, "started_at": now_iso(), "updated_at": now_iso(), "stage": "시작",
+                "log": [], "error": None, "progress": None,
+            }
+            self._t0 = time.time()
+            write_json(self.path, self.body)
+
+        if launcher is not None:
+            # 창구가 접수 슬롯을 잡고 접수 기록을 써 뒀다. 슬롯과 그 기록이 **이 명령의 것**일 때만 이어받는다(식별자 대조).
+            # 확인 → 슬롯에 이 엔진의 PID 잇기 → 첫 기록 쓰기를 회수와 같은 보호 구간 안에서 한 번에 한다(`lab_launch.hand_over`).
+            # 그 사이 창구가 죽어 다른 명령이 슬롯을 회수했다면 여기서 아무것도 쓰지 않고 멈춘다(PR #380 리뷰 4차 P2).
+            if not lab_launch.valid_job_id(given):
+                raise LabError("접수 기록이 이 명령의 것이 아니다 — 이 세계에 다른 명령이 접수됐다")
+            self.job_id, self._owns_slot = given, False
+            refused = lab_launch.hand_over(world_id, given, os.getpid(), lambda previous: begin(previous.get("accepted_at")))
+            if refused is not None:
+                raise LabError(refused)
+        else:
+            # 창구 없이 바로 부른 경우(명령줄 · 시험) — 같은 슬롯을 여기서 잡는다. 끝낼 때 놓는다.
+            self.job_id = lab_launch.new_job_id()
+            busy = lab_launch.acquire_slot(world_id, self.job_id, command)
+            if busy is not None:
+                raise LabError(busy)
+            self._owns_slot = True
+            begin(None)
+
+    def stage(self, message: str) -> None:
+        self.working = True
+        self.body["stage"] = message
+        self.body["updated_at"] = now_iso()
+        self.body["log"].append({"t": round(time.time() - self._t0, 1), "message": message})
+        write_json(self.path, self.body)
+        print(f"[{time.time() - self._t0:6.1f}s] {message}", flush=True)
+
+    def progress(self, **fields: Any) -> None:
+        """어디까지 끝났고 지금 무엇을 하는지 — 실패했을 때 「무엇이 기록에 남았고 어디서 멈췄나」를 화면이 말할 수 있게 한다."""
+        self.body["progress"] = {**(self.body.get("progress") or {}), **fields}
+        self.body["updated_at"] = now_iso()
+        write_json(self.path, self.body)
+
+    def finish(self, status: str, error: str | None = None) -> None:
+        try:
+            self.body.update(status=status, error=error, updated_at=now_iso(), seconds=round(time.time() - self._t0, 1))
+            write_json(self.path, self.body)
+        finally:
+            if self._owns_slot:
+                lab_launch.release_slot(self.world_id, self.job_id)
+                self._owns_slot = False
+
+    def fail(self, error: BaseException) -> None:
+        """예외로 끝난 명령을 닫는다 — 일을 시작하기 전에 조건이 맞지 않아 멈춘 것은 ``refused``, 그 밖은 ``failed``."""
+        refused = isinstance(error, LabError) and not self.working
+        self.finish("refused" if refused else "failed", failure_reason(error))
+
+
+def failure_reason(error: BaseException) -> str:
+    """진행 기록에 남길 실패 사유. 조건이 맞지 않아 멈춘 것(`LabError`)은 그 문장 그대로, 그 밖의 예외는 종류를 앞에 붙인다."""
+    return str(error) if isinstance(error, LabError) else f"{type(error).__name__}: {error}"
+
+
+def _launcher_pid() -> int | None:
+    try:
+        return int(os.environ.get(lab_launch.LAUNCH_PID_ENV) or "")
+    except ValueError:
+        return None
+
+
+# ── 분기 폴더 ───────────────────────────────────────────────────────────────
+def new_attempt() -> str:
+    """비교 한 번의 시도 이름 — 분기 폴더가 시도마다 새로 생기게 한다."""
+    return f"{datetime.now(KST):%Y%m%d%H%M%S}-{secrets.token_hex(2)}"
+
+
+def branch_root(world_id: str, index: int, attempt: str, strategy: str) -> Path:
+    """비교 단계의 전략 하나가 쓰는 시뮬레이터 출력 폴더 — **시도마다 다르다**(PR #380 리뷰 P2).
+
+    공개 계약의 ``restore`` 는 비어 있는 새 폴더를 요구한다. 폴더 이름이 단계 번호 · 전략뿐이면, 비교가 도중에 실패했을 때
+    (단계 번호가 늘지 않는다) 같은 조건으로 다시 실행한 비교가 앞 시도가 남긴 폴더에 걸려 또 실패한다.
+    """
+    return data_root() / world_id / "raw" / f"step{index:02d}-{attempt}-{strategy}"
+
+
+def remove_branches(world_id: str, roots: list[Path]) -> dict[str, Any]:
+    """실패한 시도가 만든 분기 폴더를 지운다. 이 세계의 ``raw/step…`` 아래가 아니면 손대지 않는다. 못 지운 것은 사유를 남긴다."""
+    base = (data_root() / world_id / "raw").resolve()
+    removed, kept = 0, []
+    for root in roots:
+        try:
+            target = root.resolve()
+            if target.parent != base or not target.name.startswith("step"):
+                kept.append({"path": str(root), "reason": "이 세계의 분기 폴더가 아니다"})
+                continue
+            if target.exists():
+                shutil.rmtree(target)
+                removed += 1
+        except OSError as error:
+            kept.append({"path": str(root), "reason": f"{type(error).__name__}: {error}"})
+    return {"removed": removed, "not_removed": kept}
+
+
+# ── 값 꺼내기 ───────────────────────────────────────────────────────────────
+def metric_record(metrics: Mapping[str, Any] | None, key: str) -> dict[str, Any]:
+    """`sim.metrics` 한 칸 → `{status, value, reason}`. ok 가 아니면 값은 None 이다."""
+    metric = (metrics or {}).get(key)
+    if metric is None:
+        return {"status": "not_run", "value": None, "reason": f"sim.metrics 에 {key} 가 없다"}
+    body = mc.metric_to_json(metric)
+    ok = body.get("status") == "ok"
+    return {"status": body.get("status"), "value": body.get("value") if ok else None,
+            "reason": None if ok else (body.get("reason_detail") or body.get("reason_code") or "값 없음")}
+
+
+def window_metrics(start: datetime, end: datetime) -> tuple[dict[str, Any], Mapping[str, Any] | None]:
+    try:
+        raw = sim.metrics(start, end)
+    except Exception as error:  # noqa: BLE001 — 지표를 못 받아도 단계 기록은 남긴다
+        reason = f"{type(error).__name__}: {error}"
+        return {key: {"status": "not_run", "value": None, "reason": reason}
+                for key in ("revenue", "contribution_profit", "marketing_cost", "events_total")}, None
+    out = {key: metric_record(raw, key) for key in ("revenue", "contribution_profit", "marketing_cost", "events_total")}
+    out["events_by_type"] = {key.split(".", 1)[1]: metric_record(raw, key)["value"]
+                             for key in sorted(raw) if key.startswith("events.")}
+    return out, raw
+
+
+def ok_value(record: Mapping[str, Any] | None) -> float | None:
+    if not record or record.get("status") != "ok" or record.get("value") is None:
+        return None
+    return float(record["value"])
+
+
+# ── 조건 ───────────────────────────────────────────────────────────────────
+def parse_conditions(args: argparse.Namespace, *, single: bool) -> dict[str, Any]:
+    """명령 인자 → 실험 조건. 틀린 값은 여기서 멈춘다(조용히 고쳐 쓰지 않는다)."""
+    raw = [args.strategy] if single else [s for s in (args.strategies or "").split(",") if s]
+    strategies = list(dict.fromkeys(s.strip() for s in raw if s))
+    unknown = [s for s in strategies if s not in STRATEGY_IDS]
+    if unknown:
+        raise LabError(f"알 수 없는 전략: {unknown} (고를 수 있는 것: {', '.join(STRATEGY_IDS)})")
+    if not single and len(strategies) < 2:
+        raise LabError("비교하려면 전략을 둘 이상 고른다")
+    arms = [a.strip() for a in (args.arms or ",".join(ARMS)).split(",") if a.strip()]
+    if not arms or any(a not in ARMS for a in arms):
+        raise LabError(f"처치는 {', '.join(ARMS)} 중에서 고른다: {arms}")
+    budget = args.budget_krw
+    if budget is not None and budget <= 0:
+        raise LabError("예산은 0 보다 커야 한다")
+    rule = None
+    if "RULE" in strategies:
+        rule = {"min_days_since_last_purchase": args.rule_min_days, "max_days_since_last_purchase": args.rule_max_days,
+                "min_lifetime_order_count": args.rule_min_orders, "action": args.rule_action}
+        if not (0 <= rule["min_days_since_last_purchase"] <= rule["max_days_since_last_purchase"]):
+            raise LabError("사용자 규칙의 미구매 일수 범위가 맞지 않는다(최소 ≤ 최대)")
+        if rule["min_lifetime_order_count"] < 0 or rule["action"] not in ARMS:
+            raise LabError("사용자 규칙의 구매 횟수 · 처치 값이 맞지 않는다")
+    churn_model = getattr(args, "churn_model", None) or "hist_gb"
+    if churn_model not in CHURN_MODELS:
+        raise LabError(f"이탈 예측 모델은 {', '.join(CHURN_MODELS)} 중에서 고른다: {churn_model!r}")
+    return {"strategies": strategies, "arms": arms, "rule": rule, "churn_model": churn_model,
+            "budget": {"mode": "explicit" if budget is not None else "c_rule", "krw": budget}}
+
+
+# ── 세계 잇기 · 예측 ─────────────────────────────────────────────────────────
+def resume(world: Mapping[str, Any]) -> tuple[Path, datetime]:
+    """저장된 상태를 본선 루트에 이어 붙인다. 본선 루트의 마지막 실행이 그 상태에서 끝났어야 한다(공개 계약)."""
+    state = world["state"]
+    main_root = Path(state["main_root"])
+    sim.load_state(state["state_id"], main_root)
+    return main_root, parse_stamp(world["timeline"]["now"])
+
+
+def load_models(world: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    path = (world.get("models") or {}).get("path")
+    if not path:
+        raise LabError("이 세계에 쓸 저장 모델이 정해지지 않았다(--models 또는 AIROI_LAB_MODELS)")
+    try:
+        loaded, manifest = rs.load_saved_models(Path(path))
+    except rs.ModelLoadError as error:
+        raise LabError(f"저장 모델을 불러오지 못했다: {error}") from error
+    return loaded, manifest
+
+
+def predict(events: Any, at: datetime, loaded: Mapping[str, Any], history_metrics: Mapping[str, Any] | None,
+            arms: list[str], lstm: Mapping[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any], Any]:
+    """`at` 시점의 고객별 점수와 그 요약. 점수가 없으면 그 키를 빼고 사유를 남긴다(run_sprint 의 scores_t2 와 같은 순서)."""
+    X = rs.decision_fn("build_feature_table")(events, at)
+    scores: dict[str, Any] = {}
+    missing: dict[str, str] = {}
+    if "churn" in loaded:
+        scores["churn_p"] = rs.decision_fn("predict_churn_proba")(loaded["churn"][0], X)
+    else:
+        missing["churn_p"] = "저장 묶음에 이탈 모델이 없다"
+    if "uplift" in loaded:
+        cate = rs.decision_fn("predict_cate")(loaded["uplift"][0], X)
+        scores["cate"] = cate[[a for a in cate.columns if a in arms]]
+    else:
+        missing["cate"] = "저장 묶음에 Uplift 모델이 없다"
+    if "clv_12m" in loaded:
+        scores["clv"] = rs.decision_fn("predict_lifetime")(loaded["clv_12m"][0], events, at, customers=X.index)
+    else:
+        missing["clv"] = "저장 묶음에 12개월 CLV 모델이 없다"
+    eligible_counts: dict[str, Any] = {}
+    try:
+        judged = rs.eligibility(events, at, X.index, rs.customer_signups(at))
+        scores.update(rs.s1_inputs(events, at, X.index, judged["flags"]))
+        eligible_counts = judged["counts"]
+    except rs.NotRun as reason:
+        for key in ("days_since_last_purchase", "lifetime_order_count", "eligible"):
+            missing[key] = f"Eligible 을 판정하지 못했다 — {reason}"
+    rate, basis = rs.margin_rate_basis(history_metrics)
+    if rate is not None:
+        scores["margin_rate"] = rate
+    else:
+        missing["margin_rate"] = basis.get("reason", "기여이익률 근거 없음")
+
+    summary: dict[str, Any] = {"index_time": iso(at), "n_scored": int(len(X)), "eligible": eligible_counts,
+                               "scores_available": sorted(scores), "scores_missing": missing,
+                               "margin_rate": {"value": rate, "source": basis.get("source")}}
+    dl_info = None
+    if lstm is not None:
+        # 딥러닝을 골랐으면 그 확률로 바꾼다. 못 돌리면 멈춘다 — 저장 모델로 조용히 대신하지 않는다.
+        from src.orchestration.lab_dl import lstm_churn_scores
+
+        try:
+            scored, dl_info = lstm_churn_scores(events, at, seed=lstm["seed"], observation=lstm["observation"])
+        except rs.NotRun as reason:
+            raise LabError(f"딥러닝(LSTM) 이탈 예측을 돌리지 못했다 — {reason}") from reason
+        scores["churn_p"] = scored.reindex(X.index)
+    if "churn_p" in scores:
+        p = scores["churn_p"].astype(float)
+        edges = [i / 10 for i in range(11)]
+        counts = [int(((p >= lo) & ((p < hi) if hi < 1 else (p <= hi))).sum()) for lo, hi in zip(edges, edges[1:])]
+        # 「위험 고객」의 임계는 저장 모델에 딸린 값이다. 딥러닝 확률에는 그 임계가 없으므로 세지 않는다(다른 모델의 임계를 빌리지 않는다).
+        threshold = None if dl_info is not None else rs.deployed_threshold(loaded["churn"][0]).get("value")
+        summary["churn"] = {
+            "mean": float(p.mean()) if p.notna().any() else None, "histogram": {"edges": edges, "counts": counts},
+            "threshold": threshold,
+            "n_at_risk": None if threshold is None else int((p >= threshold).sum()),
+            "model": "lstm" if dl_info is not None else "hist_gb",
+            "model_version": (dl_info or {}).get("model") if dl_info is not None else (loaded["churn"][1] or {}).get("model_version"),
+            "n_missing": int(p.isna().sum()),
+            "training": dl_info,
+        }
+    if "churn_p" in scores and "cate" in scores:
+        try:
+            uplift = rs.decision_fn("uplift_score")(scores["cate"])
+            summary["quadrants"] = rs.decision_fn("quadrant_summary")(uplift, scores["churn_p"])
+        except Exception as error:  # noqa: BLE001 — 요약은 보조다. 못 내면 사유만 남긴다
+            summary["quadrants"] = {"status": "not_run", "reason": f"{type(error).__name__}: {error}"}
+    if "clv" in scores:
+        clv = scores["clv"].astype(float)
+        summary["clv"] = {"median": float(clv.median()) if clv.notna().any() else None,
+                          "n_missing": int(clv.isna().sum())}
+    return scores, summary, X
+
+
+def plan_for(strategy: str, scores: Mapping[str, Any], budget: float | None, costs: Mapping[str, float],
+             rule: Mapping[str, Any] | None) -> dict[str, str]:
+    """전략 하나의 배정. S0 은 무처치, S1 은 상한 없이(그 비용이 C_rule), 나머지는 같은 예산 안에서."""
+    if strategy == "S0":
+        return {}
+    if strategy == rs.BASELINE_STRATEGY:
+        return dict(rs.call_plan(strategy, scores, None, costs))
+    if budget is None:
+        raise rs.NotRun("예산이 정해지지 않았다 — S1 계획 비용(C_rule)도 직접 준 예산도 없다")
+    if strategy == "RULE":
+        if rule is None:
+            raise rs.NotRun("사용자 규칙 값이 없다")
+        from src.decision.custom_rule import plan_custom_rule
+
+        try:
+            return dict(plan_custom_rule(scores, rule, budget, costs))
+        except KeyError as error:
+            raise rs.NotRun(f"사용자 규칙에 필요한 점수가 없다: {error}") from error
+    return dict(rs.call_plan(strategy, scores, budget, costs))
+
+
+def churn_rate_in(events: Any, branch_root: Path, at: datetime, days: int, summary: Any, raw_metrics: Any,
+                  main_proof: Mapping[str, Any], eligible: list[str]) -> dict[str, Any]:
+    """분기 창의 이탈률 — 학습과 같은 라벨 함수(`build_outcomes`)로, Eligible 고객 안에서 센다."""
+    try:
+        proof = rs.verify_event_run(branch_root, summary.run_id)
+        if proof.get("status") != "ok":
+            proof = rs.verify_event_run(branch_root, summary.run_id, history_evidence=main_proof)
+        observation = rs.outcome_observation(summary, branch_root, raw_metrics, proof)
+        branch = rs.decision_fn("load_events")(branch_root)
+        both = rs._pd().concat([events, branch], ignore_index=True)
+        outcomes = rs.decision_fn("build_outcomes")(both, at, window_days=days, observation=observation)
+        labels = outcomes["churn"].reindex(eligible).dropna()
+        if len(labels) == 0:
+            return {"status": "not_run", "value": None, "reason": "라벨이 있는 Eligible 고객이 없다", "outcomes": None}
+        return {"status": "ok", "value": float(labels.mean()), "n": int(len(labels)), "reason": None, "outcomes": outcomes}
+    except Exception as error:  # noqa: BLE001 — 이탈률을 못 내도 이익 비교는 남긴다
+        return {"status": "not_run", "value": None, "reason": f"{type(error).__name__}: {error}", "outcomes": None}
+
+
+def prediction_check(churn_p: Any, outcomes: Any, eligible: list[str]) -> dict[str, Any]:
+    """무처치 분기(S0)에서 이탈 예측이 맞았는지 — 구별 점수(ROC-AUC)와 상위 10% 적중."""
+    try:
+        from sklearn.metrics import roc_auc_score
+
+        y = outcomes["churn"].reindex(eligible).dropna()
+        p = churn_p.reindex(y.index).astype(float)
+        keep = p.notna()
+        y, p = y[keep], p[keep]
+        if len(y) < 50 or y.nunique() < 2:
+            return {"status": "not_run", "reason": "표본이 적거나 한 가지 결과만 있다", "n": int(len(y))}
+        top = p.sort_values(ascending=False).head(max(1, len(p) // 10)).index
+        return {"status": "ok", "n": int(len(y)), "roc_auc": float(roc_auc_score(y, p)),
+                "top10_hit_rate": float(y.reindex(top).mean()), "base_rate": float(y.mean()),
+                "population": "Eligible 고객 · 무처치 분기(S0)의 창 안 구매 여부"}
+    except Exception as error:  # noqa: BLE001
+        return {"status": "not_run", "reason": f"{type(error).__name__}: {error}"}
+
+
+def strategy_entry(strategy: str, assignments: Mapping[str, str], costs: Mapping[str, float]) -> dict[str, Any]:
+    counts = Counter(assignments.values())
+    return {"id": strategy, "name": "사용자 규칙" if strategy == "RULE" else rs._strategy_name(strategy),
+            "n_targeted": sum(n for arm, n in counts.items() if arm != "T0"),
+            "treatment_mix": {arm: n for arm, n in sorted(counts.items()) if arm != "T0"},
+            "planned_cost_krw": rs.assignment_planned_cost(counts, costs)}
+
+
+# ── 명령 ───────────────────────────────────────────────────────────────────
+def cmd_create(args: argparse.Namespace) -> str:
+    if args.seed in RESERVED_SEEDS:
+        raise LabError(f"seed {args.seed} 는 최종 평가 · 재평가에 쓴 세계다 — 실험실에서 다시 만들지 않는다(DR-226 HOLD-002)")
+    if not (100 <= args.customers <= MAX_CUSTOMERS):
+        raise LabError(f"고객 수는 100 ~ {MAX_CUSTOMERS:,} 명 사이로 고른다")
+    if not (60 <= args.warmup_days <= 720):
+        raise LabError("과거 기간은 60 ~ 720 일 사이로 고른다(예측 재료가 최근 90일 기록을 쓴다)")
+    models = Path(args.models) if args.models else default_models()
+    world_id = args.world or f"W-{datetime.now(KST):%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
+    folder = world_dir(world_id)
+    main_root = data_root() / world_id / "raw" / "main"
+    job = Job(world_id, "create", {"customers": args.customers, "seed": args.seed, "warmup_days": args.warmup_days})
+    if (folder / "world.json").exists():   # 슬롯을 잡은 뒤에 본다 — 같은 ID 의 만들기 둘이 함께 통과하지 않게
+        job.fail(LabError(f"이미 있는 세계다: {world_id}"))
+        raise LabError(f"이미 있는 세계다: {world_id}")
+    world: dict[str, Any] = {
+        "lab": LAB, "world_id": world_id, "name": args.name or world_id, "created_at": now_iso(), "status": "running",
+        "config": {"seed": args.seed, "num_customers": args.customers, "profile": PROFILE, "warmup_days": args.warmup_days},
+        "timeline": {"start": None, "now": None}, "state": None,
+        "models": {"path": str(models) if models else None},
+        "provenance": rs.provenance(rs.repo_state()),
+        "note": MEASURE_NOTE, "steps": [],
+    }
+    write_json(folder / "world.json", world)
+    try:
+        t0 = time.time()
+        job.stage(f"고객 {args.customers:,}명 생성")
+        sim.init(seed=args.seed, num_customers=args.customers, profile=PROFILE, output_root=main_root)
+        job.stage(f"과거 {args.warmup_days}일 시뮬레이션")
+        summary = sim.advance(args.warmup_days)
+        job.stage("기록 집계")
+        metrics, _ = window_metrics(summary.start, summary.end)
+        state_id = sim.save_state()
+        if models is not None:
+            loaded, manifest = rs.load_saved_models(models)
+            world["models"].update(kinds=sorted(loaded), trained_run=(manifest.get("run") or {}).get("run_id"))
+        world["timeline"] = {"start": iso(summary.start), "now": iso(summary.end)}
+        world["state"] = {"state_id": state_id, "main_root": str(main_root), "main_run_id": summary.run_id}
+        world["steps"].append({
+            "index": 0, "kind": "create", "at": iso(summary.start), "end": iso(summary.end), "days": args.warmup_days,
+            "customers": args.customers, "event_count": summary.event_count, "metrics": metrics,
+            "created_at": now_iso(), "seconds": round(time.time() - t0, 1),
+        })
+        world["status"] = "ready"
+        write_json(folder / "world.json", world)
+        job.finish("done")
+    except Exception as error:
+        world["status"] = "failed"
+        world["error"] = f"{type(error).__name__}: {error}"
+        write_json(folder / "world.json", world)
+        job.finish("failed", world["error"])
+        raise
+    return world_id
+
+
+def _decision_point(world: Mapping[str, Any], job: Job, conditions: Mapping[str, Any]) -> dict[str, Any]:
+    """본선을 잇고, 지금 시점의 예측 · 비용 · 예산을 준비한다. `compare` 와 `advance --strategy` 가 같이 쓴다."""
+    job.stage("세계 이어 붙이기")
+    main_root, at = resume(world)
+    start = parse_stamp(world["timeline"]["start"])
+    job.stage("이벤트 읽기")
+    events = rs.decision_fn("load_events")(main_root)
+    job.stage("예측 — 이탈 · 쿠폰 효과 · 고객 가치")
+    loaded, manifest = load_models(world)
+    # 이 단계가 실제로 불러온 묶음의 출처 — 세계를 만들 때 적은 값이 아니라 지금 읽은 manifest 의 값이다(같은 경로에 다른 묶음이
+    # 놓였을 수 있다).
+    models = {"path": (world.get("models") or {}).get("path"), "kinds": sorted(loaded),
+              "trained_run": (manifest.get("run") or {}).get("run_id")}
+    _, history_raw = window_metrics(start, at)
+    lstm = None
+    if conditions.get("churn_model") == "lstm":
+        job.stage("딥러닝(LSTM) — 이 세계의 과거로 학습")
+        from types import SimpleNamespace
+
+        main_run_id = world["state"]["main_run_id"]
+        observation = rs.outcome_observation(SimpleNamespace(run_id=main_run_id, start=start, end=at), main_root,
+                                             history_raw, rs.verify_event_run(main_root, main_run_id))
+        lstm = {"seed": world["config"]["seed"], "observation": observation}
+    scores, prediction, _ = predict(events, at, loaded, history_raw, conditions["arms"], lstm)
+    basis, why = rs.load_cost_basis()
+    costs, cost_source = rs.plan_costs(basis)
+    if costs is None:
+        raise LabError(f"처치 비용을 읽지 못했다: {why}")
+    budget = dict(conditions["budget"])
+    c_rule = None
+    try:
+        s1 = dict(rs.call_plan(rs.BASELINE_STRATEGY, scores, None, costs))
+        c_rule = rs.assignment_planned_cost(Counter(s1.values()), costs)
+    except rs.NotRun as reason:
+        budget["c_rule_reason"] = str(reason)
+    budget["c_rule_krw"] = c_rule
+    budget["planning_krw"] = budget["krw"] if budget["mode"] == "explicit" else c_rule
+    eligible = [cid for cid, flag in scores["eligible"].items() if flag] if "eligible" in scores else []
+    return {"main_root": main_root, "at": at, "events": events, "scores": scores, "prediction": prediction,
+            "costs": costs, "cost_source": cost_source, "budget": budget, "eligible": eligible, "models": models}
+
+
+def cmd_compare(args: argparse.Namespace) -> str:
+    conditions = parse_conditions(args, single=False)
+    if not (7 <= args.days <= MAX_STEP_DAYS):
+        raise LabError(f"비교 기간은 7 ~ {MAX_STEP_DAYS} 일 사이로 고른다")
+    job = Job(args.world, "compare", {**conditions, "days": args.days})
+    t0 = time.time()
+    attempt = new_attempt()
+    branches: list[Path] = []
+    saved = False
+    try:
+        # 세계의 상태는 접수 슬롯을 잡은 **뒤에** 읽는다 — 앞 명령이 방금 바꾼 기록을 놓치지 않는다.
+        world = read_world(args.world)
+        if world.get("status") != "ready":
+            raise LabError(f"세계가 준비 상태가 아니다: {world.get('status')}")
+        index = len(world["steps"])
+        job.progress(kind="compare", step_index=index, attempt=attempt, strategies=list(conditions["strategies"]), done=[],
+                     current=None, recorded=False)
+        point = _decision_point(world, job, conditions)
+        at, scores, costs, budget = point["at"], point["scores"], point["costs"], point["budget"]
+        main_proof = rs.verify_event_run(point["main_root"], world["state"]["main_run_id"])
+        snapshot = sim.snapshot()
+        rows: list[dict[str, Any]] = []
+        check: dict[str, Any] = {"status": "not_run", "reason": "무처치(S0)를 비교에 넣어야 예측을 실제와 견줄 수 있다"}
+        for strategy in conditions["strategies"]:
+            job.stage(f"{strategy} — 같은 시점에서 갈라 {args.days}일 진행")
+            job.progress(current=strategy)
+            entry: dict[str, Any] = {"id": strategy, "name": "사용자 규칙" if strategy == "RULE" else rs._strategy_name(strategy)}
+            rows.append(entry)
+            try:
+                assignments = plan_for(strategy, scores, budget["planning_krw"], costs, conditions["rule"])
+            except rs.NotRun as reason:
+                entry.update(status="not_run", reason=str(reason))
+                job.progress(done=[*job.body["progress"]["done"], strategy])
+                continue
+            entry.update(strategy_entry(strategy, assignments, costs))
+            root = branch_root(world["world_id"], index, attempt, strategy)
+            branches.append(root)
+            sim.restore(snapshot, output_root=root)
+            if assignments:
+                sim.apply_treatment(assignments)
+            summary = sim.advance(args.days)
+            metrics, raw = window_metrics(at, summary.end)
+            churn = churn_rate_in(point["events"], root, at, args.days, summary, raw, main_proof, point["eligible"])
+            outcomes = churn.pop("outcomes")
+            entry.update(status="ok", reason=None, end=iso(summary.end), event_count=summary.event_count,
+                         metrics={k: metrics[k] for k in ("revenue", "contribution_profit", "marketing_cost")},
+                         churn_rate=churn)
+            if strategy == "S0" and outcomes is not None and "churn_p" in scores:
+                check = prediction_check(scores["churn_p"], outcomes, point["eligible"])
+            job.progress(done=[*job.body["progress"]["done"], strategy])
+        job.progress(current=None)
+        sim.discard_snapshot(snapshot)
+
+        done = [r for r in rows if r.get("status") == "ok"]
+        baseline = next((r["id"] for r in done if r["id"] == rs.BASELINE_STRATEGY), done[0]["id"] if done else None)
+        base_profit = ok_value(next((r["metrics"]["contribution_profit"] for r in done if r["id"] == baseline), None))
+        for row in rows:
+            profit = ok_value((row.get("metrics") or {}).get("contribution_profit"))
+            if profit is None or base_profit is None:
+                row["incremental_profit"] = {"status": "not_run", "value": None,
+                                             "reason": row.get("reason") or "이익을 재지 못했다"}
+            else:
+                row["incremental_profit"] = {"status": "ok", "value": profit - base_profit, "reason": None}
+        world["steps"].append({
+            "index": index, "kind": "compare", "at": iso(at), "end": iso(at + timedelta(days=args.days)), "days": args.days,
+            "note": args.note or None, "conditions": {**conditions, "budget": budget, "costs": costs,
+                                                      "cost_source": point["cost_source"]},
+            "prediction": point["prediction"], "prediction_check": check, "baseline": baseline, "strategies": rows,
+            "attempt": attempt, "models": point["models"],
+            "world_advanced": False, "measure": MEASURE_NOTE, "created_at": now_iso(), "seconds": round(time.time() - t0, 1),
+        })
+        write_json(world_dir(args.world) / "world.json", world)
+        saved = True
+        job.progress(recorded=True)
+        job.finish("done")
+    except Exception as error:
+        if saved:
+            # 단계는 이미 세계 기록에 있다 — 그 뒤(진행 기록 쓰기)에서 난 오류로 분기 폴더를 지우지 않는다(PR #380 리뷰 2차 P2).
+            # 단계 · 분기 · 진행 기록이 같은 말을 하도록 진행 기록만 다시 닫아 본다. 그것도 안 되면 사유를 표준 오류에 남긴다.
+            try:
+                job.progress(recorded=True)
+                job.finish("done")
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+                print(f"비교 단계는 저장됐지만 진행 기록을 닫지 못했다: {failure_reason(error)}", file=sys.stderr)
+            return args.world
+        # 비교는 전략이 전부 끝나야 단계로 남는다 — 이번 시도는 기록에 없다. 만든 분기 폴더를 지워 같은 조건으로 다시 실행할 수 있게 한다.
+        try:
+            job.progress(recorded=False, cleanup=remove_branches(args.world, branches))
+        finally:
+            job.fail(error)
+        raise
+    return args.world
+
+
+def cmd_advance(args: argparse.Namespace, outer: Job | None = None) -> str:
+    """본선의 시간을 보낸다. ``outer`` 는 일정 실행(`schedule`)이 넘기는 진행 기록이다 — 있으면 이 단계가 끝내지 않는다."""
+    if not (1 <= args.days <= MAX_STEP_DAYS):
+        raise LabError(f"진행 기간은 1 ~ {MAX_STEP_DAYS} 일 사이로 고른다")
+    conditions = parse_conditions(args, single=True) if args.strategy else None
+    job = outer or Job(args.world, "advance", {"days": args.days, "strategy": args.strategy})
+    t0 = time.time()
+    try:
+        world = read_world(args.world)   # 접수 슬롯을 잡은 뒤의 최신 기록
+        if world.get("status") != "ready":
+            raise LabError(f"세계가 준비 상태가 아니다: {world.get('status')}")
+        applied: dict[str, Any] = {"id": None, "name": "처치 없이 진행"}
+        prediction = None
+        if conditions is not None:
+            point = _decision_point(world, job, conditions)
+            at, strategy = point["at"], conditions["strategies"][0]
+            try:
+                assignments = plan_for(strategy, point["scores"], point["budget"]["planning_krw"], point["costs"],
+                                       conditions["rule"])
+            except rs.NotRun as reason:
+                raise LabError(f"{strategy} 배정을 만들지 못했다 — {reason}") from reason
+            applied = {**strategy_entry(strategy, assignments, point["costs"]),
+                       "conditions": {**conditions, "budget": point["budget"]}, "models": point["models"]}
+            prediction = point["prediction"]
+            if assignments:
+                job.stage(f"{strategy} 적용 — {len(assignments):,}명")
+                sim.apply_treatment(assignments)
+        else:
+            job.stage("세계 이어 붙이기")
+            _, at = resume(world)
+        job.stage(f"{args.days}일 진행")
+        summary = sim.advance(args.days)
+        metrics, _ = window_metrics(at, summary.end)
+        state_id = sim.save_state()
+        world["timeline"]["now"] = iso(summary.end)
+        world["state"].update(state_id=state_id, main_run_id=summary.run_id)
+        world["steps"].append({
+            "index": len(world["steps"]), "kind": "advance", "at": iso(at), "end": iso(summary.end), "days": args.days,
+            "note": args.note or None, "applied": applied, "prediction": prediction, "event_count": summary.event_count,
+            "metrics": metrics, "world_advanced": True, "measure": MEASURE_NOTE, "created_at": now_iso(),
+            "seconds": round(time.time() - t0, 1),
+        })
+        write_json(world_dir(args.world) / "world.json", world)
+        if outer is None:
+            job.finish("done")
+    except Exception as error:
+        job.fail(error)
+        raise
+    return args.world
+
+
+def parse_schedule(text: str) -> list[tuple[int, str | None]]:
+    """``"30:,60:S1,60:S5"`` → ``[(30, None), (60, "S1"), (60, "S5")]``. 전략 자리가 비었거나 ``none`` 이면 처치 없이 진행."""
+    items: list[tuple[int, str | None]] = []
+    for part in (piece.strip() for piece in (text or "").split(",")):
+        if not part:
+            continue
+        days, _, strategy = part.partition(":")
+        strategy = strategy.strip()
+        if not days.strip().isdigit():
+            raise LabError(f"일정의 기간은 숫자(일)로 적는다: {part!r}")
+        if strategy.lower() in ("", "none"):
+            strategy = None
+        elif strategy not in STRATEGY_IDS or strategy == "S0":
+            raise LabError(f"일정에 쓸 수 없는 전략: {strategy!r} (처치 없이 진행은 전략을 비운다)")
+        n = int(days)
+        if not (1 <= n <= MAX_STEP_DAYS):
+            raise LabError(f"일정의 한 구간은 1 ~ {MAX_STEP_DAYS} 일 사이로 고른다: {part!r}")
+        items.append((n, strategy))
+    if not items:
+        raise LabError("일정이 비어 있다")
+    if len(items) > MAX_SCHEDULE_STEPS:
+        raise LabError(f"일정은 한 번에 {MAX_SCHEDULE_STEPS} 구간까지 넣는다")
+    return items
+
+
+def cmd_schedule(args: argparse.Namespace) -> str:
+    """구간을 차례로 진행한다 — 「한 달은 그대로, 다음 두 달은 S1, 그다음 두 달은 S5」 같은 운영 일정.
+
+    구간마다 그 시점의 예측으로 대상을 다시 정한다(`advance` 를 차례로 부른 것과 같다). 구간 하나가 실패하면 거기서 멈추고,
+    그 앞 구간까지의 기록은 남는다.
+    """
+    items = parse_schedule(args.steps)
+    if any(strategy == "RULE" for _, strategy in items):
+        parse_conditions(argparse.Namespace(**{**vars(args), "strategy": "RULE"}), single=True)  # 규칙 값을 먼저 검사한다
+    job = Job(args.world, "schedule", {"steps": [{"days": d, "strategy": s} for d, s in items]})
+    try:
+        world = read_world(args.world)   # 접수 슬롯을 잡은 뒤의 최신 기록
+        if world.get("status") != "ready":
+            raise LabError(f"세계가 준비 상태가 아니다: {world.get('status')}")
+    except Exception as error:
+        job.fail(error)
+        raise
+    job.progress(kind="schedule", total=len(items), completed=0, completed_until=world["timeline"].get("now"),
+                 steps_recorded=[], current=None)
+    for number, (days, strategy) in enumerate(items, start=1):
+        job.stage(f"일정 {number}/{len(items)} — {days}일 · {strategy or '처치 없이'}")
+        # 이 구간이 실패하면 `cmd_advance` 가 이 기록을 failed 로 닫는다 — 그때 「몇 구간까지 남았고 어디서 멈췄나」가 여기 있다.
+        job.progress(current={"number": number, "days": days, "strategy": strategy})
+        note = f"일정 {number}/{len(items)}" + (f" · {args.note}" if args.note else "")
+        cmd_advance(argparse.Namespace(**{**vars(args), "days": days, "strategy": strategy, "note": note}), outer=job)
+        after = read_world(args.world)
+        job.progress(completed=number, completed_until=after["timeline"].get("now"),
+                     steps_recorded=[*job.body["progress"]["steps_recorded"], len(after["steps"]) - 1], current=None)
+    job.finish("done")
+    return args.world
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m src.orchestration.lab", description="실험실 엔진 — 탐색 실행")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    create = sub.add_parser("create", help="세계를 만들고 과거 기간을 시뮬레이션한다")
+    create.add_argument("--customers", type=int, required=True)
+    create.add_argument("--seed", type=int, required=True)
+    create.add_argument("--warmup-days", type=int, default=rs.EXPERIMENT.run.warmup_days)
+    create.add_argument("--name")
+    create.add_argument("--world", help="세계 ID(기본: 자동)")
+    create.add_argument("--models", help="저장 모델 폴더(models/<run_id>). 기본: AIROI_LAB_MODELS")
+
+    def conditions(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--budget-krw", type=int, help="S2~S6 · RULE 의 예산(원). 없으면 C_rule(S1 계획 비용)")
+        p.add_argument("--arms", help="AI 전략이 고를 수 있는 처치(기본 T1,T2,T3,T4)")
+        p.add_argument("--rule-min-days", type=int, default=28)
+        p.add_argument("--rule-max-days", type=int, default=90)
+        p.add_argument("--rule-min-orders", type=int, default=2)
+        p.add_argument("--rule-action", default="T3")
+        p.add_argument("--churn-model", default="hist_gb", help="이탈 예측 모델 — hist_gb(저장 모델) · lstm(이 세계의 과거로 학습)")
+        p.add_argument("--note")
+
+    compare = sub.add_parser("compare", help="지금 시점에서 전략들을 갈라 견준다(본선은 그대로)")
+    compare.add_argument("--world", required=True)
+    compare.add_argument("--strategies", required=True, help="쉼표로 구분 — 예: S0,S1,S5,RULE")
+    compare.add_argument("--days", type=int, default=rs.LABEL_WINDOW_DAYS)
+    conditions(compare)
+
+    advance = sub.add_parser("advance", help="본선의 시간을 보낸다(전략을 주면 적용한 뒤에)")
+    advance.add_argument("--world", required=True)
+    advance.add_argument("--days", type=int, required=True)
+    advance.add_argument("--strategy")
+    advance.add_argument("--strategies", default=None, help=argparse.SUPPRESS)
+    conditions(advance)
+
+    schedule = sub.add_parser("schedule", help="구간을 차례로 진행한다 — 예: 30:,60:S1,60:S5")
+    schedule.add_argument("--world", required=True)
+    schedule.add_argument("--steps", required=True, help="일수:전략 을 쉼표로 — 전략을 비우면 처치 없이")
+    schedule.add_argument("--strategies", default=None, help=argparse.SUPPRESS)
+    schedule.add_argument("--strategy", default=None, help=argparse.SUPPRESS)
+    conditions(schedule)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        world_id = {"create": cmd_create, "compare": cmd_compare, "advance": cmd_advance,
+                    "schedule": cmd_schedule}[args.command](args)
+    except LabError as error:
+        print(f"실행하지 않았다: {error}", file=sys.stderr)
+        return 2
+    except Exception:  # noqa: BLE001 — 사유는 job.json 에 남겼다
+        traceback.print_exc()
+        return 1
+    print(json.dumps({"world_id": world_id, "record": str(world_dir(world_id) / "world.json")}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

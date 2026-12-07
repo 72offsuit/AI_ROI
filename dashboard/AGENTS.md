@@ -1,7 +1,11 @@
 # dashboard/ — 에이전트 지침
 
-측정 계층(`src/measurement/`)이 `results/` 에 게시한 산출물을 **읽어서 표시만** 하는 Next.js 앱이다.
-포트 **3001** (3000 은 `Ecommerce_Service` 점유). API 서버를 두지 않는다 — 파일을 직접 읽는다.
+측정 계층(`src/measurement/`)이 `results/` 에 게시한 산출물을 **읽어서 표시**하는 Next.js 앱이다.
+포트 **3001** (3000 은 `Ecommerce_Service` 점유). 결과는 파일을 직접 읽는다.
+
+**실험실(`/lab`)만 예외로 명령을 실행한다**(리드 결정 2026-12-06 — §0 · §7). 제품은 끝난 실행을 보여 주는 데서 그치지 않고
+고객 생성과 전략 실험을 제어해야 한다는 결정이다. 실행하는 것은 실험실 엔진(`python -m src.orchestration.lab …`) 하나이고,
+그 결과도 `results/lab/` 의 기록으로 읽는다 — 아래의 읽기 · 표시 규칙(DG-1 ~ DG-19)은 실험실 화면에도 그대로다.
 
 > ## 이 디렉터리가 지키는 것 한 줄
 > **값이 없다는 사실을 값이 있는 것과 같은 크기로 쓴다.**
@@ -16,6 +20,7 @@
 |---|---|---|
 | **관측** `(observability)/` | `src/measurement/` | **C1 에서 구현** — 7화면 |
 | **결과** `(results)/` | `src/decision/` | **만들지 않는다(2026-12-06).** 처음 계획한 결과 화면군(DB-003~DB-010)이 보여 주려던 것은 아래 스프린트 결과 화면이 보여 준다. 사이드바의 비활성 목록(「이후 사이클」)은 지웠다 — 프로젝트가 12/10 발표로 끝나 「이후」가 없다. 라우트 파일도 만들지 않는다 |
+| **실험실** `(lab)/lab/*` · `api/lab/*` | `src/orchestration/lab.py` — `results/lab/<world>/world.json` · `job.json` · `agent/NN.json` | **리드 결정 2026-12-06.** 세계 만들기(인원 · 과거 기간 · seed) → 그 시점의 예측 → 전략 비교(전략 · 예산 · 처치 · 사용자 규칙 · 이탈 예측 모델을 고른다) → 하나를 적용해 진행 → 다시 예측 · 비교. 구간별 일정 실행 · 실험 기록 · 두 비교 나란히 보기 · 분석 에이전트의 제안. **탐색 실행이다** — 화면 머리마다 그렇게 적는다(세계 전체 창 지표 · 1회 · 구간 추정 없음, 봉인된 평가와 별개). 엔진 실행은 `src/lib/lab/run.ts` 한 곳(argv 배열 · 셸 없음 · 같은 출처 JSON 만 · 이 기기에서만 여는 주소가 아니면 기본으로 꺼짐 — §9 `AIROI_LAB_DISABLE`). 띄우는 것은 엔진의 접수 창구(`lab_launch`)다 — 접수 기록(`job.json` `starting`)을 먼저 쓰고 엔진의 끝을 기록하므로, 「시작됨」으로 돌아간 요청에는 늘 보일 기록이 있다(대기 · 거절 · 실패와 어디까지 했는지 — `jobNotice`). 「이걸로 진행」은 그 비교 단계가 기록한 조건(모델 · 예산 · 처치 · 규칙)을 기록에서 다시 읽어 폼에 채우고 제출 전에 보인다(`restoreConditions`), 읽기는 `src/lib/artifacts/lab.ts`(세계 ID 형식 검사 + 화이트리스트), 문구는 `src/lib/format/lab.ts`. 화면은 시뮬레이터 출력(`data/lab/`)을 읽지 않는다. 전략의 쉬운 이름은 발표 자료와 같고, 파일의 ID(S0 ~ S6 · RULE)를 늘 함께 적는다. 값은 `status === "ok"` 일 때만 그린다(DG-5) |
 | **스프린트 결과** `(sprint)/sprint/*` | sprint-v0 파이프라인 — `results/sprint-v0/latest/` 8종 | **이슈 147 — 중간발표용 7화면.** 위 `(results)/` 와 별개다(측정 계약 봉투가 아니라 스프린트 파일을 읽는다). 목업은 `AIROI_SPRINT_SOURCE=mock`(`npm run dev:sprint-mock`)일 때만 쓰고 화면마다 `목업` 배지가 붙는다 — **실파일이 없다고 목업으로 자동 대체하지 않는다.** 숫자 포맷은 `src/lib/format/sprint.ts` 한 곳에서만 한다(DG-3 의 문서화된 예외 — 스프린트 파일에 `*_formatted` 가 없다). `realism_report.json` 은 DG-1 때문에 `docs/research/` 가 아니라 `results/sprint-v0/latest/` 의 사본을 읽는다 — 원본은 **공개판** `docs/research/realism_public.json` 이고 없으면 미생성이다. 내부 리서치 리포트는 시스템 팀 열람 금지라 링크 · 목업(fixture import)으로도 쓰지 않는다(#163) |
 
 ---
@@ -256,12 +261,12 @@ npm run tokens:test       # 생성기 자체 검증 — 15 scenarios
 |---|---|
 | 이벤트 행 목록·검색·필터 | **이벤트 브라우저는 C1 범위 밖.** 요구가 나오면 **멈추고 보고** |
 | 기간 필터·날짜 선택 | 단일 시점 스냅샷. 기간 축이 없다 |
-| 임계 입력·경보 토글 | **작동하지 않는 컨트롤을 두지 않는다** |
+| 임계 입력·경보 토글 | **작동하지 않는 컨트롤을 두지 않는다.** 실험실의 입력은 전부 엔진 인자로 실제로 쓰인다 — 쓰이지 않는 입력을 폼에 두지 않는다 |
 | 증감 배지·스파크라인·델타 | DG-15 |
 | 다크 모드·OS 테마 | `Plan/DESIGN.md` 라이트 고정 |
 | **빈 상태 일러스트** | ★ **이벤트 0건을 빈 상태로 대체하지 않는다.** 16종·지표·검사 목록을 **전부 그리고 전부 계산 불가로** 표시하는 것이 USP-1 증명이다 |
 | 토스트·모달 | 가정 고지를 사라지게 만든다 |
-| API 라우트·서버 액션 | 파일 읽기로 충분하다 |
+| API 라우트·서버 액션 | 파일 읽기로 충분하다. **예외는 실험실의 `api/lab/*` 세 개뿐이다**(§0) — 엔진을 띄우는 일만 하고 결과를 돌려주지 않는다(결과는 기록 파일로 읽는다). 다른 화면군에 라우트를 더하지 않는다 |
 | 자동 폴링·실시간 | 수동 새로고침. `force-dynamic` 이 매 요청 재읽기를 보장한다 |
 | `tests/test_dashboard_isolation.py` | **W6 Matthias + 사용자 승인 (D-22)** |
 | Node lint·build CI 게이트 | **없는 게이트를 만들지 않는다** |
@@ -305,6 +310,9 @@ AIROI_RESULTS_DIR=$PWD/.fixtures/empty-sink/results AIROI_FIXTURE_MODE=1 npm run
 | `AIROI_FIXTURE_MODE` | 비어 있지 않고 `0` 이 아니면 **`표본 데이터 — 실측이 아닙니다` 배지**를 띄운다. ★ **표본을 실측처럼 보이게 하지 않는다** |
 | `AIROI_SPRINT_SOURCE` | `mock` 이면 스프린트 결과 화면이 `fixtures/sprint-v0/` 의 손으로 만든 파일을 읽는다(화면마다 `목업` 배지). 그 밖의 값 · 미설정은 `results/sprint-v0/latest/` |
 | `AIROI_SPRINT_MOCK_SET` | `mock` 일 때만 본다. `loaded` 면 `fixtures/sprint-v0-loaded/` — **불러온 모델 실행**(`--load-models`) 모양의 목업이다(`npm run dev:sprint-mock-loaded`). 값은 전부 지어낸 것이고 실제 실행에서 복사하지 않는다. 두 목업 모두 고객 대조 화면용 고객 행(`customers.json`)을 함께 갖는다 |
+| `AIROI_PYTHON` | 실험실 엔진을 띄울 파이썬(기본 `python3`). 의존성이 설치된 가상환경의 파이썬을 가리킨다. **상대 경로는 `dashboard/` 기준**이다 — 엔진은 저장소 루트에서 돌므로 `src/lib/lab/paths.ts` 가 절대 경로로 풀어 넘긴다(이름만 적으면 PATH). 딥러닝(LSTM) 선택지는 torch 가 있는 환경에서만 돈다 — 없으면 엔진이 사유와 함께 거절한다 |
+| `AIROI_LAB_MODELS` | 실험실이 예측에 쓸 저장 모델 폴더(`models/<run_id>`). 상대 경로는 `dashboard/` 기준(위와 같다). 없으면 세계는 만들어지지만 예측 · 전략 비교는 사유와 함께 실패한다 |
+| `AIROI_LAB_DISABLE` | 실험실의 제어(폼 · `api/lab/*`)를 켜고 끈다 — 기록은 어느 쪽이든 읽을 수 있다. **설정하지 않으면 이 기기에서만 여는 주소(`AIROI_DASHBOARD_HOST` 가 비었거나 `127.0.0.1` · `localhost` · `::1`)일 때만 켜진다.** 컨테이너처럼 밖으로 여는 배치(`0.0.0.0`)에서는 꺼져 있고, 거기서 켜려면 `0` 을 명시한다. `0` 이 아닌 값은 어디서든 끈다(`src/lib/lab/enabled.ts`) |
 | `AIROI_DASHBOARD_HOST` | `dev`·`start` 의 바인딩 주소(`scripts/serve.mjs`). 비어 있으면 **`127.0.0.1`** — 로컬에서는 밖으로 열지 않는다. 컨테이너는 `0.0.0.0`(Dockerfile 이 설정). 포트는 3001 고정 (#207) |
 
 ---
