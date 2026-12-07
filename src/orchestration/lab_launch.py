@@ -302,7 +302,8 @@ def acquire_slot(world_id: str, job_id: str, command: str) -> str | None:
 
     보호 구간을 쓸 수 없는 환경(``unsupported`` — 이 세계에서 아무도 보호 잠금을 쥔 적이 없을 때만)에서는 조용히 배타성 없이
     가지 않는다 — 빈자리만 원자적으로 잡고, 죽은 명령이 남긴 잠금은 회수하지 않은 채 사유와 함께 거절한다. 보호 구간을 기다려도
-    못 잡거나(``busy``) 얻다가 오류가 났으면(``failed``) 빈자리여도 접수를 거절한다 — 아무것도 만들지 않는다(5차 P2).
+    못 잡거나(``busy``) 얻다가 오류가 났으면(``failed``) 빈자리여도 접수를 거절한다 — 슬롯도 접수 기록도 만들지 않는다(5차 P2).
+    거절해도 세계 폴더와 빈 보호 잠금 파일(``.job.guard``)은 남을 수 있다 — 그 둘은 접수의 근거가 아니다.
     """
     path = lock_path(world_id)
     path.parent.mkdir(parents=True, exist_ok=True)
