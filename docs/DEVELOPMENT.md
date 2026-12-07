@@ -106,7 +106,11 @@ AIROI_LAB_MODELS="../models/${RUN_ID}" AIROI_PYTHON="../.venv/bin/python" npm ru
 화면이 하는 일은 명령줄로도 그대로 된다(명령 하나가 프로세스 하나다).
 
 ```bash
-python -m src.orchestration.lab create   --customers 2000 --seed 7 --models "models/${RUN_ID}"   # 세계 만들기
+python -m src.orchestration.lab auto     --world <세계 ID> --customers 2000 --seed 7 --models "models/${RUN_ID}"   # 원클릭: 만들고 → 일곱 전략 + 예산 50 · 200% → 판정
+python -m src.orchestration.lab cycle    --world <세계 ID> --from-step <자동 실험 단계> --strategy S3  # 결정: 적용 → 진행 → 다음 자동 실험
+python -m src.orchestration.lab explore  --world <세계 ID>                                         # 지금 시점에서 자동 실험만
+python -m src.orchestration.lab check    --world <세계 ID>                                         # 본선 확인: 세계 기록과 본선의 실행 기록을 맞댄다(같으면 보류를 푼다)
+python -m src.orchestration.lab create   --customers 2000 --seed 7 --models "models/${RUN_ID}"   # (직접 실험) 세계 만들기
 python -m src.orchestration.lab compare  --world <세계 ID> --strategies S0,S1,S5,RULE              # 같은 시점에서 갈라 비교
 python -m src.orchestration.lab advance  --world <세계 ID> --days 42 --strategy S5                 # 하나를 적용해 진행
 python -m src.orchestration.lab schedule --world <세계 ID> --steps "30:,60:S1,60:S5"               # 구간을 차례로
@@ -118,12 +122,24 @@ python -m src.orchestration.lab_agent    --world <세계 ID>                    
 | `AIROI_LAB_MODELS` | 예측에 쓸 저장 모델 폴더. 대시보드에 줄 때 상대 경로는 `dashboard/` 기준(명령줄에서 엔진을 바로 부를 때는 친 폴더 기준). 없으면 세계를 만들 때 `--models` 로 준다 |
 | `AIROI_PYTHON` | 대시보드가 엔진을 실행할 파이썬(기본 `python3`). 상대 경로는 `dashboard/` 기준. 딥러닝 선택지는 torch 가 있는 환경이어야 돈다 |
 | `AIROI_LAB_DISABLE` | 화면의 실행 제어를 켜고 끈다. 설정하지 않으면 이 기기에서만 여는 주소(기본 `127.0.0.1`)일 때만 켜진다 — 컨테이너(`0.0.0.0`)에서는 꺼져 있고 `0` 을 줘야 켜진다. `1` 은 어디서든 끈다(기록 보기만) |
-| `ANTHROPIC_API_KEY` | 분석 에이전트용. 없으면 에이전트만 「미실행」으로 남고 나머지는 그대로 돈다 |
+| `ANTHROPIC_API_KEY` | 분석 에이전트용. 없으면 에이전트만 「미실행」으로 남고 나머지는 그대로 돈다. 대시보드 서버 환경(`dashboard/.env.local` — 커밋되지 않는다)에 있으면 자동 실험이 끝날 때 브리핑을 누르지 않아도 한 번 요청한다 |
+| `AIROI_LAB_AUTO_BRIEF` | `0` 이면 브리핑을 요청할 때만 부른다(기본은 키가 있으면 자동) |
 
 - 기록은 `results/lab/<세계 ID>/` 에만 쓴다. 정식 실행 결과(`results/sprint-v0/`)를 건드리지 않는다.
+- **기본 경로는 자동 실험이다.** `/lab` 의 「자동 실험 시작」이 `auto` 를, 결정 화면의 「이 방법으로 진행」이 `cycle` 을 부른다.
+  자동 실험 단계(`kind: "explore"`)는 판정(`decision` — 결과 전에 정한 규칙 `lab_auto.DECISION_RULE`) · 예산 시나리오
+  (`budget_scenarios`) · 대상 고객 목록(`targets`, 전체는 `targets-stepNN.csv`)을 함께 적는다. 가장 센 판정은 「적용 후보」이고
+  「권장」은 내지 않는다. 직접 실험(`compare` · `advance` · `schedule`)은 표준 묶음에 없는 조건을 볼 때 쓴다.
 - 화면은 엔진을 바로 띄우지 않고 접수 창구(`python -m src.orchestration.lab_launch …`, 인자는 엔진과 같다)를 띄운다. 창구가
   표준 라이브러리만으로 접수 기록(`job.json` 의 `status: starting`)을 먼저 쓰고 엔진을 지켜본다 — 엔진이 불러오다 죽거나 거절해도
   사유가 기록에 남아 화면에 보인다. 명령줄에서는 엔진(`lab`)을 바로 불러도 된다.
+- **보류(`hold.json`)** — 본선을 바꾸는 명령은 바꾸기 **전에** 세계 폴더에 보류 기록을 먼저 쓰고(쓰지 못하면 본선을 바꾸지 않는다),
+  세계 기록을 저장한 뒤에 지운다. 그 사이에 멈추면 기록이 남는다 — 엔진이 그 자리에서 세계 기록과 본선의 실행 기록을 맞대 보고,
+  본선이 기록보다 나아가지 않았다고 확인되면 지우고, 아니면 확인 결과를 덧붙여 둔다. 보류 기록이 있는 동안 본선을 바꾸는
+  명령(`cycle` · `advance` · `schedule`)은 거절된다(화면은 결정 · 진행 버튼을 잠근다). 푸는 것은 본선 확인(`check`, 또는 본선을
+  바꾸는 다음 명령의 시작 확인)이 「같다」고 볼 때뿐이다. 본선이 기록보다 앞서 있으면 그 세계는 이어서 쓸 수 없다 — 새 세계로 시작한다.
+  앞 명령의 진행 기록에만 「적용이 저장됐는지 모른다」가 남아 있으면, 다음 접수가 그 기록을 바꾸기 전에 보류 기록으로 옮긴다
+  (옮기지 못하면 접수하지 않는다).
 - 전략 비교가 도중에 실패하면 단계는 늘지 않고, 그 시도가 만든 분기 폴더는 지운다. 분기 폴더는 시도마다 새로 만들어 같은 조건으로
   다시 실행할 수 있다. 일정이 도중에 실패하면 끝난 구간까지는 단계로 남고, 어디서 멈췄는지가 진행 기록에 있다.
 - **기본 `docker compose` 배치에서는 실험실이 돌지 않는다.** 대시보드 컨테이너는 밖으로 여는 주소라 제어가 꺼져 있고

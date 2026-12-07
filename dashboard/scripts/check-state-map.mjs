@@ -24,9 +24,10 @@ import {
 } from "../src/lib/format/metric.ts";
 import { fmtId, fmtPp, fmtSigned, fmtStamp, outcomeName } from "../src/lib/format/sprint.ts";
 import { strategyGloss } from "../src/lib/format/sprint-strategy.ts";
-import { churnModelTitle, jobActive, jobNotice, restoreConditions, ruleSentence, stepTitle, strategyPlain, strategyTitle } from "../src/lib/format/lab.ts";
+import { AUTO_SIZES, autoEstimate, churnModelTitle, isComparison, jobActive, jobNotice, pendingDecision, phaseWord, restoreConditions, ruleSentence, stepTitle, strategyPlain, strategyShort, strategyTitle, strategyWho, verdictMark, verdictWords } from "../src/lib/format/lab.ts";
 import { resolveFolder, resolvePython } from "../src/lib/lab/paths.ts";
-import { labEnabledFor } from "../src/lib/lab/enabled.ts";
+import { autoBriefFor, labEnabledFor } from "../src/lib/lab/enabled.ts";
+import { holdNotice, jobUnsettled, standingHold } from "../src/lib/format/lab.ts";
 import { readFileSync } from "node:fs";
 import { NO_ACCEPTED_RECORD, exitAnswer } from "../src/lib/lab/accept.ts";
 
@@ -966,7 +967,12 @@ ok("shell: the sidebar stays put from 1024px, the document still scrolls, and th
 ok("shell: the current screen is marked by aria-current, weight and tint together — never colour alone", () => {
   const nav = codeOnly("../src/components/NavLink.tsx");
   assert.ok(nav.includes('aria-current={current ? "page" : undefined}'), "현재 화면에 aria-current 가 없다");
-  assert.ok(nav.includes("usePathname() === href"), "현재 화면 판정이 주소의 정확한 일치가 아니다");
+  // 정확한 일치가 기본이다. 하위 화면을 가진 메뉴만 `nested` 를 명시해 그 아래 주소에서도 켠다(실험실 하나).
+  assert.ok(nav.includes("path === href") && nav.includes("nested &&") && nav.includes("path.startsWith(`${href}/`)"), "현재 화면 판정이 정확한 일치(또는 명시한 하위 화면)가 아니다");
+  assert.ok(nav.includes("nested = false"), "하위 화면 일치가 기본값으로 켜져 있다");
+  const side = codeOnly("../src/components/Sidebar.tsx");
+  assert.equal((side.match(/ nested/g) ?? []).length, 1, "하위 화면 일치를 쓰는 메뉴가 실험실 하나가 아니다");
+  assert.ok(side.includes('<NavLink href="/lab" label="자동 실험 · 결정" nested />'), "실험실 메뉴가 하위 화면에서 꺼진다");
   const on = /current \? "([^"]*)" : "([^"]*)"/.exec(nav);
   assert.ok(on !== null, "현재 화면과 나머지의 모양을 한 식에서 가르지 않는다");
   assert.ok(on[1].includes("font-semibold") && on[1].includes("bg-surface-selected"), "현재 화면 표시가 굵기 + 면이 아니다");
@@ -1120,7 +1126,7 @@ ok("lab job: a request that was accepted always has something to show — waitin
   assert.deepEqual(bare.lines, ["사유가 기록되지 않았습니다", "이 명령은 단계로 남지 않았습니다. 조건을 바꿔 다시 실행할 수 있습니다."]);
 
   const views = codeOnly("../src/components/lab/views.tsx");
-  assert.ok(views.includes("const notice = jobNotice(job);"), "진행 배너가 같은 문구 함수를 쓰지 않는다");
+  assert.ok(views.includes("const notice = jobNotice(job, world);"), "진행 배너가 같은 문구 함수를 쓰지 않는다");
   assert.ok(!views.includes("실패 전 상태 그대로"), "실패 배너가 기록을 보지 않고 「그대로」라고 말한다");
   const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
   assert.ok(page.includes('if (jobLoad.kind !== "ok") notFound();') && page.includes("<JobBanner job={pending} />"), "세계 기록이 아직 없을 때 접수 기록을 보이지 않는다");
@@ -1181,6 +1187,343 @@ ok("lab reader: only plain world ids are opened, through the artifact whitelist"
   const reader = codeOnly("../src/lib/artifacts/lab.ts");
   assert.ok(reader.includes("resolveArtifactPath(") && reader.includes("/^[A-Za-z0-9-]{1,64}$/"), "세계 기록을 화이트리스트 · ID 검사 없이 읽는다");
   assert.ok(!reader.includes("data/"), "화면이 시뮬레이터 출력 폴더를 읽는다");
+});
+
+/* ── Automatic experiment (2026-12-06) ──────────────────────────────────────
+ * One click runs the standard portfolio; the engine writes a verdict by a rule fixed beforehand and the screen
+ * shows it first. These pin what must not drift: the strongest word is 「적용 후보」, a decision belongs to the
+ * present time only, the screens add no number of their own, and the agent is asked unprompted only with a key. */
+ok("auto verdict: the strongest word is 적용 후보 — never 권장 — and an unknown verdict is 판정하지 못함", () => {
+  assert.deepEqual(verdictWords({ verdict: "candidate" }), { state: "provisional", title: "적용 후보 — 확인 네 가지 통과", action: "이 방법으로 진행" });
+  assert.equal(verdictWords({ verdict: "keep_rule" }).action, "기존 규칙으로 진행");
+  assert.equal(verdictWords({ verdict: "review" }).state, "gap");
+  for (const odd of [null, undefined, {}, { verdict: "recommended" }, { verdict: "ok" }]) {
+    assert.deepEqual(verdictWords(odd), { state: "not_run", title: "판정하지 못함", action: "진행" });
+  }
+  for (const v of ["candidate", "keep_rule", "review", "not_run"]) {
+    const w = verdictWords({ verdict: v });
+    assert.ok(!/권장|추천|확정|입증/.test(`${w.title} ${w.action}`), `${v} 의 문구가 한 번 돌린 결과를 권장으로 부른다`);
+    assert.notEqual(w.state, "ok", `${v} 를 통과(ok) 칩으로 그린다`);
+  }
+});
+ok("auto decision: only the latest automatic experiment of the present time waits for a decision", () => {
+  const now = "2025-12-21T00:00:00+09:00";
+  const explore = (index, at) => ({ index, kind: "explore", at });
+  assert.equal(pendingDecision([{ index: 0, kind: "create" }, explore(1, now)], now)?.index, 1);
+  assert.equal(pendingDecision([explore(1, "2025-11-09T00:00:00+09:00"), { index: 2, kind: "advance" }, explore(3, now)], now)?.index, 3);
+  assert.equal(pendingDecision([explore(1, now), { index: 2, kind: "advance" }], now), null, "진행한 뒤에도 이전 실험이 결정을 기다린다");
+  assert.equal(pendingDecision([explore(1, "2025-11-09T00:00:00+09:00")], now), null, "세계의 시각과 다른 실험이 결정을 기다린다");
+  assert.equal(pendingDecision([explore(1, now), { index: 2, kind: "compare", at: now }], now)?.index, 1, "직접 실험 하나가 결정을 지운다");
+  for (const odd of [null, undefined, []]) assert.equal(pendingDecision(odd, now), null);
+  assert.equal(pendingDecision([explore(1, now)], null), null);
+  assert.equal(isComparison({ kind: "explore" }), true);
+  assert.equal(isComparison({ kind: "compare" }), true);
+  assert.equal(isComparison({ kind: "advance" }), false);
+  assert.equal(isComparison(null), false);
+  assert.equal(stepTitle({ kind: "explore" }).includes("자동"), true, "자동 실험 단계의 이름에 「자동」이 없다");
+});
+ok("auto words: phases and short strategy lines come from fixed tables, unknown ones are said to be unknown", () => {
+  assert.equal(phaseWord("running"), "진행 중");
+  assert.equal(phaseWord("done"), "끝남");
+  for (const odd of ["toString", "", null, 3]) assert.equal(phaseWord(odd), "상태 미표기");
+  for (const id of ["S0", "S1", "S2", "S3", "S4", "S5", "S6"]) assert.ok((strategyShort(id) ?? "").length > 0, `${id} 의 한 줄 설명이 없다`);
+  for (const odd of ["S9", "toString", "__proto__", null]) assert.equal(strategyShort(odd), null);
+  assert.ok(strategyShort("S5").includes("근사"), "S5 를 최적이라고만 부른다");
+});
+ok("auto screens: every number is the engine's — no ranking, no arithmetic, no zero-filling on screen", () => {
+  const auto = codeOnly("../src/components/lab/auto.tsx");
+  assert.ok(auto.includes('m.status === "ok" && isNum(m.value) ? m.value : null'), "값의 status 를 보지 않고 그린다");
+  assert.ok(!/\.sort\(|\.reduce\(|Math\.(max|min)\(/.test(auto), "화면이 순위를 매기거나 합계를 낸다");
+  assert.ok(auto.includes("step.decision") && auto.includes("decision?.pick") && auto.includes("decision?.cautions"), "판정 · 주의를 기록에서 읽지 않는다");
+  assert.ok(auto.includes("b.definitions?.conversion_rate") && auto.includes("b.definitions?.return_per_won"), "예산 표의 정의를 기록에서 읽지 않는다");
+  assert.ok(auto.includes("중간 결과로 먼저 판단하지 않기"), "진행 중 순위를 감춘 이유가 화면에 없다");
+  for (const rel of ["../src/components/lab/auto.tsx", "../src/app/(lab)/lab/page.tsx"]) {
+    const code = codeOnly(rel);
+    assert.ok(!/\?\?\s*0\b|\|\|\s*0\b|\bNumber\(|parseFloat\(|toFixed\(|toLocaleString\(/.test(code), `${rel} 에 0 채우기 · 화면 계산 패턴이 있다`);
+  }
+  const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
+  assert.ok(page.includes("pendingDecision(steps, world.timeline?.now)"), "결정 대기를 세계의 시각과 견주지 않는다");
+  assert.ok(page.includes("<DecisionHero") && page.indexOf("<DecisionHero") < page.indexOf("<BudgetScenarios"), "결론이 세부보다 뒤에 있다");
+  const home = codeOnly("../src/app/(lab)/lab/page.tsx");
+  assert.ok(home.includes("<AutoStartForm") && home.indexOf("<AutoStartForm") < home.indexOf("<CreateWorldForm"), "직접 만들기가 자동 실험보다 앞에 있다");
+});
+ok("auto decision card: answer, the seven ways, the four checks, one button and the cautions sit in one card", () => {
+  const auto = codeOnly("../src/components/lab/auto.tsx");
+  const hero = auto.slice(auto.indexOf("export function DecisionHero"), auto.indexOf("export function BudgetScenarios"));
+  const order = ["{headline}", "<LabeledBars", "<CheckCell", "<DecideButton", "decision?.cautions", "다른 방법으로 진행하기"].map((mark) => hero.indexOf(mark));
+  assert.ok(order.every((at) => at >= 0), "결정 카드에 결론 · 일곱 방법 · 확인 · 버튼 · 주의 · 다른 방법 중 빠진 것이 있다");
+  assert.deepEqual(order, [...order].sort((x, y) => x - y), "결정 카드의 순서가 결론 → 비교 → 근거 → 버튼 → 주의가 아니다");
+  // 주의 문장은 접지 않는다 — 버튼 바로 아래에 늘 보인다(접는 것은 「다른 방법」과 「규칙 전문」뿐)
+  const noteAt = hero.indexOf('role="note"');
+  const cautions = hero.slice(noteAt, hero.indexOf("</ul>", noteAt));
+  assert.ok(cautions.includes("decision?.cautions"), "주의 문장을 기록에서 읽어 버튼 아래에 두지 않는다");
+  assert.ok(hero.lastIndexOf("<details", noteAt) < hero.lastIndexOf("</details>", noteAt) || hero.lastIndexOf("<details", noteAt) === -1, "주의 문장을 접어 두었다");
+  assert.ok(hero.includes("strategyWho(pick)") && hero.includes("fmtInt(row?.n_targeted)"), "머리 문장이 「누구에게」에 답하지 않는다");
+  assert.ok(hero.includes("mark: r.id === pick ? verdictMark(decision) : null") && hero.includes("highlight: r.id === pick"), "고른 줄을 판정의 말로 표시하지 않는다");
+  assert.ok(!/권장|추천|권고/.test(auto), "화면이 한 번 돌린 결과를 권장 · 권고로 부른다");
+  // 결손을 접지 않는다(DG-11): 예산 세부 표는 값이 빠진 칸이 있으면 열려 있다
+  assert.ok(auto.includes("open={rows.some(lacking)}"), "예산 세부 표가 빠진 값을 접어 둔 채로 숨길 수 있다");
+});
+ok("auto words: the picked row carries the verdict's word, and the headline's who-phrase comes from a fixed table", () => {
+  assert.equal(verdictMark({ verdict: "candidate" }), "적용 후보");
+  assert.equal(verdictMark({ verdict: "review" }), "검토 필요");
+  assert.equal(verdictMark({ verdict: "keep_rule" }), "기존 규칙 유지");
+  for (const odd of [null, undefined, {}, { verdict: "recommended" }]) assert.equal(verdictMark(odd), "판정하지 못함");
+  for (const id of ["S1", "S2", "S3", "S4", "S5", "S6"]) assert.ok((strategyWho(id) ?? "").endsWith("고객"), `${id} 의 「누구에게」 문구가 없다`);
+  for (const odd of ["S0", "S9", "RULE", "toString", null]) assert.equal(strategyWho(odd), null);
+  assert.equal(autoEstimate(20000), "이 규모는 보통 약 25분 걸립니다");
+  for (const odd of [1000, 20001, "20000", null]) assert.equal(autoEstimate(odd), null, "재지 않은 규모의 시간을 적는다");
+  assert.deepEqual(AUTO_SIZES.map((x) => x.customers), [2000, 5000, 20000]);
+});
+ok("auto ledger: the running total is the engine's — the screen shows it with the engine's own caveat and adds nothing", () => {
+  const auto = codeOnly("../src/components/lab/auto.tsx");
+  const strip = auto.slice(auto.indexOf("export function LedgerStrip"), auto.indexOf("export function DecisionLogLine"));
+  assert.ok(strip.includes("ledger.totals?.vs_rule") && strip.includes("ledger.totals?.vs_no_action"), "합계를 장부에서 읽지 않는다");
+  assert.ok(strip.includes("ledger.basis"), "합계가 무엇인지(무엇이 아닌지) 적은 엔진의 문장을 보이지 않는다");
+  assert.ok(!/\+\s*okValue|\.reduce\(/.test(strip), "화면이 결정들의 값을 스스로 더한다");
+  assert.ok(auto.includes("realized?.matches_experiment === true") && auto.includes("realized?.matches_experiment === false"), "적용 뒤 값이 실험과 같았는지 · 달랐는지를 가려 보이지 않는다");
+  assert.ok(auto.includes('<StateChip state="violation" label="적용 결과가 실험에서 잰 값과 다름" />'), "적용 결과가 실험과 다를 때 눈에 띄게 표시하지 않는다");
+  const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
+  assert.ok(page.includes("<LedgerStrip ledger={world.ledger}"), "세계 화면이 장부를 보이지 않는다");
+});
+ok("auto failure: an applied decision is never reported as lost when only the next experiment failed (#381)", () => {
+  const applied = { step: 4, strategy: "S3", at: "2026-01-01T00:00:00+09:00", end: "2026-02-12T00:00:00+09:00", days: 42 };
+  const n = jobNotice({ status: "failed", error: "모델 묶음을 읽지 못했다", progress: { kind: "auto", command: "cycle", applied, next_experiment: "started", cleanup: { removed: 3 } } });
+  assert.equal(n.title, "적용은 끝났고, 다음 자동 실험이 실패했습니다");
+  const text = n.lines.join("\n");
+  assert.ok(text.includes("단계 4 로 남았습니다") && text.includes("2026-02-12") && text.includes("모델 묶음을 읽지 못했다"), text);
+  assert.ok(text.includes("적용을 다시 할 필요는 없습니다"), "적용을 다시 해야 하는지 말하지 않는다");
+  assert.ok(!text.includes("단계로 남지 않았습니다") && !text.includes("기록에 남지 않았"), "저장된 적용을 남지 않았다고 말한다");
+  const lost = jobNotice({ status: "failed", error: "x", progress: { kind: "auto", command: "explore", cleanup: { removed: 2 } } });
+  assert.equal(lost.title, "자동 실험이 실패했습니다");
+  assert.ok(lost.lines.join("\n").includes("세계의 시간도 그대로"), "적용이 없던 실패에서 세계가 그대로임을 말하지 않는다");
+  const nothing = jobNotice({ status: "failed", error: "x", progress: { kind: "auto", command: "cycle", applied: { strategy: "S3" } } });
+  assert.notEqual(nothing.title, "적용은 끝났고, 다음 자동 실험이 실패했습니다", "단계 번호가 없는 적용 기록을 끝난 적용으로 읽는다");
+});
+ok("auto failure: applied, not applied and unconfirmed are three different sentences, each from its own proof (#381)", () => {
+  const APPLIED = "적용은 끝났고, 다음 자동 실험이 실패했습니다";
+  const NOT_APPLIED = "적용하지 못했습니다";
+  const UNKNOWN = "적용이 저장됐는지 확인하지 못했습니다";
+  const cycle = (progress, extra = {}) => ({ status: "failed", error: "세계 기록을 읽지 못했다", job_id: "job-1", command: "cycle", args: { from_step: 3, strategy: "S3" }, progress: { kind: "auto", command: "cycle", ...progress }, ...extra });
+  const said = (n) => n.lines.join("\n");
+
+  // ① 재리뷰 반례 — 단계는 저장됐는데 그 뒤 읽기가 실패해 엔진의 메모(progress.applied)가 없다. 세계 기록에 이 명령의 단계가 있으면 적용이다.
+  const world = { steps: [{ index: 3, kind: "explore" }, { index: 4, kind: "advance", job_id: "job-1", at: "2026-01-01T00:00:00+09:00", end: "2026-01-08T00:00:00+09:00", applied: { id: "S3" } }] };
+  const found = jobNotice(cycle({ next_experiment: "started" }), world);
+  assert.equal(found.title, APPLIED);
+  assert.ok(said(found).includes("단계 4 로 남았습니다") && said(found).includes("2026-01-08"), said(found));
+  assert.ok(!said(found).includes("세계의 시간도 그대로") && !said(found).includes("다시 실행할 수 있습니다"), "저장된 적용을 두고 세계가 그대로라고 말한다");
+  // 엔진이 닫으면서 찾아 적은 경우(세계 기록 없이도)
+  const closed = jobNotice(cycle({ next_experiment: "started", apply_state: { state: "applied", reason: null, step: 4, at: "2026-01-01T00:00:00+09:00", end: "2026-01-08T00:00:00+09:00" } }));
+  assert.equal(closed.title, APPLIED);
+  assert.ok(said(closed).includes("단계 4 로 남았습니다"), said(closed));
+  // 다른 명령이 만든 단계는 근거가 아니다
+  const others = jobNotice(cycle({}), { steps: [{ index: 4, kind: "advance", job_id: "job-9" }, { index: 5, kind: "explore", job_id: "job-1" }] });
+  assert.equal(others.title, UNKNOWN, "다른 명령의 단계나 진행 단계가 아닌 것을 적용의 근거로 읽는다");
+
+  // ② 적용 전에 멈췄다고 엔진이 적었을 때만 「세계의 시간도 그대로」
+  const before = jobNotice(cycle({ apply_state: { state: "not_applied", reason: null } }), { steps: [{ index: 3, kind: "explore" }] });
+  assert.equal(before.title, NOT_APPLIED);
+  assert.ok(said(before).includes("세계의 시간도 그대로입니다") && said(before).includes("다시 실행할 수 있습니다"), said(before));
+
+  // ③ 근거가 없으면 확인하지 못했다고 말한다 — 엔진이 unknown 이라 적었거나, 아무 기록도 남기지 못하고 끝났거나
+  const reason = "본선에 적용 · 진행을 시작한 뒤 세계 기록을 저장하기 전에 멈췄다";
+  for (const n of [jobNotice(cycle({ apply_state: { state: "unknown", reason } }), { steps: [] }), jobNotice(cycle({})), jobNotice(cycle({}), null)]) {
+    assert.equal(n.title, UNKNOWN);
+    assert.ok(!said(n).includes("세계의 시간도 그대로입니다"), "확인하지 못한 적용을 두고 세계가 그대로라고 말한다");
+    assert.ok(!said(n).includes("다시 실행할 수 있습니다"), "확인하지 못했는데 다시 실행을 권한다");
+    assert.ok(said(n).includes("같은 결정을 바로 다시 누르지 않습니다") && said(n).includes("마지막 단계와 시각을 확인"), said(n));
+  }
+  assert.ok(said(jobNotice(cycle({ apply_state: { state: "unknown", reason } }))).includes(reason), "엔진이 적은 사유를 보이지 않는다");
+
+  // 세 제목은 서로 다르고, 결정을 적용하지 않는 명령(자동 실험만)은 이 갈래에 들지 않는다
+  assert.equal(new Set([APPLIED, NOT_APPLIED, UNKNOWN]).size, 3);
+  const exploreOnly = jobNotice({ status: "failed", error: "x", job_id: "job-1", command: "explore", progress: { kind: "auto", command: "explore" } });
+  assert.equal(exploreOnly.title, "자동 실험이 실패했습니다");
+  // 거절은 실패가 아니다 — 아무것도 실행되지 않았다
+  assert.equal(jobNotice({ status: "refused", error: "x", command: "cycle", progress: { kind: "auto", command: "cycle", apply_state: { state: "not_applied" } } }).title, "실행하지 않았습니다");
+
+  const views = codeOnly("../src/components/lab/views.tsx");
+  assert.ok(views.includes("const notice = jobNotice(job, world);"), "실패 배너가 세계 기록을 넘기지 않는다");
+  const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
+  assert.ok(page.includes("<JobBanner job={job} world={world} />"), "세계 화면이 실패 배너에 세계 기록을 넘기지 않는다");
+});
+ok("auto failure: a stop before the next experiment began is not called an experiment failure (#381 P3)", () => {
+  const applied = { step: 4, strategy: "S3", at: "2026-01-01T00:00:00+09:00", end: "2026-01-08T00:00:00+09:00", days: 7 };
+  const base = { status: "failed", error: "OSError: 진행 기록을 쓰지 못했다", job_id: "job-1", command: "cycle" };
+  const said = (n) => n.lines.join("\n");
+  // 리뷰 반례 — 적용 · 결정 · 장부는 저장됐고 진행 기록 쓰기만 실패했다. 다음 실험에는 들어가지 않았다(표시가 없다).
+  const before = jobNotice({ ...base, progress: { kind: "auto", command: "cycle", applied, apply_state: { state: "applied", step: 4 }, phases: [{ key: "apply", status: "running" }, { key: "predict", status: "pending" }] } });
+  assert.equal(before.title, "적용은 끝났고, 다음 자동 실험은 시작하지 못했습니다");
+  assert.ok(said(before).includes("단계 4 로 남았습니다"), "저장된 적용을 말하지 않는다");
+  assert.ok(said(before).includes("다음 자동 실험에 들어가기 전에 멈췄습니다") && said(before).includes("진행 기록을 쓰지 못했다"), "실제로 실패한 것을 말하지 않는다");
+  assert.ok(!said(before).includes("자동 실험이 실패했습니다"), "시작하지 않은 실험을 실패했다고 말한다");
+  assert.ok(said(before).includes("적용을 다시 할 필요는 없습니다"), "적용을 다시 해야 하는지 말하지 않는다");
+  // 다음 실험에 들어간 뒤의 실패 — 엔진의 표시가 있다
+  const after = jobNotice({ ...base, error: "모델 묶음을 읽지 못했다", progress: { kind: "auto", command: "cycle", applied, next_experiment: "started" } });
+  assert.equal(after.title, "적용은 끝났고, 다음 자동 실험이 실패했습니다");
+  assert.ok(said(after).includes("그 뒤의 자동 실험이 실패했습니다: 모델 묶음을 읽지 못했다"), said(after));
+  // 표시가 생기기 전의 기록은 단계 판으로 읽는다 — 실험 단계가 「대기」를 벗어났으면 시작한 것이다
+  const old = jobNotice({ ...base, progress: { kind: "auto", command: "cycle", applied, phases: [{ key: "apply", status: "done" }, { key: "predict", status: "done" }, { key: "branches", status: "running" }] } });
+  assert.equal(old.title, "적용은 끝났고, 다음 자동 실험이 실패했습니다");
+  assert.notEqual(before.title, after.title);
+  const words = codeOnly("../src/lib/format/lab.ts");
+  assert.ok(words.includes('job.progress?.next_experiment === "started"'), "다음 실험 시작 여부를 엔진의 표시에서 읽지 않는다");
+});
+ok("hold: an unconfirmed application locks the buttons that change the main line, and the reason is always on screen (#381 P2)", () => {
+  assert.equal(holdNotice(null), null);
+  assert.equal(holdNotice(undefined), null);
+  const by = { job_id: "job-1", command: "cycle", args: { from_step: 3, strategy: "S3" } };
+  const said = (w) => w.lines.join("\n");
+  // ① 대조하지 못한 보류 — 본선 확인이 풀 수 있다
+  const unknown = holdNotice({ status: "held", created_at: "2026-01-08T10:00:00+09:00", by, reason: "본선에 적용 · 진행을 시작한 뒤 세계 기록을 저장하기 전에 멈췄다 — 본선에 실행 기록이 없어 대조하지 못했다", main_line: { state: "unknown", reason: "본선에 실행 기록이 없어 대조하지 못했다", checked_at: "2026-01-08T10:00:01+09:00" } });
+  assert.equal(unknown.unusable, false);
+  assert.ok(unknown.title.startsWith("진행을 보류했습니다"), unknown.title);
+  assert.ok(said(unknown).includes("세계 기록을 저장하기 전에 멈췄다"), "엔진이 적은 보류 사유를 보이지 않는다");
+  assert.ok(said(unknown).includes("단계 3 의 자동 실험") && said(unknown).includes("cycle"), "어느 결정을 적용하던 명령인지 말하지 않는다");
+  assert.ok(said(unknown).includes("결정 · 진행 버튼을 잠갔습니다") && said(unknown).includes("보류가 풀리고 다시 진행할 수 있습니다"), said(unknown));
+  // ② 본선이 기록보다 앞서 있다 · 어긋났다 — 이어서 쓸 수 없다
+  for (const state of ["ahead", "damaged"]) {
+    const w = holdNotice({ status: "held", by, reason: "본선의 마지막 실행 기록(r2)이 세계 기록의 것(r1)보다 뒤다", main_line: { state, reason: "본선의 마지막 실행 기록(r2)이 세계 기록의 것(r1)보다 뒤다" } });
+    assert.equal(w.unusable, true);
+    assert.ok(w.title.startsWith("이 세계는 이어서 쓸 수 없습니다"), w.title);
+    assert.ok(said(w).includes("r2") && said(w).includes("결정을 더 적용하지 않습니다") && said(w).includes("새 가상 고객"), said(w));
+    assert.ok(!said(w).includes("다시 진행할 수 있습니다"), "이어서 쓸 수 없는 세계에 다시 진행할 수 있다고 말한다");
+  }
+  // ③ 읽지 못하는 보류 기록도 보류다
+  const broken = holdNotice({ status: "held", unreadable: "Unexpected token" });
+  assert.ok(broken.title.includes("보류 기록을 읽지 못했습니다") && said(broken).includes("Unexpected token") && said(broken).includes("잠갔습니다"), said(broken));
+  for (const w of [unknown, broken]) assert.ok(!/권장|추천|권고/.test(w.title + said(w)));
+
+  // 화면 — 보류가 있으면 「준비됨」이 꺼지고(결정 · 다른 방법 · 자동 실험 · 직접 진행이 모두 그 값으로 잠긴다) 사유가 결정 카드 위에 늘 보인다
+  const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
+  assert.ok(page.includes("loadHold(worldId)"), "세계 화면이 보류 기록을 읽지 않는다");
+  assert.ok(page.includes('holdLoad.kind === "unreadable" ? { status: "held", unreadable: holdLoad.message }'), "읽지 못한 보류 기록을 보류로 다루지 않는다");
+  assert.ok(page.includes('const ready = world.status === "ready" && !running && hold === null;'), "보류 중에도 버튼이 눌린다");
+  assert.ok(page.includes("canAct={ready && enabled}") && page.includes("<ExploreButton worldId={worldId} disabled={!ready} />"), "결정 카드 · 자동 실험 버튼이 「준비됨」을 따르지 않는다");
+  assert.ok(page.includes("{hold !== null ? <HoldNotice hold={hold} worldId={worldId} enabled={enabled} busy={running} /> : null}"), "보류 안내를 그리지 않는다");
+  assert.ok(page.indexOf("<HoldNotice") < page.indexOf("<DecisionHero"), "보류 안내가 결정 카드 아래에 있다");
+  const hero = codeOnly("../src/components/lab/auto.tsx");
+  assert.equal((hero.match(/<DecideButton [^>]*disabled=\{!canAct\}/g) ?? []).length, 2, "결정 버튼 · 다른 방법 버튼 가운데 「준비됨」을 따르지 않는 것이 있다");
+  const notice = codeOnly("../src/components/lab/hold.tsx");
+  assert.ok(notice.includes('role="alert"') && !notice.includes("<details"), "보류 사유를 접어 두었거나 알림으로 두지 않았다");
+  assert.ok(notice.includes("words.lines.map"), "보류 사유 문장을 전부 그리지 않는다");
+  assert.ok(notice.includes("<CheckButton worldId={worldId} disabled={busy} />"), "본선 확인을 요청할 길이 없다");
+  // 판정은 엔진 한 곳 — 화면과 접수 경로는 보류를 스스로 풀거나 판정하지 않는다
+  const controls = codeOnly("../src/components/lab/controls.tsx");
+  assert.ok(controls.includes('{ command: "check" }'), "본선 확인 버튼이 check 를 보내지 않는다");
+  const route = codeOnly("../src/app/api/lab/worlds/[world]/steps/route.ts");
+  assert.ok(route.includes('startLab(["check", "--world", world], world)'), "접수 경로가 본선 확인을 엔진에 넘기지 않는다");
+  assert.ok(!route.includes("hold") && !route.includes("unlink"), "접수 경로가 보류를 스스로 판정하거나 지운다");
+  for (const [name, code] of [["hold.tsx", notice], ["page.tsx", page], ["controls.tsx", controls]]) {
+    assert.ok(!/unlink|rmSync|writeFile/.test(code), `${name} 이 보류 기록을 쓰거나 지운다`);
+  }
+  // 확인하지 못한 적용의 실패 안내는 보류를 걸었다고 함께 말한다
+  const failed = jobNotice({ status: "failed", error: "x", job_id: "job-1", command: "cycle", progress: { kind: "auto", command: "cycle", held: true, apply_state: { state: "unknown", reason: "저장 전에 멈췄다" } } });
+  assert.equal(failed.title, "적용이 저장됐는지 확인하지 못했습니다");
+  assert.ok(failed.lines.join("\n").includes("이 세계의 진행을 보류했습니다"), "보류를 걸었다고 말하지 않는다");
+  // 본선을 맞대 「남은 것이 없다」고 확인된 멈춤은 적용 전 멈춤이다 — 엔진의 사유를 함께 보인다
+  const unchanged = jobNotice({ status: "failed", error: "x", job_id: "job-1", command: "cycle", progress: { kind: "auto", command: "cycle", main_line: "unchanged", apply_state: { state: "not_applied", reason: "본선의 마지막 실행 기록이 세계 기록의 것과 같다고 확인했다" } } });
+  assert.equal(unchanged.title, "적용하지 못했습니다");
+  assert.ok(unchanged.lines.join("\n").includes("같다고 확인했다") && unchanged.lines.join("\n").includes("다시 실행할 수 있습니다"), unchanged.lines.join("\n"));
+});
+ok("hold: an unknown application keeps the decision locked even when no hold file could be written (#381 4차 리뷰 P2)", () => {
+  const said = (w) => w.lines.join("\n");
+  const check = { state: "unknown", reason: "본선에 실행 기록이 없어 대조하지 못했다", checked_at: "2026-01-08T10:00:01+09:00" };
+  // 리뷰가 화면에 넣어 본 기록 — 본선을 바꾸기 시작했고 · 확인은 unknown · 보류 기록은 쓰지 못했다(held=false)
+  const record = {
+    status: "failed", error: "x", job_id: "job-1", command: "cycle", args: { from_step: 3, strategy: "S3" }, updated_at: "2026-01-08T10:00:00+09:00",
+    progress: { kind: "auto", command: "cycle", main_line: "changing", held: false, main_line_check: check, apply_state: { state: "unknown", reason: "저장 전에 멈췄다" } },
+  };
+  assert.equal(jobUnsettled(record), true);
+  const read = standingHold(null, record);
+  assert.ok(read !== null, "보류 기록이 없다고 「적용 불명」 기록을 보류로 읽지 않는다 — 같은 결정 버튼이 눌린다");
+  assert.equal(read.status, "unsettled");
+  assert.deepEqual(read.by, { job_id: "job-1", command: "cycle", args: { from_step: 3, strategy: "S3" } });
+  const words = holdNotice(read);
+  assert.equal(words.unusable, false);
+  assert.ok(words.title.startsWith("진행을 보류했습니다"), words.title);
+  assert.ok(said(words).includes("단계 3 의 자동 실험") && said(words).includes("저장 전에 멈췄다") && said(words).includes("대조하지 못했다"), said(words));
+  assert.ok(said(words).includes("결정 · 진행 버튼을 잠갔습니다") && said(words).includes("보류 기록은 남지 않았고"), said(words));
+  assert.ok(!/권장|추천|권고/.test(words.title + said(words)));
+  // 진행 기록의 확인 결과가 「앞서 있다 · 어긋났다」면 이어서 쓸 수 없다고 말한다
+  const ahead = holdNotice(standingHold(null, { ...record, progress: { ...record.progress, main_line_check: { state: "ahead", reason: "본선의 마지막 실행 기록(r2)이 세계 기록의 것(r1)보다 뒤다" } } }));
+  assert.equal(ahead.unusable, true);
+  assert.ok(said(ahead).includes("r2"), said(ahead));
+
+  // 어떤 진행 기록이 「적용 불명」인가 — 엔진 접수 창구(lab_launch.unsettled)와 같은 판독이다. 같은 표를 엔진 쪽 시험
+  // (tests/test_orchestration_lab_auto.py 의 test_which_job_records_count_as_an_unknown_application)도 본다 — 한쪽을 고치면 다른 쪽도 고친다
+  const changing = { main_line: "changing" };
+  for (const [job, expected, why] of [
+    [{ status: "failed", progress: { ...changing, held: true, apply_state: { state: "unknown" } } }, true, "보류를 걸었다는 기록도 불명이다"],
+    [{ status: "failed", progress: { ...changing } }, true, "직접 진행 · 일정 — apply_state 가 없다"],
+    [{ status: "running", progress: { ...changing } }, true, "닫지 못한 명령"],
+    [{ status: "failed", progress: { ...changing, apply_state: { state: "applied", step: 4 } } }, false, "적용은 저장됐다"],
+    [{ status: "failed", progress: { ...changing, apply_state: { state: "not_applied" } } }, false, "적용 전에 멈췄다"],
+    [{ status: "done", progress: { ...changing } }, false, "끝까지 간 옛 기록"],
+    [{ status: "failed", progress: { main_line: "unchanged" } }, false, "본선이 그대로라고 확인됐다"],
+    [{ status: "failed", progress: { main_line: "saved" } }, false, "세계 기록을 저장했다"],
+    [{ status: "failed", progress: null }, false, "본선을 바꾸기 전"],
+    [{ status: "failed" }, false, "진행 기록 없음"],
+    [null, false, "기록 없음"],
+    [undefined, false, "기록 없음"],
+  ]) {
+    assert.equal(jobUnsettled(job), expected, why);
+  }
+
+  // 엔진이 본선을 바꾸기 전에 남기는 기록(changing) — 그 명령이 도는 동안은 보류가 아니고, 멈춘 뒤에는 보류다
+  const mark = { status: "changing", created_at: "2026-01-08T10:00:00+09:00", by: { job_id: "job-1", command: "cycle", args: { from_step: 3, strategy: "S3" } }, main_line: { state: "unknown", reason: "아직 대조하지 않았다" } };
+  assert.equal(standingHold(mark, { status: "running", job_id: "job-1", command: "cycle", progress: { main_line: "changing" } }), null, "돌고 있는 명령의 자기 기록을 보류로 보인다");
+  for (const job of [{ status: "failed", job_id: "job-1" }, { status: "running", job_id: "job-2" }, { status: "running" }, null]) {
+    assert.equal(standingHold(mark, job), mark, "멈춘 명령 · 다른 명령의 「바꾸는 중」 기록을 보류로 보지 않는다");
+  }
+  const stopped = holdNotice(mark);
+  assert.equal(stopped.unusable, false);
+  assert.ok(stopped.title.includes("끝을 남기지 않고 멈췄습니다") && said(stopped).includes("결정 · 진행 버튼을 잠갔습니다") && said(stopped).includes("보류가 풀리고 다시 진행할 수 있습니다"), said(stopped));
+  // 보류 기록이 있으면 그것이 먼저다 — 진행 기록에서 읽은 것으로 바꾸지 않는다. 돌고 있는 명령은 보류로 읽지 않는다(버튼은 「진행 중」으로 잠긴다)
+  const held = { status: "held", reason: "x", main_line: check };
+  assert.equal(standingHold(held, record), held);
+  assert.equal(standingHold(held, { status: "running", job_id: "job-9" }), held);
+  assert.equal(standingHold(null, { ...record, status: "running" }), null);
+  assert.equal(standingHold(null, { status: "failed", progress: { main_line: "saved" } }), null);
+  assert.equal(standingHold(null, null), null);
+
+  // 화면 — 보류 기록 파일만 보지 않고 그 판독을 거친 값으로 「준비됨」을 끈다
+  const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
+  assert.ok(page.includes("const hold = standingHold(holdFile, job);"), "세계 화면이 진행 기록의 「적용 불명」을 보류로 읽지 않는다");
+  assert.ok(page.indexOf("const hold = standingHold(holdFile, job);") < page.indexOf('const ready = world.status === "ready" && !running && hold === null;'), "「준비됨」이 그 판독보다 먼저 정해진다");
+  assert.ok(!/const ready = [^;]*holdFile/.test(page), "「준비됨」이 보류 기록 파일만 본다");
+  // 실패 안내 — 보류 기록을 남기지 못했어도 버튼이 잠긴다고 말한다. 본선이 그대로인데 보류 기록을 못 지운 경우도 그렇게 말한다
+  const notice = jobNotice(record);
+  assert.equal(notice.title, "적용이 저장됐는지 확인하지 못했습니다");
+  assert.ok(notice.lines.join("\n").includes("보류 기록은 남기지 못했습니다") && notice.lines.join("\n").includes("결정 · 진행 버튼을 잠급니다"), notice.lines.join("\n"));
+  const stuck = jobNotice({ status: "failed", error: "x", job_id: "job-1", command: "cycle", progress: { kind: "auto", command: "cycle", main_line: "unchanged", held: true, apply_state: { state: "not_applied", reason: "같다고 확인했다" } } });
+  assert.ok(stuck.lines.join("\n").includes("보류 기록을 지우지 못해 버튼이 잠겨 있습니다") && !stuck.lines.join("\n").includes("다시 실행할 수 있습니다"), stuck.lines.join("\n"));
+});
+ok("auto decision: its period and conditions come from the experiment's record, never from the request (#381)", () => {
+  const route = codeOnly("../src/app/api/lab/worlds/[world]/steps/route.ts");
+  assert.ok(route.includes('if (body.command === "cycle") return Response.json({ message: "결정에는 기간을 보내지 않습니다'), "결정 요청이 기간을 받아 넘긴다");
+  const controls = codeOnly("../src/components/lab/controls.tsx");
+  assert.ok(controls.includes('{ command: "cycle", from, strategy }'), "결정 버튼이 단계 번호와 전략 말고 다른 것을 보낸다");
+  const auto = codeOnly("../src/components/lab/auto.tsx");
+  assert.ok(auto.includes('label="그 실험과 다른 조건으로 적용됨"') && auto.includes('label="적용 조건을 대조하지 못함"'), "조건이 다르거나 대조하지 못한 적용을 구분해 보이지 않는다");
+  assert.ok(auto.indexOf("verified === false") < auto.indexOf("decided.realized?.matches_experiment === true"), "조건 대조보다 금액 일치를 먼저 본다");
+  const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
+  assert.ok(page.includes("s.decided?.from_step === step.index"), "결정 기록을 출처 단계가 아니라 시각으로 잇는다");
+  const run = codeOnly("../src/lib/lab/run.ts");
+  assert.ok(run.includes("now.record.job_id !== before.record.job_id"), "재접수 직전에 같은 끝난 기록인지 다시 보지 않는다");
+});
+ok("auto briefing: asked without a click only when the key is in the server's environment and the lab is on", () => {
+  const local = { AIROI_DASHBOARD_HOST: "127.0.0.1" };
+  assert.equal(autoBriefFor({ ...local }), false);
+  assert.equal(autoBriefFor({ ...local, ANTHROPIC_API_KEY: "  " }), false);
+  assert.equal(autoBriefFor({ ...local, ANTHROPIC_API_KEY: "k" }), true);
+  assert.equal(autoBriefFor({ ...local, ANTHROPIC_API_KEY: "k", AIROI_LAB_AUTO_BRIEF: "0" }), false);
+  assert.equal(autoBriefFor({ AIROI_DASHBOARD_HOST: "0.0.0.0", ANTHROPIC_API_KEY: "k" }), false, "실험 제어가 꺼진 배치에서 에이전트를 부른다");
+  for (const rel of ["../src/components/lab/controls.tsx", "../src/components/lab/auto.tsx", "../src/app/(lab)/lab/[world]/page.tsx", "../src/lib/lab/enabled.ts", "../src/lib/lab/run.ts"]) {
+    const code = codeOnly(rel);
+    assert.ok(!/ANTHROPIC_API_KEY\s*[}`]|\{\s*process\.env\.ANTHROPIC_API_KEY/.test(code), `${rel} 가 키 값을 화면 · 응답에 싣는다`);
+  }
 });
 
 console.log(`\n${passed} assertions passed.`);

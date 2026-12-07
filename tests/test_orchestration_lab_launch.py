@@ -645,6 +645,74 @@ class GuardFailure(SlotCase):
         self.assertFalse((self.root / "W-none").exists())
 
 
+class UnsettledBeforeAcceptance(LaunchCase):
+    """PR #381 4차 리뷰 P2 — 새 접수는 앞 명령의 「적용 불명」을 덮기 전에 보류 기록으로 옮기고, 못 옮기면 접수하지 않는다.
+
+    전에는 창구가 접수 기록을 먼저 써서, 진행 기록에만 남아 있던 「본선을 바꾸기 시작했는데 저장됐는지 모른다」가 사라졌다.
+    """
+
+    ENGINE = "import sys; sys.stderr.write('엔진이 떴다\\n'); sys.exit(1)"
+
+    def unsettled_record(self, **progress) -> dict:
+        body = {"lab": launch.LAB, "world_id": "W-1", "job_id": "old0old0old0old0", "command": "cycle", "status": "failed",
+                "args": {"from_step": 3, "strategy": "S3"},
+                "progress": {"main_line": "changing", "held": False, "apply_state": {"state": "unknown", "reason": "저장 전에 멈췄다"},
+                             "main_line_check": {"state": "unknown", "reason": "본선에 실행 기록이 없어 대조하지 못했다"}, **progress}}
+        launch.write_job(launch.job_path("W-1"), body)
+        return body
+
+    def hold(self) -> dict | None:
+        return launch.read_job(launch.hold_path("W-1"))
+
+    def test_the_unknown_is_moved_to_a_hold_record_before_the_accepted_record_replaces_it(self) -> None:
+        old = self.unsettled_record()
+        code, err = self.run_launch(["cycle", "--world", "W-1", "--from-step", "3", "--strategy", "S3"], self.ENGINE)
+        self.assertEqual(code, 1)
+        self.assertIn("엔진이 떴다", err)                                    # 접수는 됐다 — 막는 것은 엔진의 본선 확인이다
+        self.assertNotEqual(self.job()["job_id"], old["job_id"])              # 진행 기록은 새 명령의 것이 됐고
+        hold = self.hold()                                                    # 앞 명령의 불명은 보류 기록에 남았다
+        self.assertEqual((hold["status"], hold["by"], hold["carried_from"]),
+                         ("held", {"job_id": old["job_id"], "command": "cycle", "args": old["args"]}, "job.json"))
+        self.assertEqual(hold["main_line"], old["progress"]["main_line_check"])
+        self.assertIn(launch.MAIN_LINE_UNSAVED, hold["reason"])
+        self.assertEqual(hold["release"], launch.HOLD_RELEASE)
+
+    def test_when_it_cannot_be_moved_nothing_is_accepted_and_the_old_record_stays(self) -> None:
+        old = self.unsettled_record()
+        real_write = launch.write_job
+
+        def write(path: Path, body: dict) -> None:
+            if path.name == launch.HOLD_NAME:
+                raise OSError(28, "No space left on device")
+            real_write(path, body)
+
+        with mock.patch.object(launch, "write_job", write):
+            code, err = self.run_launch(["cycle", "--world", "W-1", "--from-step", "3", "--strategy", "S3"], self.ENGINE)
+        self.assertEqual(code, launch.REFUSED_EXIT)
+        self.assertIn("보류 기록에 옮기지 못해 접수하지 않는다", err)
+        self.assertNotIn("엔진이 떴다", err)
+        self.assertEqual(self.job(), old)                                     # 앞 명령의 기록 그대로다 — 화면은 이것을 읽어 버튼을 잠근다
+        self.assertIsNone(self.hold())
+        self.assertFalse(launch.lock_path("W-1").exists())                    # 슬롯은 놓았다
+
+    def test_an_existing_hold_record_is_never_overwritten_and_a_settled_record_is_not_held(self) -> None:
+        self.unsettled_record()
+        launch.hold_path("W-1").write_text("{ 깨진 보류 기록", encoding="utf-8")   # 읽지 못하는 보류 기록도 보류다 — 그대로 둔다
+        self.assertIsNone(launch.keep_unsettled("W-1"))
+        self.assertEqual(launch.hold_path("W-1").read_text(encoding="utf-8"), "{ 깨진 보류 기록")
+        launch.hold_path("W-1").unlink()
+        for settled in ({"apply_state": {"state": "applied", "step": 4}}, {"apply_state": {"state": "not_applied"}},
+                        {"main_line": "unchanged"}, {"main_line": "saved"}):
+            with self.subTest(settled=settled):
+                self.unsettled_record(**settled)
+                self.assertIsNone(launch.keep_unsettled("W-1"))
+                self.assertIsNone(self.hold())
+        launch.job_path("W-1").unlink()
+        self.assertIsNone(launch.keep_unsettled("W-1"))                       # 진행 기록이 없는 세계
+        self.assertIsNone(launch.keep_unsettled("W-none"))
+        self.assertFalse((self.root / "W-none").exists())
+
+
 class RelayFailure(SlotCase):
     """PR #380 리뷰 4차 P2 — 출력 전달이 실패해도 살아 있는 엔진의 슬롯을 놓지 않는다."""
 

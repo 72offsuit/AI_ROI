@@ -1,41 +1,89 @@
 /**
- * Experiment lab — the list of worlds and the form that makes a new one.
+ * Experiment lab — the start.
  *
- * This is where the product starts: choose how many customers and how long a history, make the
- * world, then predict → compare strategies → adopt one and move time forward → predict again.
- * Every world keeps its steps, so past experiments can be reopened and set side by side.
+ * The product's question is the deck's: "쿠폰, 누구에게 보내야 남을까요?" The answer starts with one button. The engine
+ * makes the customers, lets them live through the past months, runs the seven ways of sending in parallel worlds and
+ * writes what it would pick; the person decides. Designing an experiment by hand is still possible, one step down —
+ * it is the exception, not the way in.
+ *
+ * Below the button: every world made so far, each with the decision it is waiting on or the last one it took.
  */
 import type { Metadata } from "next";
 import Link from "next/link";
 
 import { listWorlds } from "@/lib/artifacts/lab";
-import type { LabStep } from "@/lib/artifacts/lab-types";
-import { strategyTitle } from "@/lib/format/lab";
+import type { LabStep, LabWorld } from "@/lib/artifacts/lab-types";
+import { pendingDecision, strategyTitle, verdictWords } from "@/lib/format/lab";
 import { labEnabled } from "@/lib/lab/run";
-import { fmtId, fmtInt, fmtKrw, fmtStamp, isNum } from "@/lib/format/sprint";
+import { fmtInt, fmtKrw, fmtStamp, isNum } from "@/lib/format/sprint";
 import { StateChip } from "@/components/StateChip";
-import { CreateWorldForm } from "@/components/lab/controls";
-import { LabFlow, LabHeader } from "@/components/lab/views";
-import { Section, TableWrap, TD, TDR, TH, THR } from "@/components/sprint/SprintFrame";
+import { AutoStartForm, CreateWorldForm } from "@/components/lab/controls";
+import { LabHeader } from "@/components/lab/views";
+import { Section } from "@/components/sprint/SprintFrame";
 import { Txt, Val } from "@/components/sprint/Value";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "실험실" };
 
-/** The best row of a world's most recent comparison — as recorded, not re-ranked across steps. */
-function lastComparison(steps: LabStep[]): { step: LabStep; best: { id: string; value: number } | null } | null {
-  for (let i = steps.length - 1; i >= 0; i--) {
-    const step = steps[i];
-    if (step.kind !== "compare") continue;
-    let best: { id: string; value: number } | null = null;
-    for (const row of step.strategies ?? []) {
-      const m = row.incremental_profit;
-      if (m?.status !== "ok" || !isNum(m.value)) continue;
-      if (best === null || m.value > best.value) best = { id: row.id, value: m.value };
-    }
-    return { step, best };
-  }
+const HOW = [
+  { n: "1", title: "가상 고객을 만듭니다", body: "고른 인원의 고객이 장보기몰에서 12개월 생활한 기록이 생깁니다." },
+  { n: "2", title: "일곱 가지 방법을 한꺼번에 실험합니다", body: "같은 고객 · 같은 시점에서 세계를 갈라, 보내는 방법마다 따로 42일을 돌립니다." },
+  { n: "3", title: "무엇을 고를지 정리해 드립니다", body: "가장 많이 남긴 방법, 그 근거 네 가지, 보낼 고객 목록. 고르는 것은 사람입니다." },
+] as const;
+
+/** The most recent automatic experiment of a world, newest first — as recorded. */
+function lastExplore(steps: LabStep[]): LabStep | null {
+  for (let i = steps.length - 1; i >= 0; i -= 1) if (steps[i].kind === "explore") return steps[i];
   return null;
+}
+
+function WorldCard({ worldId, world }: { worldId: string; world: LabWorld }) {
+  const steps = world.steps ?? [];
+  const pending = pendingDecision(steps, world.timeline?.now);
+  const last = pending ?? lastExplore(steps);
+  const words = last === null ? null : verdictWords(last.decision);
+  const pick = last?.decision?.pick ?? null;
+  const row = (last?.strategies ?? []).find((r) => r.id === pick);
+  const gain = row?.incremental_profit?.status === "ok" && isNum(row.incremental_profit.value) ? row.incremental_profit.value : null;
+  return (
+    <li className="flex flex-col gap-sm rounded-lg border border-border bg-surface p-base">
+      <div className="flex flex-wrap items-start justify-between gap-sm">
+        <div className="min-w-0">
+          <Link href={`/lab/${worldId}`} className="text-headline-sm text-primary underline">
+            {typeof world.name === "string" && world.name.length > 0 ? world.name : worldId}
+          </Link>
+          <p className="text-body-sm text-text-secondary">
+            가상 고객 <Val text={fmtInt(world.config?.num_customers)} />명 · <Txt text={fmtStamp(world.timeline?.start)} /> ~ <Txt text={fmtStamp(world.timeline?.now)} />
+          </p>
+        </div>
+        {world.status === "ready" ? (
+          pending !== null ? <StateChip state="provisional" label="결정 대기" /> : <StateChip state="planned" label="대기 중인 결정 없음" />
+        ) : world.status === "running" ? (
+          <StateChip state="provisional" label="만드는 중" />
+        ) : (
+          <StateChip state="violation" label={`실패 · ${world.error ?? "사유 미표기"}`} />
+        )}
+      </div>
+      {last === null || words === null ? (
+        <p className="text-body-sm text-text-secondary">아직 자동 실험을 돌리지 않았습니다.</p>
+      ) : (
+        <p className="text-body-sm text-text">
+          <span className="text-text-secondary"><Txt text={fmtStamp(last.at)} /> 시점 · </span>
+          {pick === null ? "선택 없음" : strategyTitle(pick)} · 기존 규칙 대비 <Val text={fmtKrw(gain, true)} />
+          <span className="block text-text-secondary">{words.title}</span>
+        </p>
+      )}
+      {isNum(world.ledger?.n_decisions) && world.ledger.n_decisions > 0 ? (
+        <p className="text-body-sm text-text">
+          내린 결정 <Val text={fmtInt(world.ledger.n_decisions)} />번 · 기존 규칙보다 더 남긴 이익{" "}
+          <Val text={fmtKrw(world.ledger.totals?.vs_rule?.status === "ok" && isNum(world.ledger.totals.vs_rule.value) ? world.ledger.totals.vs_rule.value : null, true)} />
+        </p>
+      ) : null}
+      <Link href={`/lab/${worldId}`} className="text-label-md text-primary underline">
+        {pending !== null ? "결정하러 가기" : "열어 보기"}
+      </Link>
+    </li>
+  );
 }
 
 export default async function LabPage() {
@@ -43,74 +91,49 @@ export default async function LabPage() {
   const enabled = labEnabled();
   return (
     <div className="flex flex-col gap-lg">
-      <LabHeader title="실험실" description="가상 고객을 원하는 인원 · 기간으로 만들고, 시점마다 예측을 보고, 전략을 골라 견준 뒤 하나를 적용해 시간을 보냅니다. 그 과정을 되풀이하며 실험 기록을 쌓습니다." />
-      <LabFlow />
+      <LabHeader title="쿠폰, 누구에게 보내야 남을까요?" description="버튼 한 번이면 가상 고객을 만들고, 보내는 방법 일곱 가지를 한꺼번에 실험해, 무엇을 고를지까지 정리합니다." />
 
-      <Section title="새 세계 만들기" note="고객의 성향은 시뮬레이터가 정합니다. 여기서는 인원 · 과거 기간 · seed 만 고릅니다.">
-        {enabled ? <CreateWorldForm disabled={false} /> : <StateChip state="env_blocked" label="이 배치에서는 실험 제어가 꺼져 있습니다" />}
-      </Section>
+      <section className="flex flex-col gap-lg rounded-lg border border-primary bg-surface p-lg">
+        <ol className="grid grid-cols-1 gap-sm md:grid-cols-3" aria-label="자동 실험이 하는 일">
+          {HOW.map((step) => (
+            <li key={step.n} className="flex gap-md rounded-lg border border-border bg-surface-muted px-base py-md">
+              <span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary font-mono text-label-md text-on-primary">{step.n}</span>
+              <span className="min-w-0">
+                <span className="block text-label-md text-text">{step.title}</span>
+                <span className="mt-xs block text-body-sm text-text-secondary">{step.body}</span>
+              </span>
+            </li>
+          ))}
+        </ol>
+        {enabled ? <AutoStartForm disabled={false} /> : <StateChip state="env_blocked" label="이 배치에서는 실험 제어가 꺼져 있습니다 — 기록은 아래에서 볼 수 있습니다" />}
+      </section>
 
-      <Section title="실험 기록" note="만든 순서의 역순입니다. 세계를 열면 단계별 예측과 결과가 그대로 남아 있습니다.">
+      <Section title="만들어 둔 가상 고객" note="최근 것이 위입니다. 결정을 기다리는 것은 열어서 한 번 누르면 42일 뒤로 넘어갑니다.">
         {worlds.length === 0 ? (
-          <p className="text-body-md text-text">아직 만든 세계가 없습니다. 위에서 하나 만들어 시작합니다.</p>
+          <p className="text-body-md text-text">아직 없습니다. 위의 버튼으로 처음 만듭니다.</p>
         ) : (
-          <TableWrap label="실험 기록 표">
-            <thead>
-              <tr>
-                <th className={TH}>세계</th>
-                <th className={THR}>고객</th>
-                <th className={TH}>기간</th>
-                <th className={THR}>단계</th>
-                <th className={TH}>마지막 비교에서 가장 높았던 전략</th>
-                <th className={TH}>상태</th>
-              </tr>
-            </thead>
-            <tbody>
-              {worlds.map(({ worldId, load }) => {
-                if (load.kind !== "ok") {
-                  return (
-                    <tr key={worldId}>
-                      <td className={TD}><code className="font-mono">{worldId}</code></td>
-                      <td className={TD} colSpan={5}><StateChip state="violation" label="기록을 읽을 수 없습니다" /> {load.kind === "unreadable" ? load.message : ""}</td>
-                    </tr>
-                  );
-                }
-                const w = load.record;
-                const steps = w.steps ?? [];
-                const last = lastComparison(steps);
-                return (
-                  <tr key={worldId}>
-                    <td className={TD}>
-                      <Link href={`/lab/${worldId}`} className="text-label-md text-primary underline">{typeof w.name === "string" && w.name.length > 0 ? w.name : worldId}</Link>
-                      <span className="block text-body-sm text-text-secondary">seed <Val text={fmtId(w.config?.seed)} /> · 만든 때 <Txt text={fmtStamp(w.created_at)} /></span>
-                    </td>
-                    <td className={TDR}><Val text={fmtInt(w.config?.num_customers)} /></td>
-                    <td className={`${TD} whitespace-nowrap`}><Txt text={fmtStamp(w.timeline?.start)} /> ~ <Txt text={fmtStamp(w.timeline?.now)} /></td>
-                    <td className={TDR}><Val text={fmtInt(steps.length)} /></td>
-                    <td className={TD}>
-                      {last === null ? (
-                        <span className="text-text-secondary">아직 비교하지 않았습니다</span>
-                      ) : last.best === null ? (
-                        <span className="text-(--obs-absent-ink)">계산 불가</span>
-                      ) : (
-                        <>
-                          {strategyTitle(last.best.id)}
-                          <span className="block text-body-sm text-text-secondary">
-                            기준({typeof last.step.baseline === "string" ? last.step.baseline : "미표기"}) 대비 <Val text={fmtKrw(last.best.value, true)} /> · <Txt text={fmtStamp(last.step.at)} /> 시점
-                          </span>
-                        </>
-                      )}
-                    </td>
-                    <td className={TD}>
-                      {w.status === "ready" ? <StateChip state="ok" label="준비됨" /> : w.status === "running" ? <StateChip state="provisional" label="만드는 중" /> : <StateChip state="violation" label={`실패 · ${w.error ?? "사유 미표기"}`} />}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </TableWrap>
+          <ul className="grid grid-cols-1 gap-md lg:grid-cols-2">
+            {worlds.map(({ worldId, load }) =>
+              load.kind === "ok" ? (
+                <WorldCard key={worldId} worldId={worldId} world={load.record} />
+              ) : (
+                <li key={worldId} className="rounded-lg border border-border bg-surface p-base">
+                  <code className="font-mono">{worldId}</code> <StateChip state="violation" label="기록을 읽을 수 없습니다" /> {load.kind === "unreadable" ? load.message : ""}
+                </li>
+              ),
+            )}
+          </ul>
         )}
       </Section>
+
+      <details className="rounded-lg border border-border bg-surface px-lg py-md">
+        <summary className="cursor-pointer text-label-md text-text-secondary">직접 실험하기 — 고객만 만들고 조건을 손으로 정하기 · 두 실험 나란히 보기</summary>
+        <p className="mt-sm text-body-sm text-text-secondary">방법 · 예산 · 쿠폰 종류 · 사용자 규칙 · 예측 모델을 직접 골라 실험하려면 고객만 만든 뒤, 그 화면의 「직접 실험」에서 조건을 정합니다.</p>
+        <div className="mt-md">{enabled ? <CreateWorldForm disabled={false} /> : <StateChip state="env_blocked" label="이 배치에서는 실험 제어가 꺼져 있습니다" />}</div>
+        <p className="mt-md text-body-sm text-text">
+          <Link href="/lab/compare" className="text-primary underline">두 실험 나란히 보기</Link>
+        </p>
+      </details>
     </div>
   );
 }

@@ -32,11 +32,18 @@ export function LabHeader({ title, description, children }: { title: string; des
         {children}
       </div>
       <p className="max-w-[80ch] text-body-md text-text-secondary">{description}</p>
-      <p className="rounded-lg border border-(--obs-provisional-border) bg-(--obs-gap-surface) px-base py-sm text-body-sm text-text" role="note">
-        <StateChip state="provisional" label="탐색 실행" /> 가상 고객 시뮬레이션에서 한 번씩 돌려 보는 실험입니다. 봉인한 최종 평가(스프린트 결과)와 별개이고,
-        이익은 그 기간 세계 전체의 값이며 구간 추정이 없습니다 — 방향을 보는 용도입니다.
-      </p>
+      <LabNotice />
     </header>
+  );
+}
+
+/** The one-line notice every lab screen carries: this is an exploratory run on virtual customers, not the sealed evaluation. */
+export function LabNotice() {
+  return (
+    <p className="flex flex-wrap items-center gap-sm text-body-sm text-text-secondary" role="note">
+      <StateChip state="provisional" label="탐색 실행" />
+      <span>가상 고객으로 돌려 보는 실험입니다. 방향을 보는 용도이고, 봉인한 최종 평가(스프린트 결과)와는 별개입니다.</span>
+    </p>
   );
 }
 
@@ -66,8 +73,9 @@ export function LabFlow({ current }: { current?: number }) {
  * The last command of this world, from `job.json`: waiting to start, running, refused, or failed.
  * The words come from `jobNotice` — a failure says what was recorded and where it stopped (#380 review P2).
  */
-export function JobBanner({ job }: { job: LabJob | null }) {
-  const notice = jobNotice(job);
+export function JobBanner({ job, world = null }: { job: LabJob | null; world?: LabWorld | null }) {
+  // The world record is passed so a failed decision can be matched to the step it saved (by the command's id) — looked up, not judged here.
+  const notice = jobNotice(job, world);
   if (job === null || notice === null) return null;
   const stamps = (
     <p className="mt-sm text-body-sm text-text-secondary">
@@ -112,7 +120,7 @@ export function JobBanner({ job }: { job: LabJob | null }) {
 export function Timeline({ world }: { world: LabWorld }) {
   const steps = world.steps ?? [];
   const main = steps.filter((s) => s.kind === "create" || s.kind === "advance");
-  const compares = steps.filter((s) => s.kind === "compare");
+  const compares = steps.filter((s) => s.kind === "compare" || s.kind === "explore");
   return (
     <Section title="타임라인" note="왼쪽에서 오른쪽으로 시간이 흐릅니다. 진행한 구간의 너비는 기간(일)에 비례하고(과거 기록 칸은 줄여 그렸습니다), ◆ 는 그 시점에서 전략을 갈라 견준 자리입니다.">
       <ol className="flex items-stretch gap-xs overflow-x-auto pb-xs">
@@ -213,7 +221,7 @@ function CreateCard({ step }: { step: LabStep }) {
   );
 }
 
-function Prediction({ step }: { step: LabStep }) {
+export function Prediction({ step }: { step: LabStep }) {
   const p = step.prediction;
   if (p === null || p === undefined) return null;
   const counts = p.churn?.histogram?.counts ?? [];
@@ -276,7 +284,7 @@ function Prediction({ step }: { step: LabStep }) {
   );
 }
 
-const QUADRANT: Record<string, string> = {
+export const QUADRANT: Record<string, string> = {
   Persuadables: "보내야 사는 고객",
   "Sure Things": "안 보내도 사는 고객",
   "Lost Causes": "보내도 안 사는 고객",
@@ -421,7 +429,7 @@ function AdvanceCard({ step }: { step: LabStep }) {
 
 export function StepCard({ step, worldId, canAct }: { step: LabStep; worldId: string; canAct: boolean }) {
   if (step.kind === "create") return <CreateCard step={step} />;
-  if (step.kind === "compare") return <CompareCard step={step} worldId={worldId} canAct={canAct} />;
+  if (step.kind === "compare" || step.kind === "explore") return <CompareCard step={step} worldId={worldId} canAct={canAct} />;
   if (step.kind === "advance") return <AdvanceCard step={step} />;
   return (
     <StepShell step={step}>

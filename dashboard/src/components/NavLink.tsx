@@ -10,8 +10,10 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-export function NavLink({ href, label }: { href: string; label: string }) {
-  const current = usePathname() === href;
+export function NavLink({ href, label, nested = false }: { href: string; label: string; nested?: boolean }) {
+  const path = usePathname();
+  // `nested` — the link stands for a whole group of screens (e.g. /lab and every /lab/<world> under it).
+  const current = path === href || (nested && typeof path === "string" && path.startsWith(`${href}/`));
   return (
     <Link
       href={href}

@@ -5,7 +5,7 @@
  * thing: the file's id (S0 … S6 · RULE) is always printed next to the plain name. A name is a gloss,
  * not a result (DG-3) — an id that is not listed is shown as written.
  */
-import type { LabJob, LabRule, LabStep } from "@/lib/artifacts/lab-types";
+import type { LabDecision, LabHold, LabJob, LabRule, LabStep, LabWorld } from "@/lib/artifacts/lab-types";
 // Relative with the extension on purpose: scripts/check-state-map.mjs loads this file with plain Node,
 // which resolves neither the "@/…" alias nor an extensionless path.
 import { armGloss } from "./sprint-customers.ts";
@@ -21,6 +21,61 @@ const STRATEGY_PLAIN: Record<string, string> = {
   S6: "규칙이 고른 고객 + AI 가 고른 쿠폰",
   RULE: "사용자 규칙",
 };
+
+/**
+ * One short line per strategy for boards where seven of them sit in a column — who gets something, and what.
+ * A gloss of `src/decision/strategies.py`, shorter than `strategyGloss`; it promises nothing the longer one does not.
+ */
+const STRATEGY_SHORT: Record<string, string> = {
+  S0: "아무에게도 보내지 않습니다",
+  S1: "28~90일 동안 안 산 고객(2회 이상 구매)에게 같은 쿠폰",
+  S2: "떠날 확률이 높은 고객부터, 같은 쿠폰",
+  S3: "쿠폰 효과가 있을 고객에게, 고객마다 효과가 가장 큰 것",
+  S4: "효과 × 고객 가치 − 비용이 남는 고객에게, 고객마다 가장 남는 것",
+  S5: "S4 의 기준으로, 예산 안에서 고객과 쿠폰을 함께 고름(근사)",
+  S6: "기존 규칙이 고른 고객에게, AI 가 고객마다 고른 것",
+  RULE: "사용자가 정한 규칙의 고객에게, 정한 것",
+};
+
+/**
+ * Who a strategy sends to, as a noun phrase — for the decision headline, which answers the screen's own question
+ * (「누구에게 보내야 남을까요?」) with people, not with a method's name. A gloss of `src/decision/strategies.py`.
+ */
+const STRATEGY_WHO: Record<string, string> = {
+  S1: "마지막 구매 뒤 28~90일이 지난 고객",
+  S2: "떠날 확률이 높은 고객",
+  S3: "쿠폰 효과가 있을 것으로 예측된 고객",
+  S4: "쿠폰 효과와 고객 가치를 따져 고른 고객",
+  S5: "예산 안에서 효과와 가치를 따져 고른 고객",
+  S6: "기존 규칙이 고른 고객",
+};
+
+export function strategyWho(id: unknown): string | null {
+  if (typeof id !== "string") return null;
+  return Object.hasOwn(STRATEGY_WHO, id) ? STRATEGY_WHO[id] : null;
+}
+
+export function strategyShort(id: unknown): string | null {
+  if (typeof id !== "string") return null;
+  return Object.hasOwn(STRATEGY_SHORT, id) ? STRATEGY_SHORT[id] : null;
+}
+
+/**
+ * Sizes offered for a one-click start. The last one is the assignment's own scale (20,000 customers, 12 months).
+ * The minutes are what one laptop took on 2026-12-06 ~ 07 with a 12-month history (2,000: 2m03s · 5,000: 5m31s ·
+ * 20,000: 25m09s); they are a guide, not a promise.
+ */
+export const AUTO_SIZES = [
+  { customers: 2000, label: "빠르게", people: "2,000명", time: "약 2분" },
+  { customers: 5000, label: "보통", people: "5,000명", time: "약 6분" },
+  { customers: 20000, label: "과제 규모", people: "20,000명", time: "약 25분" },
+] as const;
+
+/** "이 규모는 보통 약 25분 걸립니다" — only for a size in the table; any other size has no measured time to quote. */
+export function autoEstimate(customers: unknown): string | null {
+  const size = AUTO_SIZES.find((item) => item.customers === customers);
+  return size === undefined ? null : `이 규모는 보통 ${size.time} 걸립니다`;
+}
 
 /** Order the forms list strategies in. */
 export const LAB_STRATEGIES = ["S0", "S1", "S2", "S3", "S4", "S5", "S6", "RULE"] as const;
@@ -55,6 +110,7 @@ export function armTitle(arm: string): string {
 export function stepTitle(step: LabStep): string {
   if (step.kind === "create") return "세계 만들기 · 과거 기록 생성";
   if (step.kind === "compare") return "전략 비교 — 같은 시점에서 갈라 보기";
+  if (step.kind === "explore") return "자동 실험 — 일곱 가지 방법을 한 번에";
   if (step.kind === "advance") {
     const id = step.applied?.id;
     return typeof id === "string" && id.length > 0 ? `적용해 진행 — ${strategyTitle(id)}` : "처치 없이 진행";
@@ -74,6 +130,47 @@ export function jobActive(job: LabJob | null | undefined): boolean {
   return job !== null && job !== undefined && (job.status === "starting" || job.status === "running");
 }
 
+/**
+ * True when a command's own record says it started changing the main line and nothing in it says how that ended —
+ * the same reading the engine's front desk does before it lets a new command replace the record
+ * (`lab_launch.unsettled`): `main_line` still "changing", the command did not finish, and the closing record does not
+ * say "applied" or "not_applied". A reading of recorded fields, not a judgement of the main line.
+ */
+export function jobUnsettled(job: LabJob | null | undefined): boolean {
+  if (job === null || job === undefined || job.status === "done") return false;
+  const progress = job.progress;
+  if (progress === null || progress === undefined || progress.main_line !== "changing") return false;
+  const state = typeof progress.apply_state === "object" && progress.apply_state !== null ? progress.apply_state.state : undefined;
+  return !(state === "applied" || state === "not_applied");
+}
+
+/**
+ * The hold the page acts on: what locks the decision buttons and what the notice prints (#381 fourth review P2).
+ *
+ *  - A hold file marked "changing" by the command that is still running is that command's own write-ahead mark, not
+ *    a hold yet — the buttons are locked by the running command anyway. It becomes a hold the moment the command is
+ *    no longer running.
+ *  - Any other hold file is a hold.
+ *  - No hold file, but the last command's record says its application is unknown (`jobUnsettled`): still a hold. The
+ *    engine could not leave a hold file; the record itself is the evidence, and the same decision must not be one
+ *    click away. The engine moves it into a hold file when the next command is accepted.
+ */
+export function standingHold(hold: LabHold | null | undefined, job: LabJob | null | undefined): LabHold | null {
+  if (hold !== null && hold !== undefined) {
+    const own = hold.status === "changing" && jobActive(job) && typeof job?.job_id === "string" && job.job_id === hold.by?.job_id;
+    return own ? null : hold;
+  }
+  if (job === null || job === undefined || jobActive(job) || !jobUnsettled(job)) return null;
+  const closed = typeof job.progress?.apply_state === "object" && job.progress.apply_state !== null ? job.progress.apply_state : null;
+  return {
+    status: "unsettled",
+    created_at: job.updated_at,
+    by: { job_id: job.job_id, command: job.command, args: job.args },
+    reason: typeof closed?.reason === "string" && closed.reason.length > 0 ? closed.reason : null,
+    main_line: job.progress?.main_line_check,
+  };
+}
+
 export interface JobNotice {
   tone: "starting" | "running" | "failed" | "refused";
   title: string;
@@ -83,11 +180,106 @@ export interface JobNotice {
 const count = (value: unknown): number | null => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null);
 
 /**
+ * Whether this command's application is in the record, and as which step (#381 re-review). Two proofs, in this order:
+ * the engine's own note that the step was saved (`progress.applied` — written the moment the save returned), or a step
+ * in the world record that carries this command's id (looked up, not computed — it survives a failure that happened
+ * before the note could be written). Anything else is not proof, and returns null.
+ */
+function appliedBy(job: LabJob, world?: LabWorld | null): { step: number; strategy: string | null; at?: string; end?: string } | null {
+  const noted = typeof job.progress?.applied === "object" && job.progress.applied !== null ? job.progress.applied : null;
+  if (noted !== null && count(noted.step) !== null) {
+    return { step: noted.step as number, strategy: typeof noted.strategy === "string" ? noted.strategy : null, at: noted.at, end: noted.end };
+  }
+  // 실패로 닫을 때 엔진이 세계 기록에서 이 명령의 단계를 찾아 적은 것 — 위의 메모를 쓰기 전에 멈춘 경우의 근거다.
+  const closed = typeof job.progress?.apply_state === "object" && job.progress.apply_state !== null ? job.progress.apply_state : null;
+  if (closed !== null && closed.state === "applied" && count(closed.step) !== null) {
+    const asked = job.args?.strategy;
+    return { step: closed.step as number, strategy: typeof asked === "string" ? asked : "S0", at: closed.at, end: closed.end };
+  }
+  if (typeof job.job_id !== "string" || job.job_id.length === 0) return null;
+  const step = (world?.steps ?? []).find((s) => s.kind === "advance" && s.job_id === job.job_id);
+  if (step === undefined || count(step.index) === null) return null;
+  return { step: step.index, strategy: typeof step.applied?.id === "string" ? step.applied.id : "S0", at: step.at, end: step.end };
+}
+
+/** The phases that belong to the next automatic experiment of a `cycle` — everything after "apply". */
+const EXPERIMENT_PHASES = new Set(["predict", "branches", "budget", "decide"]);
+
+/**
+ * Whether a `cycle` got as far as its next automatic experiment (#381 re-review P3). The engine marks it
+ * (`next_experiment: "started"`) only after the note that the application was saved has been written; a record from
+ * before that mark is read by its phase board — an experiment phase that left "pending" means it had started.
+ */
+function nextExperimentStarted(job: LabJob): boolean {
+  if (job.progress?.next_experiment === "started") return true;
+  return (job.progress?.phases ?? []).some((phase) => typeof phase.key === "string" && EXPERIMENT_PHASES.has(phase.key) && phase.status !== "pending");
+}
+
+export interface HoldWords {
+  /** True when the engine found the main line ahead of (or inconsistent with) the record — this world cannot be continued. */
+  unusable: boolean;
+  title: string;
+  lines: string[];
+}
+
+/**
+ * What the screen says while a world is on hold (#381 re-review P2) — a pure mapping of the engine's hold record.
+ * The screen decides nothing here: the engine wrote the hold, the engine's check lifts it. Reasons are always shown.
+ */
+export function holdNotice(hold: LabHold | null | undefined): HoldWords | null {
+  if (hold === null || hold === undefined) return null;
+  const lines: string[] = [];
+  const by = hold.by ?? null;
+  if (typeof by?.command === "string") {
+    const asked = by.args ?? {};
+    const decision =
+      by.command === "cycle" && typeof asked.from_step === "number"
+        ? ` — 단계 ${asked.from_step} 의 자동 실험에서 ${typeof asked.strategy === "string" && asked.strategy !== "S0" ? strategyTitle(asked.strategy) : "보내지 않고 진행"}을(를) 적용하던 결정`
+        : "";
+    lines.push(`${hold.status === "unsettled" ? "끝을 확인하지 못한 명령" : "보류를 남긴 명령"}: ${by.command}${decision} · ${fmtStamp(hold.created_at) ?? "시각 미표기"}`);
+  }
+  if (typeof hold.unreadable === "string") {
+    lines.push(`보류 기록을 읽지 못했습니다 — ${hold.unreadable}`);
+    lines.push("보류가 풀렸다고 볼 근거가 없어 결정 · 진행 버튼을 잠갔습니다. 본선 상태를 확인해 본선이 세계 기록과 같으면 풀립니다.");
+    return { unusable: false, title: "진행을 보류했습니다 — 보류 기록을 읽지 못했습니다", lines };
+  }
+  const state = hold.main_line?.state;
+  const checked = fmtStamp(hold.main_line?.checked_at);
+  if (hold.status === "changing") {
+    // 본선을 바꾸기 전에 엔진이 남긴 기록이 그대로 있다 — 그 명령은 세계 기록을 저장했다는 기록도, 멈춘 뒤의 확인도 남기지 못했다.
+    lines.push("이 명령은 본선을 바꾸기 시작한다는 기록을 남긴 뒤, 세계 기록을 저장했다는 기록 없이 멈췄습니다 — 적용이 저장됐는지 확인하지 못했습니다.");
+    lines.push("확인될 때까지 결정 · 진행 버튼을 잠갔습니다 — 같은 결정이 두 번 적용되지 않게 하기 위해서입니다.");
+    lines.push("본선 상태를 확인해 본선이 세계 기록과 같으면(적용 전에 멈춘 것이면) 보류가 풀리고 다시 진행할 수 있습니다.");
+    return { unusable: false, title: "진행을 보류했습니다 — 본선을 바꾸던 명령이 끝을 남기지 않고 멈췄습니다", lines };
+  }
+  if (hold.status === "unsettled" && state !== "ahead" && state !== "damaged") {
+    // 보류 기록은 없다 — 지난 명령의 진행 기록이 「적용 불명」이라고 말한다. 그 기록이 근거다.
+    if (typeof hold.reason === "string" && hold.reason.length > 0) lines.push(hold.reason);
+    lines.push("이 명령은 본선을 바꾸기 시작한 뒤, 적용이 세계 기록에 저장됐는지 확인하지 못한 채 끝났습니다. 보류 기록은 남지 않았고, 이 명령의 진행 기록이 근거입니다.");
+    if (state === "unknown") lines.push(`본선 확인(${checked ?? "시각 미표기"}): 대조하지 못했습니다 — ${hold.main_line?.reason ?? "사유 미표기"}`);
+    lines.push("확인될 때까지 결정 · 진행 버튼을 잠갔습니다 — 같은 결정이 두 번 적용되지 않게 하기 위해서입니다.");
+    lines.push("본선 상태를 확인하면 엔진이 이 기록을 보류 기록으로 옮기고 본선을 대조합니다 — 본선이 세계 기록과 같으면 풀리고 다시 진행할 수 있습니다.");
+    return { unusable: false, title: "진행을 보류했습니다 — 지난 적용이 저장됐는지 확인하지 못했습니다", lines };
+  }
+  lines.push(typeof hold.reason === "string" && hold.reason.length > 0 ? hold.reason : "사유가 기록되지 않았습니다");
+  if (state === "ahead" || state === "damaged") {
+    lines.push(`본선 확인(${checked ?? "시각 미표기"}): ${hold.main_line?.reason ?? "사유 미표기"}`);
+    lines.push("본선(가상 고객의 행동 기록)과 세계 기록이 어긋나 있어, 이 세계에는 결정을 더 적용하지 않습니다 — 결정 · 진행 버튼을 잠갔습니다.");
+    lines.push("지금까지의 기록은 그대로 볼 수 있습니다. 이어서 실험하려면 실험실 처음에서 새 가상 고객을 만듭니다.");
+    return { unusable: true, title: "이 세계는 이어서 쓸 수 없습니다 — 본선과 세계 기록이 어긋났습니다", lines };
+  }
+  lines.push(`본선 확인(${checked ?? "시각 미표기"}): 대조하지 못했습니다 — ${hold.main_line?.reason ?? "사유 미표기"}`);
+  lines.push("확인될 때까지 결정 · 진행 버튼을 잠갔습니다 — 같은 결정이 두 번 적용되지 않게 하기 위해서입니다.");
+  lines.push("본선 상태를 확인해 본선이 세계 기록과 같으면(적용 전에 멈춘 것이면) 보류가 풀리고 다시 진행할 수 있습니다.");
+  return { unusable: false, title: "진행을 보류했습니다 — 지난 적용이 저장됐는지 확인하지 못했습니다", lines };
+}
+
+/**
  * What the screen says about the last command (#380 review P2). A failure says what was recorded and where it
  * stopped, from the engine's own progress record — it does not claim "nothing changed" when earlier segments of a
  * schedule are already in the record. A refusal is not a failure: nothing ran.
  */
-export function jobNotice(job: LabJob | null | undefined): JobNotice | null {
+export function jobNotice(job: LabJob | null | undefined, world?: LabWorld | null): JobNotice | null {
   if (job === null || job === undefined) return null;
   const error = typeof job.error === "string" && job.error.length > 0 ? job.error : "사유가 기록되지 않았습니다";
   if (job.status === "starting") {
@@ -138,6 +330,51 @@ export function jobNotice(job: LabJob | null | undefined): JobNotice | null {
     lines.push("같은 조건으로 다시 실행할 수 있습니다.");
     return { tone: "failed", title: "전략 비교가 실패했습니다", lines };
   }
+  if (progress?.kind === "auto") {
+    const removed = count(progress.cleanup?.removed);
+    const applied = appliedBy(job, world);
+    if (applied !== null) {
+      // 결정의 적용은 끝나 단계로 남았고, 그 뒤의 자동 실험만 실패했다 — 「남지 않았다」고 말하면 거짓이다.
+      const what = applied.strategy !== null && applied.strategy !== "S0" ? strategyTitle(applied.strategy) : "보내지 않고 진행";
+      const kept = `고른 방법의 적용은 끝나 단계 ${applied.step} 로 남았습니다 — ${what} · ${fmtStamp(applied.at) ?? "미표기"} ~ ${fmtStamp(applied.end) ?? "미표기"}. 세계의 지금은 ${fmtStamp(applied.end) ?? "미표기"} 입니다.`;
+      if (!nextExperimentStarted(job)) {
+        // 적용을 저장한 뒤 · 다음 자동 실험에 들어가기 전에 멈췄다(예: 진행 기록 쓰기 실패) — 실험은 실패한 것이 아니라 시작하지 않았다.
+        return {
+          tone: "failed",
+          title: "적용은 끝났고, 다음 자동 실험은 시작하지 못했습니다",
+          lines: [kept, `다음 자동 실험에 들어가기 전에 멈췄습니다 — 실패한 것: ${error}`, "적용을 다시 할 필요는 없습니다. 지금 시점에서 자동 실험을 돌리면 됩니다."],
+        };
+      }
+      const out = [
+        kept,
+        `그 뒤의 자동 실험이 실패했습니다: ${error}`,
+      ];
+      if (removed !== null && removed > 0) out.push(`실패한 실험이 만든 분기 ${removed}개는 지웠습니다.`);
+      out.push("적용을 다시 할 필요는 없습니다. 지금 시점에서 자동 실험만 다시 돌릴 수 있습니다.");
+      return { tone: "failed", title: "적용은 끝났고, 다음 자동 실험이 실패했습니다", lines: out };
+    }
+    const state = typeof progress.apply_state === "object" && progress.apply_state !== null ? progress.apply_state : null;
+    if ((progress.command ?? job.command) === "cycle" && state?.state !== "not_applied") {
+      // 결정을 적용하던 명령인데 적용이 저장됐다는 근거도, 적용 전에 멈췄다는 기록도 없다 — 「세계가 그대로」라고 말하지 않는다.
+      if (typeof state?.reason === "string" && state.reason.length > 0) lines.push(state.reason);
+      lines.push("고른 방법의 적용이 세계 기록에 저장됐는지 확인하지 못했습니다 — 세계의 시간이 그대로인지도 알 수 없습니다.");
+      lines.push("같은 결정을 바로 다시 누르지 않습니다. 세계 기록의 마지막 단계와 시각을 확인한 뒤 진행합니다.");
+      if (progress.held === true) lines.push("이 세계의 진행을 보류했습니다 — 본선 상태가 확인될 때까지 결정 · 진행 버튼이 잠깁니다.");
+      else lines.push("보류 기록은 남기지 못했습니다. 이 기록이 남아 있는 동안 결정 · 진행 버튼을 잠급니다 — 본선 상태가 확인되어야 풀립니다.");
+      return { tone: "failed", title: "적용이 저장됐는지 확인하지 못했습니다", lines };
+    }
+    if (state?.state === "not_applied") {
+      if (typeof state.reason === "string" && state.reason.length > 0) lines.push(state.reason);
+      lines.push("고른 방법을 적용하기 전에 멈췄습니다 — 아무것도 적용되지 않았고, 세계의 시간도 그대로입니다.");
+      // 본선은 그대로라고 확인했지만 시작 전에 남긴 보류 기록을 지우지 못했다 — 버튼은 그 기록 때문에 잠겨 있다
+      lines.push(progress.held === true ? "다만 보류 기록을 지우지 못해 버튼이 잠겨 있습니다 — 본선 상태를 확인하면 풀립니다." : "다시 실행할 수 있습니다.");
+      return { tone: "failed", title: "적용하지 못했습니다", lines };
+    }
+    lines.push("자동 실험은 일곱 방법이 전부 끝나야 단계로 남습니다 — 이번 실험은 기록에 남지 않았고, 세계의 시간도 그대로입니다.");
+    if (removed !== null && removed > 0) lines.push(`이번 시도가 만든 분기 ${removed}개는 지웠습니다.`);
+    lines.push("다시 실행할 수 있습니다.");
+    return { tone: "failed", title: "자동 실험이 실패했습니다", lines };
+  }
   lines.push("이 명령은 단계로 남지 않았습니다. 조건을 바꿔 다시 실행할 수 있습니다.");
   return { tone: "failed", title: "마지막 명령이 실패했습니다", lines };
 }
@@ -165,7 +402,7 @@ export interface RestoredConditions {
  * An older card applies to the world as it is NOW: when the world's time is past the comparison's, that is said.
  */
 export function restoreConditions(step: LabStep | null | undefined, worldNow: unknown): RestoredConditions | null {
-  if (step === null || step === undefined || step.kind !== "compare") return null;
+  if (step === null || step === undefined || (step.kind !== "compare" && step.kind !== "explore")) return null;
   const c = step.conditions;
   if (c === null || c === undefined || typeof c !== "object") return null;
   const arms = Array.isArray(c.arms) ? LAB_ARMS.filter((arm) => c.arms?.includes(arm)) : [];
@@ -200,4 +437,52 @@ export function restoreConditions(step: LabStep | null | undefined, worldNow: un
     lines,
     moved,
   };
+}
+
+
+/** Steps that hold a strategy comparison — a hand-made one or the automatic portfolio. */
+export function isComparison(step: LabStep | null | undefined): boolean {
+  return step !== null && step !== undefined && (step.kind === "compare" || step.kind === "explore");
+}
+
+export interface VerdictWords {
+  /** Chip state — never "ok": one exploratory run cannot be a recommendation to ship. */
+  state: "provisional" | "gap" | "not_run" | "planned";
+  title: string;
+  /** What the primary button does, in the user's words. */
+  action: string;
+}
+
+/**
+ * The engine's verdict in the screen's words. `candidate` is the strongest thing it says: the pre-agreed checks all
+ * passed in ONE run of ONE world — a candidate to apply, shown with the provisional chip, not a green "recommended".
+ */
+export function verdictWords(decision: LabDecision | null | undefined): VerdictWords {
+  const verdict = decision?.verdict;
+  if (verdict === "candidate") return { state: "provisional", title: "적용 후보 — 확인 네 가지 통과", action: "이 방법으로 진행" };
+  if (verdict === "keep_rule") return { state: "planned", title: "기존 규칙 유지 — 더 남긴 방법이 없음", action: "기존 규칙으로 진행" };
+  if (verdict === "review") return { state: "gap", title: "검토 필요 — 확인을 다 통과하지 못함", action: "그래도 이 방법으로 진행" };
+  return { state: "not_run", title: "판정하지 못함", action: "진행" };
+}
+
+/** The short tag put on the picked row of a chart — the verdict's own first words, never 권장. */
+export function verdictMark(decision: LabDecision | null | undefined): string {
+  const verdict = decision?.verdict;
+  return verdict === "candidate" ? "적용 후보" : verdict === "keep_rule" ? "기존 규칙 유지" : verdict === "review" ? "검토 필요" : "판정하지 못함";
+}
+
+/** The latest automatic experiment made at the world's present time — the one a decision is pending on. */
+export function pendingDecision(steps: LabStep[] | null | undefined, worldNow: unknown): LabStep | null {
+  if (!Array.isArray(steps) || typeof worldNow !== "string") return null;
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const step = steps[i];
+    if (step.kind === "explore") return step.at === worldNow ? step : null;
+    if (step.kind === "advance") return null;
+  }
+  return null;
+}
+
+const PHASE_WORDS: Record<string, string> = { pending: "대기", running: "진행 중", done: "끝남", skipped: "건너뜀" };
+export function phaseWord(status: unknown): string {
+  return typeof status === "string" && Object.hasOwn(PHASE_WORDS, status) ? PHASE_WORDS[status] : "상태 미표기";
 }

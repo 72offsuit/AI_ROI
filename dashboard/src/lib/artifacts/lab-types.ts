@@ -76,14 +76,62 @@ export interface LabStrategyRow {
   n_targeted?: number;
   treatment_mix?: Record<string, number>;
   planned_cost_krw?: number;
+  /** Who was assigned what, and when — the measurement layer's assignment key, or "<ms>-empty". Absent on older records. */
+  assignment_id?: string | null;
   metrics?: { revenue?: LabMetric; contribution_profit?: LabMetric; marketing_cost?: LabMetric };
   churn_rate?: LabMetric;
   incremental_profit?: LabMetric;
+  // derived by the engine for automatic experiments — never computed on screen
+  vs_no_action?: LabMetric;
+  conversion_rate?: LabMetric;
+  saved_customers?: LabMetric;
+  return_per_won?: LabMetric;
+  /** budget scenario rows only: the share of the rule's planned cost, and the budget it gives */
+  share?: number;
+  budget_krw?: number;
+  source?: string;
+}
+
+/** One check of the pre-agreed decision rule. `pass` is null when it could not be judged — that is not a pass. */
+export interface LabDecisionCheck {
+  key?: string;
+  label?: string;
+  pass?: boolean | null;
+  value?: number | null;
+  limit?: number | null;
+  unit?: string;
+  detail?: string;
+}
+
+/** The engine's recommendation for an automatic experiment (`kind: "explore"`). The rule text is the engine's. */
+export interface LabDecision {
+  /** `candidate` (all four checks passed) · `keep_rule` · `review` · `not_run`. Never "recommended" — one run only. */
+  verdict?: string;
+  pick?: string | null;
+  best?: string | null;
+  runner_up?: string | null;
+  baseline?: string;
+  ranking?: string[];
+  checks?: LabDecisionCheck[];
+  reason?: string;
+  rule?: string;
+  cautions?: string[];
+  not_ok?: string[];
+}
+
+export interface LabTargetRow {
+  customer_id?: string;
+  churn_probability?: number | null;
+  uplift_score?: number | null;
+  clv?: number | null;
+  segment?: string | null;
+  priority_score?: number | null;
+  recommended_action?: string | null;
 }
 
 export interface LabStep {
   index: number;
-  kind: "create" | "compare" | "advance" | string;
+  kind: "create" | "compare" | "advance" | "explore" | string;
   at?: string;
   end?: string;
   days?: number;
@@ -110,6 +158,28 @@ export interface LabStep {
   attempt?: string;
   /** The model bundle this step actually loaded (read from its manifest at that moment), not the one noted when the world was made. */
   models?: { path?: string | null; kinds?: string[]; trained_run?: string | null };
+  // explore — the standard portfolio run in one go, with the engine's recommendation
+  decision?: LabDecision;
+  /** On an advance step that came from a decision: what the experiment measured for the chosen strategy and what then happened. */
+  decided?: LabDecided;
+  budget_scenarios?: {
+    status?: string;
+    strategy?: string | null;
+    c_rule_krw?: number | null;
+    reason?: string | null;
+    rows?: LabStrategyRow[];
+    definitions?: Record<string, string>;
+  };
+  targets?: {
+    status?: string;
+    reason?: string | null;
+    strategy?: string;
+    n?: number;
+    file?: string;
+    order?: string;
+    preview?: LabTargetRow[];
+    missing?: Record<string, string>;
+  };
   // advance
   applied?: {
     id?: string | null;
@@ -117,10 +187,42 @@ export interface LabStep {
     n_targeted?: number;
     treatment_mix?: Record<string, number>;
     planned_cost_krw?: number;
+    assignment_id?: string | null;
     conditions?: LabConditions;
+    /** The per-treatment planning costs this application used — compared with the experiment's when the ledger is rebuilt. */
+    costs?: Record<string, number>;
+    cost_source?: string;
   };
+  /** On an advance step made by a decision (`cycle`): the id of the command that saved it — the proof that its application was recorded. */
+  job_id?: string;
   world_advanced?: boolean;
   measure?: string;
+}
+
+/** One decision in the world's ledger — the engine's pick, the person's choice, the measured and the realized value. */
+export interface LabDecided {
+  from_step?: number;
+  advance_step?: number;
+  at?: string;
+  end?: string;
+  engine_pick?: string | null;
+  verdict?: string;
+  applied?: string;
+  /** Whether the person chose what the engine picked; null when the engine had no pick. */
+  followed?: boolean | null;
+  /** Whether the choice was applied under the experiment's own conditions (period · models · budget · arms · plan). null = could not be checked. */
+  conditions?: { verified?: boolean | null; reason?: string | null };
+  measured?: { incremental_profit?: LabMetric; vs_no_action?: LabMetric; saved_customers?: LabMetric; n_targeted?: number; contribution_profit?: LabMetric };
+  realized?: { contribution_profit?: LabMetric; matches_experiment?: boolean | null; note?: string };
+}
+
+/** The running total of a world's decisions. The engine adds; the screen only shows. `basis` says what the total is — and is not. */
+export interface LabLedger {
+  n_decisions?: number;
+  n_followed?: number;
+  totals?: { vs_rule?: LabMetric; vs_no_action?: LabMetric };
+  basis?: string;
+  entries?: LabDecided[];
 }
 
 export interface LabWorld {
@@ -135,6 +237,7 @@ export interface LabWorld {
   models?: { path?: string | null; kinds?: string[]; trained_run?: string | null };
   note?: string;
   steps?: LabStep[];
+  ledger?: LabLedger;
 }
 
 /**
@@ -158,6 +261,35 @@ export interface LabJobProgress {
   steps_recorded?: number[];
   /** compare: the strategy id being run · schedule: the segment being run. */
   current?: string | { number?: number; days?: number; strategy?: string | null } | null;
+  // auto (`auto` · `explore` · `cycle`): the phase board and the parallel-world counter
+  command?: string;
+  phases?: { key?: string; label?: string; status?: string; detail?: string | null }[];
+  branches?: { total?: number; done?: string[]; current?: string | null };
+  /** `cycle` only: the chosen strategy was applied and recorded as this step — written before the next experiment starts. */
+  applied?: { step?: number; strategy?: string; at?: string; end?: string; days?: number };
+  /**
+   * The main-line check the engine ran when a command stopped between changing the main line and saving the world
+   * record. When it found the main line no further than the record, `main_line` below reads "unchanged" instead of "changing".
+   */
+  main_line_check?: LabMainLineCheck;
+  /** Whether a hold record (`hold.json`) is on the world after that stop — false when the engine could not leave one. */
+  held?: boolean;
+  /** Set by a command that found the main line equal to the world record and lifted an earlier hold. */
+  hold_released?: { by?: LabHold["by"]; reason?: string | null; held_since?: string; main_line?: LabMainLineCheck };
+  /** `cycle` only: "started" once the engine has entered the next automatic experiment — absent if it stopped before that. */
+  next_experiment?: string;
+  /**
+   * `cycle` only: whether the application reached the world record — "applied" (a step carrying this command's id is in
+   * the record), "not_applied" (it stopped before the main line was touched), "unknown" (the record could not be read, or
+   * it stopped after the main line started changing and before the record was saved). Written when the command closes.
+   */
+  apply_state?: { state?: string; reason?: string | null; step?: number; at?: string; end?: string };
+  /**
+   * "changing" from the moment the engine starts changing the main line (applying a treatment or advancing time),
+   * "saved" once the world record is written, "unchanged" when a stop was checked and the main line had not moved.
+   * A record that ended while this still reads "changing" does not know whether its application was saved.
+   */
+  main_line?: string;
 }
 
 export interface LabJob {
@@ -165,6 +297,8 @@ export interface LabJob {
   /** The command's own id — the front desk, the engine and the request that started it all check it. */
   job_id?: string;
   command?: string;
+  /** What the command was asked to do, as the engine recorded it (for `cycle`: `from_step` · `strategy`). */
+  args?: Record<string, unknown>;
   /** `starting` (accepted, engine loading) · `running` · `done` · `failed` · `refused` (the engine declined the request). */
   status?: string;
   stage?: string;
@@ -203,4 +337,41 @@ export interface LabAgentRecord {
   cautions?: string[];
   proposal?: LabProposal | null;
   proposal_rejected_reason?: string | null;
+}
+
+/** The world record's main line compared with the main root's own run records — the engine's judgement, read as is. */
+export interface LabMainLineCheck {
+  /** "same" · "ahead" (the main line advanced, the record was not saved) · "damaged" · "unknown" (could not be compared). */
+  state?: string;
+  reason?: string | null;
+  recorded_run_id?: string | null;
+  head_run_id?: string | null;
+  checked_at?: string;
+}
+
+/**
+ * `hold.json` — left on a world when a command's application could not be confirmed as saved (#381 re-review). While
+ * it exists the engine refuses to change the main line, and the screen locks the buttons that would. Only the engine
+ * writes or removes it: it is lifted when a main-line check finds the main line equal to the world record.
+ *
+ * The engine writes it **before** it changes the main line (`status: "changing"`) and removes it once the world record
+ * is saved, so a command that dies in between leaves it behind. A stop that could still run its check rewrites it as
+ * `"held"` with the result. `"unsettled"` is never in the file: the page uses it for a hold it read off the last
+ * command's own record (`standingHold`) when that record says the application is unknown and no hold file exists.
+ */
+export interface LabHold {
+  /** "changing" · "held" in the file; "unsettled" when read off the job record by the page. */
+  status?: string;
+  /** "job.json" when the engine moved the hold here from the previous command's record before a new command replaced it. */
+  carried_from?: string;
+  created_at?: string;
+  updated_at?: string;
+  /** The command that left the hold. */
+  by?: { job_id?: string; command?: string; args?: Record<string, unknown> } | null;
+  reason?: string | null;
+  main_line?: LabMainLineCheck;
+  /** The engine's own sentence on what lifts it. */
+  release?: string;
+  /** Set by the reader when the file exists but cannot be parsed — still a hold. */
+  unreadable?: string;
 }
