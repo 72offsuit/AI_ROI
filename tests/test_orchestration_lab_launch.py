@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
 import json
 import os
@@ -203,7 +204,7 @@ class Guard(LaunchCase):
                 imported.update(alias.name.split(".")[0] for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
                 imported.add((node.module or "").split(".")[0])
-        self.assertLessEqual(imported, {"__future__", "fcntl", "json", "os", "secrets", "subprocess", "sys", "time", "datetime", "pathlib",
+        self.assertLessEqual(imported, {"__future__", "errno", "fcntl", "json", "os", "secrets", "subprocess", "sys", "time", "datetime", "pathlib",
                                         "typing"})
 
 
@@ -245,6 +246,39 @@ class SlotCase(LaunchCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.fired = fired
+
+    def starting(self, job_id: str, pid: int = DEAD_PID, command: str = "compare") -> dict:
+        body = {"job_id": job_id, "status": "starting", "pid": pid, "command": command, "accepted_at": "2026-12-07T05:00:00+09:00"}
+        launch.write_job(launch.job_path("W-1"), body)
+        return body
+
+    def record(self) -> dict | None:
+        return launch.read_job(launch.job_path("W-1"))
+
+    def engine_first_write(self, job_id: str, pid: int):
+        """엔진의 첫 기록 쓰기 대역 — 자기 PID 와 ``running`` 을 쓴다."""
+        return lambda previous: launch.write_job(launch.job_path("W-1"), {**previous, "job_id": job_id, "status": "running", "pid": pid})
+
+    def failing_flock(self, code: int, times: int | None = None) -> dict:
+        """보호 잠금을 얻는 호출이 ``code`` 오류를 내게 한다 — ``times`` 번만, None 이면 켜져 있는 동안 계속.
+
+        돌려주는 dict 의 ``on`` 을 끄면 그 뒤의 호출은 진짜 잠금으로 간다(「이 참여자의 호출에만」 오류를 주입하는 자리).
+        """
+        real = launch.fcntl.flock
+        state = {"on": True, "left": times, "raised": 0}
+
+        def flock(fd: int, operation: int) -> None:
+            if state["on"] and operation != launch.fcntl.LOCK_UN and (state["left"] is None or state["left"] > 0):
+                state["raised"] += 1
+                if state["left"] is not None:
+                    state["left"] -= 1
+                raise OSError(code, os.strerror(code))
+            real(fd, operation)
+
+        patcher = mock.patch.object(launch.fcntl, "flock", flock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return state
 
 
 class SlotExclusivity(SlotCase):
@@ -313,7 +347,8 @@ class SlotExclusivity(SlotCase):
     def test_without_file_locks_only_an_empty_slot_is_taken(self) -> None:
         """보호 구간을 쓸 수 없는 환경 — 조용히 배타성 없이 가지 않는다. 빈자리는 잡고, 죽은 잠금은 사유와 함께 남겨 둔다."""
         unsupported = (("fcntl 없음", mock.patch.object(launch, "fcntl", None)),
-                       ("flock 미지원", mock.patch.object(launch.fcntl, "flock", side_effect=OSError(45, "Operation not supported"))))
+                       ("flock 미지원", mock.patch.object(launch.fcntl, "flock",
+                                                       side_effect=OSError(errno.ENOTSUP, "Operation not supported"))))
         for i, (label, patcher) in enumerate(unsupported):
             world = f"W-{i}"
             with self.subTest(label), patcher:
@@ -358,9 +393,11 @@ class SlotExclusivity(SlotCase):
             with launch.SlotGuard("W-1") as second:
                 self.assertEqual((first.state, second.state), ("held", "busy"))
         with launch.SlotGuard("W-1") as again:
-            self.assertEqual(again.state, "held")
-        with mock.patch.object(launch, "fcntl", None), launch.SlotGuard("W-1") as none:
-            self.assertEqual(none.state, "unsupported")
+            self.assertEqual((again.state, again.error), ("held", None))
+        self.assertEqual(launch.guard_path("W-1").read_bytes(), launch.GUARD_MARK)   # 쥔 적이 있다는 표식은 한 번만 남는다
+        with mock.patch.object(launch, "fcntl", None), launch.SlotGuard("W-2") as none:
+            self.assertEqual((none.state, none.error), ("unsupported", None))        # 아무도 쥔 적이 없는 세계에서만 미지원이다
+        self.assertFalse((self.root / "W-2").exists())
 
 
 A, B = "a" * 16, "b" * 16
@@ -372,18 +409,6 @@ class EngineHandover(SlotCase):
     접수 기록의 PID 는 엔진이 이어받기 전까지 창구의 것이다. 그래서 슬롯에 엔진의 PID 를 따로 잇고(`hand_over`), 엔진의 인수는
     회수와 같은 보호 구간 안에서 슬롯 · 접수 기록의 명령 식별자를 대조한 뒤 그 자리에서 첫 기록을 쓴다.
     """
-
-    def starting(self, job_id: str, pid: int = DEAD_PID, command: str = "compare") -> dict:
-        body = {"job_id": job_id, "status": "starting", "pid": pid, "command": command, "accepted_at": "2026-12-07T05:00:00+09:00"}
-        launch.write_job(launch.job_path("W-1"), body)
-        return body
-
-    def record(self) -> dict | None:
-        return launch.read_job(launch.job_path("W-1"))
-
-    def engine_first_write(self, job_id: str, pid: int):
-        """엔진의 첫 기록 쓰기 대역 — 자기 PID 와 ``running`` 을 쓴다."""
-        return lambda previous: launch.write_job(launch.job_path("W-1"), {**previous, "job_id": job_id, "status": "running", "pid": pid})
 
     def test_a_dead_front_desk_whose_engine_is_still_loading_keeps_the_slot(self) -> None:
         """리뷰의 전제 상태 — 창구는 죽었고 접수 기록은 아직 ``starting``(창구의 PID)이다. 슬롯에 이어진 엔진 PID 가 살아 있으면 내주지 않는다."""
@@ -460,11 +485,21 @@ class EngineHandover(SlotCase):
         with launch.SlotGuard("W-1"):
             self.assertIn("슬롯을 확인하지 못했다", launch.hand_over("W-1", A, os.getpid(), wrote.append))
         self.assertEqual((wrote, self.lock(), self.record()), ([], before, accepted))
-        # 파일 잠금이 없는 환경 — 그곳에서는 걸린 슬롯을 아무도 회수하지 않으므로 구간 없이 같은 확인으로 이어받는다
-        with mock.patch.object(launch, "fcntl", None):
-            self.assertIsNone(launch.hand_over("W-1", A, os.getpid(), self.engine_first_write(A, os.getpid())))
-            self.assertIn("접수 슬롯이 이 명령의 것이 아니다", launch.hand_over("W-1", B, os.getpid(), wrote.append))
-        self.assertEqual((self.lock()["engine_pid"], self.record()["status"], wrote), (os.getpid(), "running", []))
+
+    def test_without_file_locks_the_handover_checks_the_same_things_unguarded(self) -> None:
+        """파일 잠금이 없는 환경 — 이 세계에서 아무도 보호 잠금을 쥔 적이 없다. 걸린 슬롯을 아무도 회수하지 않으므로 구간 없이
+        같은 확인으로 이어받는다."""
+        self.put_lock(os.getppid(), job_id=A)
+        self.starting(A, pid=os.getppid())
+        wrote: list[object] = []
+        no_locks = (("fcntl 없음", mock.patch.object(launch, "fcntl", None)),
+                    ("flock 미지원", mock.patch.object(launch.fcntl, "flock",
+                                                    side_effect=OSError(errno.ENOTSUP, "Operation not supported"))))
+        for label, patcher in no_locks:
+            with self.subTest(label), patcher:
+                self.assertIsNone(launch.hand_over("W-1", A, os.getpid(), self.engine_first_write(A, os.getpid())))
+                self.assertIn("접수 슬롯이 이 명령의 것이 아니다", launch.hand_over("W-1", B, os.getpid(), wrote.append))
+                self.assertEqual((self.lock()["engine_pid"], self.record()["status"], wrote), (os.getpid(), "running", []))
 
     def test_the_front_desk_links_the_engine_to_the_slot_right_after_starting_it(self) -> None:
         script = ("import json,os,sys,time;"
@@ -480,6 +515,134 @@ class EngineHandover(SlotCase):
         self.assertEqual(code, 1)
         self.assertIn("linked True", err)
         self.assertIsNone(self.lock())                                   # 엔진이 끝난 것을 확인한 뒤 놓았다
+
+
+class GuardFailure(SlotCase):
+    """PR #380 리뷰 5차 P2 — 보호 잠금을 **이번 호출만** 얻지 못한 참여자가 보호 없이 읽고 쓰지 않는다.
+
+    전에는 잠금 파일을 열거나 잠그다 난 오류를 전부 「이 환경에는 파일 잠금이 없다」로 봤다. 그 상태의 인계는 구간 없이 슬롯과
+    접수 기록을 읽고 썼는데, 잠금이 되는 환경에서 한 번 난 오류(`EIO` · `ENOLCK`)라면 다른 명령은 잠금을 쥐고 죽은 슬롯을
+    회수할 수 있었다 — A 가 읽은 뒤 B 가 회수 · 접수하고, A 가 슬롯과 접수 기록을 A 로 되돌렸다.
+    """
+
+    TRANSIENT = (("EIO", errno.EIO), ("ENOLCK", errno.ENOLCK), ("EINTR", errno.EINTR))
+
+    def dead_front_desk(self) -> dict:
+        """리뷰의 출발 상태 — 창구 A 가 (보호 잠금을 쥐고) 접수한 뒤, 엔진 PID 를 잇기 전에 죽었다."""
+        self.assertIsNone(launch.acquire_slot("W-1", A, "compare"))
+        self.put_lock(DEAD_PID, job_id=A)
+        return self.starting(A)
+
+    def test_a_handover_that_fails_to_lock_refuses_before_reading_or_writing(self) -> None:
+        """리뷰의 반례 — A 엔진의 잠금에만 오류를 주입한다. A 는 아무것도 읽지도 쓰지도 않고 거절하고, 그 뒤 B 가 진짜 잠금으로
+        죽은 슬롯을 회수 · 접수해도 뒤늦은 A 가 그것을 되돌리지 못한다."""
+        for label, code in self.TRANSIENT:
+            with self.subTest(label):
+                launch.lock_path("W-1").unlink(missing_ok=True)
+                accepted = self.dead_front_desk()
+                before = self.lock()
+                wrote: list[object] = []
+                self.at_step("handover-verified", lambda: self.fail("보호 잠금 없이 확인 단계를 지났다"))
+                faults = self.failing_flock(code)
+                refused = launch.hand_over("W-1", A, os.getpid(), wrote.append)
+                self.assertIn("보호 잠금을 얻지 못해 슬롯을 확인하지 못했다", refused)
+                self.assertIn(label, refused)                                        # 무슨 오류였는지 사유에 남는다
+                self.assertGreater(faults["raised"], 1)                              # 한 번에 포기하지 않고 다시 시도했다
+                self.assertEqual((wrote, self.lock(), self.record(), self.fired), ([], before, accepted, []))
+                faults["on"] = False                                                 # B 의 호출은 진짜 잠금을 얻는다
+                self.assertIsNone(launch.acquire_slot("W-1", B, "advance"))
+                accepted_b = self.starting(B, pid=os.getpid(), command="advance")
+                lock_b = self.lock()
+                faults["on"] = True                                                  # 뒤늦은 A — 여전히 잠금을 못 얻는다
+                self.assertIn("슬롯을 확인하지 못했다", launch.hand_over("W-1", A, os.getpid(), wrote.append))
+                faults["on"] = False                                                 # 잠금을 얻어도 이제는 남의 슬롯이다
+                self.assertIn("접수 슬롯이 이 명령의 것이 아니다", launch.hand_over("W-1", A, os.getpid(), wrote.append))
+                self.assertEqual((wrote, self.lock(), self.record()), ([], lock_b, accepted_b))   # B 의 슬롯 · 접수 기록 그대로다
+                launch.release_slot("W-1", B)
+
+    def test_a_lock_error_that_clears_is_retried_and_the_handover_stays_guarded(self) -> None:
+        """오류가 한 번 나고 그치면 다시 시도해 보호 잠금을 쥔 채로 이어받는다 — 그 도중의 B 는 구간 밖에서 거절된다."""
+        for label, code in self.TRANSIENT:
+            with self.subTest(label):
+                launch.lock_path("W-1").unlink(missing_ok=True)
+                self.dead_front_desk()
+                seen: dict[str, object] = {}
+
+                def intrude() -> None:
+                    seen["b"] = launch.acquire_slot("W-1", B, "advance")
+                    seen["lock"], seen["record"] = self.lock(), self.record()
+
+                self.at_step("handover-verified", intrude)
+                faults = self.failing_flock(code, times=1)
+                self.assertIsNone(launch.hand_over("W-1", A, os.getpid(), self.engine_first_write(A, os.getpid())))
+                self.assertEqual((faults["raised"], self.fired), (1, ["handover-verified"]))
+                self.assertIn("접수 판단이 다른 명령에 붙잡혀 있다", seen["b"])
+                self.assertEqual((seen["lock"]["job_id"], seen["record"]["job_id"], seen["record"]["status"]), (A, A, "starting"))
+                self.assertEqual((self.lock()["job_id"], self.lock()["engine_pid"]), (A, os.getpid()))
+                self.assertEqual((self.record()["job_id"], self.record()["status"]), (A, "running"))
+
+    def test_a_no_locks_answer_in_a_world_where_locks_have_worked_is_not_believed(self) -> None:
+        """미지원 경로의 전제(걸린 슬롯을 아무도 회수하지 않는다)는 모든 참여자가 잠금을 못 쓸 때만 성립한다. 누가 보호 잠금을
+        쥔 적이 있는 세계에서 「잠금이 없다」는 답을 받은 참여자는 보호 없이 가지 않는다."""
+        no_locks = (("fcntl 없음", lambda: mock.patch.object(launch, "fcntl", None)),
+                    ("flock 미지원", lambda: mock.patch.object(launch.fcntl, "flock",
+                                                            side_effect=OSError(errno.ENOTSUP, "Operation not supported"))))
+        for label, patch in no_locks:
+            with self.subTest(label):
+                launch.lock_path("W-1").unlink(missing_ok=True)
+                accepted = self.dead_front_desk()                                    # 창구 A 는 보호 잠금을 쥐고 접수했다
+                before = self.lock()
+                wrote: list[object] = []
+                with patch():
+                    with launch.SlotGuard("W-1", make=False) as guard:
+                        self.assertEqual(guard.state, "failed")
+                        self.assertIn("파일 잠금이 동작한 적이 있는데", guard.error)
+                    refused = launch.hand_over("W-1", A, os.getpid(), wrote.append)
+                    self.assertIn("보호 잠금을 얻지 못해 슬롯을 확인하지 못했다", refused)
+                    self.assertEqual((wrote, self.lock(), self.record()), ([], before, accepted))
+                    # 접수도 마찬가지다 — 죽은 슬롯을 회수하지 않고, 빈자리여도 잡지 않는다
+                    self.assertIn("보호 없이 접수하지 않는다", launch.acquire_slot("W-1", B, "advance"))
+                    self.assertEqual(self.lock(), before)
+                    launch.lock_path("W-1").unlink()
+                    self.assertIn("보호 없이 접수하지 않는다", launch.acquire_slot("W-1", B, "advance"))
+                    self.assertIsNone(self.lock())
+
+    def test_an_acceptance_that_fails_to_lock_takes_nothing_and_a_cleared_error_is_retried(self) -> None:
+        for label, code in self.TRANSIENT:
+            with self.subTest(label):
+                world = f"W-{label}"
+                faults = self.failing_flock(code)
+                refused = launch.acquire_slot(world, A, "compare")
+                self.assertIn("보호 잠금을 얻지 못했다", refused)
+                self.assertIn(label, refused)
+                self.assertIsNone(self.lock(world))                                  # 빈자리여도 잡지 않았다
+                self.assertEqual([p.name for p in (self.root / world).iterdir()], [launch.GUARD_NAME])   # 임시 파일도 남지 않는다
+                self.put_lock(DEAD_PID, world=world)
+                self.assertIn("보호 잠금을 얻지 못했다", launch.acquire_slot(world, A, "compare"))
+                self.assertEqual(self.lock(world)["job_id"], "dead000000000000")     # 죽은 슬롯도 회수하지 않았다
+                faults.update(on=True, left=1, raised=0)                             # 한 번 나고 그치는 오류
+                self.assertIsNone(launch.acquire_slot(world, A, "compare"))
+                self.assertEqual((faults["raised"], self.lock(world)["job_id"]), (1, A))
+                faults["on"] = False
+
+    def test_the_owner_still_releases_its_slot_when_the_lock_fails(self) -> None:
+        """놓기는 다르다 — 살아 있는 소유자의 슬롯은 남이 바꾸지 못하므로 보호 잠금을 못 얻어도 놓는다(못 놓으면 세계가 막힌다)."""
+        self.assertIsNone(launch.acquire_slot("W-1", A, "compare"))
+        self.failing_flock(errno.EIO)
+        launch.release_slot("W-1", B)
+        self.assertEqual(self.lock()["job_id"], A)                                   # 남의 슬롯은 여전히 놓지 못한다
+        launch.release_slot("W-1", A)
+        self.assertIsNone(self.lock())
+
+    def test_the_guard_says_why_it_failed_and_does_not_wait_for_a_world_that_is_not_there(self) -> None:
+        with mock.patch.object(launch.os, "open", side_effect=PermissionError(errno.EACCES, "Permission denied")), \
+                launch.SlotGuard("W-1") as denied:
+            self.assertEqual(denied.state, "failed")                                 # 잠금 파일을 못 연 것은 「잠금이 없는 환경」이 아니다
+            self.assertIn("EACCES", denied.error)
+        with mock.patch.object(launch, "GUARD_WAIT_S", 30.0), launch.SlotGuard("W-none", make=False) as absent:
+            self.assertEqual(absent.state, "failed")                                 # 기다리지 않고 바로 답한다
+            self.assertIn("ENOENT", absent.error)
+        self.assertFalse((self.root / "W-none").exists())
 
 
 class RelayFailure(SlotCase):

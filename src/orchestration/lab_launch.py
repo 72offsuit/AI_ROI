@@ -21,6 +21,9 @@
 같은 보호 구간 안에서 슬롯이 아직 이 명령의 것인지 확인하면서. 창구가 먼저 죽어도 살아 있는 엔진의 슬롯은 회수되지 않고, 그 사이
 슬롯이 다른 명령에 넘어갔으면 뒤늦은 엔진은 아무것도 쓰지 않고 거절한다. 창구는 띄운 엔진이 **실제로 끝난 것을 확인한 뒤에만**
 슬롯을 놓는다(4차 P2).
+보호 잠금을 얻다가 **오류가 나면**(`EIO` · `ENOLCK` 처럼 잠금이 되는 환경에서도 나는 것) 기다리며 다시 시도하고, 끝내 못 얻으면
+접수도 인계도 **쓰기 전에 거절**한다. 「이 환경에는 파일 잠금이 없다」로 보는 것은 운영체제가 미지원이라고 답했고 **이 세계에서
+아무도 보호 잠금을 쥔 적이 없을 때**뿐이다 — 잠금이 동작한 적 있는 세계에서는 미지원 답을 받아도 보호 없이 가지 않는다(5차 P2).
 
 이 모듈은 무거운 것을 import 하지 않는다(시뮬레이터 · pandas · 실행 루프 어느 것도). 엔진의 규칙을 다시 판정하지도 않는다 —
 허용 값은 엔진이 정하고, 여기서는 「이미 돌고 있는 명령이 있는가」만 본다(남의 진행 기록을 덮어쓰지 않으려고).
@@ -28,6 +31,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import secrets
@@ -62,6 +66,13 @@ GUARD_NAME = ".job.guard"
 #: 보호 구간을 기다리는 시간. 구간은 파일 몇 개를 읽고 쓰는 동안만 잡히므로 길 필요가 없다.
 GUARD_WAIT_S = 5.0
 GUARD_POLL_S = 0.02
+#: 「이 파일시스템에는 파일 잠금이 없다」는 뜻의 오류 번호. 호출 한 번의 사정이 아니라 환경의 성질을 말하는 것만 든다 —
+#: `EIO` · `ENOLCK` · `EINTR` 같은 것은 잠금이 되는 환경에서도 나므로 여기에 넣지 않는다(다시 시도하고, 안 되면 거절한다).
+NO_LOCKS_ERRNO = frozenset(code for code in (getattr(errno, name, None) for name in ("ENOTSUP", "EOPNOTSUPP", "ENOSYS"))
+                           if code is not None)
+#: 보호 잠금을 실제로 쥔 프로세스가 잠금 파일에 한 번 남기는 표식. 이 표식이 있는 세계에서 「잠금이 없다」는 답을 받은 참여자는
+#: 보호 없이 가지 않는다 — 다른 참여자는 잠금을 쥐고 죽은 슬롯을 회수할 수 있기 때문이다.
+GUARD_MARK = b"flock\n"
 REFUSED_EXIT = 2
 STDERR_TAIL_CHARS = 2000
 
@@ -139,9 +150,13 @@ class SlotGuard:
     잠금 자체는 썩지 않아서 「죽은 보호 잠금의 회수」라는 문제가 다시 생기지 않는다.
 
     ``state``
-      - ``"held"``         잡았다. 이 안에서만 죽은 명령의 슬롯을 바꾼다.
-      - ``"busy"``         `GUARD_WAIT_S` 를 기다려도 못 잡았다. 접수는 거절한다.
-      - ``"unsupported"``  이 환경(`fcntl` 없음)이나 파일시스템이 파일 잠금을 지원하지 않는다. 보호 없이 슬롯을 바꾸지 않는다.
+      - ``"held"``         잡았다. 이 안에서만 죽은 명령의 슬롯을 바꾼다. 처음 잡은 프로세스가 잠금 파일에 표식(`GUARD_MARK`)을 남긴다.
+      - ``"busy"``         `GUARD_WAIT_S` 를 기다려도 못 잡았다(다른 프로세스가 쥐고 있다). 접수 · 인계는 거절한다.
+      - ``"failed"``       잠금 파일을 열거나 잠그다가 오류가 났고, `GUARD_WAIT_S` 동안 다시 시도해도 못 잡았다. 사유는 ``error``.
+                           잠금이 되는 환경에서 이번 호출만 못 얻은 것일 수 있으므로 접수 · 인계는 **쓰기 전에 거절**한다.
+      - ``"unsupported"``  이 환경에는 파일 잠금이 없다 — `fcntl` 이 없거나, 운영체제가 미지원(`NO_LOCKS_ERRNO`)이라고 답했고,
+                           **이 세계에서 아무도 보호 잠금을 쥔 적이 없다**(표식 없음). 이때만 「걸린 슬롯을 아무도 회수하지 않는다」는
+                           전제가 모든 참여자에게 성립한다. 표식이 있는데 미지원 답을 받았으면 ``failed`` 다.
 
     ``make=False`` 면 세계 폴더가 없을 때 만들지 않는다(놓기 · 닫기는 없는 세계에 흔적을 남기지 않는다).
     """
@@ -149,34 +164,67 @@ class SlotGuard:
     def __init__(self, world_id: str, make: bool = True) -> None:
         self.path = guard_path(world_id)
         self.make = make
-        self.state = "unsupported"
+        self.state = "failed"
+        self.error: str | None = "보호 잠금을 아직 시도하지 않았다"
         self._fd: int | None = None
 
     def __enter__(self) -> "SlotGuard":
         if fcntl is None:
-            return self
-        try:
-            if self.make:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
-        except OSError:
-            return self
+            return self._without_locks()
         deadline = time.monotonic() + GUARD_WAIT_S
+        fd: int | None = None
         while True:
             try:
+                if fd is None:
+                    if self.make:
+                        self.path.parent.mkdir(parents=True, exist_ok=True)
+                    fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                if time.monotonic() >= deadline:
+                verdict, self.error = "busy", None
+            except FileNotFoundError as error:   # (make=False) 세계 폴더가 없다 — 기다려도 생기지 않는다
+                self.state, self.error = "failed", _why(error)
+                return self
+            except OSError as error:
+                if fd is not None and error.errno in NO_LOCKS_ERRNO:   # 잠그기가 「미지원」이라고 답했다
                     os.close(fd)
-                    self.state = "busy"
-                    return self
-                time.sleep(GUARD_POLL_S)
-            except OSError:   # 파일 잠금을 지원하지 않는 파일시스템
-                os.close(fd)
-                return self
+                    return self._without_locks()
+                verdict, self.error = "failed", _why(error)            # 그 밖의 오류 — 다시 시도한다
             else:
-                self._fd, self.state = fd, "held"
+                self._fd, self.state, self.error = fd, "held", None
+                self._mark(fd)
                 return self
+            if time.monotonic() >= deadline:
+                if fd is not None:
+                    os.close(fd)
+                self.state = verdict
+                return self
+            time.sleep(GUARD_POLL_S)
+
+    def _without_locks(self) -> "SlotGuard":
+        """「파일 잠금이 없다」는 답을 받았다. 그 답이 이 세계의 모든 참여자에게 성립할 때만 ``unsupported`` 로 둔다."""
+        try:
+            marked = self.path.stat().st_size > 0
+        except FileNotFoundError:
+            marked = False
+        except OSError as error:
+            self.state, self.error = "failed", f"보호 잠금 파일을 확인하지 못했다 — {_why(error)}"
+            return self
+        if marked:
+            self.state = "failed"
+            self.error = "이 세계에서 파일 잠금이 동작한 적이 있는데 지금은 잠금이 없다는 답을 받았다"
+        else:
+            self.state, self.error = "unsupported", None
+        return self
+
+    @staticmethod
+    def _mark(fd: int) -> None:
+        """보호 잠금을 실제로 쥔 적이 있다는 표식을 한 번 남긴다. 남기지 못해도 잠금은 쥐고 있으므로 그대로 간다."""
+        try:
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, GUARD_MARK)
+        except OSError:
+            pass
 
     def __exit__(self, *exc: Any) -> None:
         if self._fd is not None:
@@ -185,6 +233,11 @@ class SlotGuard:
             finally:
                 os.close(self._fd)
                 self._fd = None
+
+
+def _why(error: OSError) -> str:
+    name = errno.errorcode.get(error.errno, "") if error.errno is not None else ""
+    return f"{name or type(error).__name__}: {error.strerror or error}"
 
 
 def _create(tmp: Path, path: Path) -> bool:
@@ -197,7 +250,7 @@ def _create(tmp: Path, path: Path) -> bool:
     except OSError:
         # 하드 링크를 걸 수 없는 파일시스템 — 「없을 때만 만들기」(O_EXCL)로 건다. 내용은 만든 뒤에 쓰므로 그 사이의 잠금은
         # 읽히지 않는데, 읽히지 않는 잠금을 회수하는 것은 보호 구간을 쥔 쪽뿐이고 이 줄도 그 구간 안이거나(held) 회수가 아예
-        # 없는 환경(unsupported)이라 빈 잠금이 남의 손에 넘어가지 않는다.
+        # 없는 환경(unsupported)이라 빈 잠금이 남의 손에 넘어가지 않는다(busy · failed 는 여기까지 오지 않고 거절된다).
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         except FileExistsError:
@@ -236,8 +289,9 @@ def acquire_slot(world_id: str, job_id: str, command: str) -> str | None:
                        읽기와 옮기기 사이에 새 명령이 소유자가 되면 살아 있는 잠금이 잠시 사라졌고 그 빈자리를 또 다른 요청이
                        잡을 수 있었다(리뷰의 반례). 이제는 읽기와 바꾸기 사이에 아무도 끼어들지 못한다.
 
-    보호 구간을 쓸 수 없는 환경에서는 조용히 배타성 없이 가지 않는다 — 빈자리만 원자적으로 잡고, 죽은 명령이 남긴 잠금은
-    회수하지 않은 채 사유와 함께 거절한다. 보호 구간을 기다려도 못 잡으면 접수를 거절한다.
+    보호 구간을 쓸 수 없는 환경(``unsupported`` — 이 세계에서 아무도 보호 잠금을 쥔 적이 없을 때만)에서는 조용히 배타성 없이
+    가지 않는다 — 빈자리만 원자적으로 잡고, 죽은 명령이 남긴 잠금은 회수하지 않은 채 사유와 함께 거절한다. 보호 구간을 기다려도
+    못 잡거나(``busy``) 얻다가 오류가 났으면(``failed``) 빈자리여도 접수를 거절한다 — 아무것도 만들지 않는다(5차 P2).
     """
     path = lock_path(world_id)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -248,6 +302,8 @@ def acquire_slot(world_id: str, job_id: str, command: str) -> str | None:
         with SlotGuard(world_id) as guard:
             if guard.state == "busy":
                 return "이 세계의 접수 판단이 다른 명령에 붙잡혀 있다 — 잠시 뒤 다시 실행한다"
+            if guard.state == "failed":
+                return f"이 세계의 보호 잠금을 얻지 못했다({guard.error}) — 보호 없이 접수하지 않는다. 잠시 뒤 다시 실행한다"
             _step("guarded")
             if _create(tmp, path):
                 return None
@@ -268,8 +324,9 @@ def acquire_slot(world_id: str, job_id: str, command: str) -> str | None:
 def release_slot(world_id: str, job_id: str) -> None:
     """자기가 잡은 슬롯만 놓는다 — 잠금의 명령 식별자가 다르면 남의 것이다.
 
-    보호 구간 안에서 읽고 지운다. 구간을 못 잡아도(busy · unsupported) 놓기는 한다 — 내 잠금은 내가 살아 있는 동안 남이 바꾸지
-    못하므로 읽기와 지우기 사이에 다른 명령의 것으로 바뀌지 않고, 못 놓으면 이 세계가 다음 명령을 영영 받지 못한다.
+    보호 구간 안에서 읽고 지운다. 구간을 못 잡아도(busy · failed · unsupported) 놓기는 한다 — 내 잠금은 내가 살아 있는 동안 남이
+    바꾸지 못하므로(회수는 소유자가 죽었을 때만 한다) 읽기와 지우기 사이에 다른 명령의 것으로 바뀌지 않고, 못 놓으면 이 세계가
+    다음 명령을 영영 받지 못한다. 인계(`hand_over`)는 다르다 — 창구가 죽은 뒤의 엔진은 슬롯의 살아 있는 소유자가 아닐 수 있다.
     """
     path = lock_path(world_id)
     with SlotGuard(world_id, make=False):
@@ -290,13 +347,20 @@ def hand_over(world_id: str, job_id: str, engine_pid: int, write_first: Any = No
       4. ``write_first(접수 기록)`` 을 부른다 — 엔진이 자기 PID 와 ``running`` 을 쓰는 첫 기록이다. 확인과 쓰기 사이에 구간을 놓지
          않으므로, 확인한 뒤에 다른 명령이 접수 기록을 바꿔 놓고 그 위에 덮어쓰는 순서가 없다.
 
-    보호 구간을 기다려도 못 잡으면 거절한다(확인하지 못한 채 쓰지 않는다). 파일 잠금이 없는 환경에서는 구간 없이 같은 확인을 한다 —
-    그 환경에서는 걸려 있는 슬롯을 아무도 회수하지 않으므로 확인과 쓰기 사이에 소유자가 바뀌지 않는다.
+    보호 구간을 기다려도 못 잡거나(``busy``) 얻다가 오류가 났으면(``failed`` — 다시 시도한 뒤에도) 거절한다. 확인하지 못한 채
+    쓰지 않는다: 이번 호출만 잠금을 못 얻은 것이라면 다른 명령은 잠금을 쥐고 죽은 슬롯을 회수할 수 있고, 보호 없이 읽고 쓰면 그
+    명령의 슬롯과 접수 기록을 되돌려 놓게 된다(PR #380 리뷰 5차 P2 의 반례).
+    파일 잠금이 없는 환경(``unsupported``)에서만 구간 없이 같은 확인을 한다 — 그 상태는 이 세계에서 아무도 보호 잠금을 쥔 적이
+    없을 때만 나오고(`SlotGuard`), 그런 환경에서는 걸려 있는 슬롯을 아무도 회수하지 않으므로 확인과 쓰기 사이에 소유자가 바뀌지
+    않는다.
     """
     path = lock_path(world_id)
     with SlotGuard(world_id, make=False) as guard:
         if guard.state == "busy":
             return "이 세계의 접수 판단이 다른 명령에 붙잡혀 있어 슬롯을 확인하지 못했다 — 잠시 뒤 다시 실행한다"
+        if guard.state == "failed":
+            return (f"이 세계의 보호 잠금을 얻지 못해 슬롯을 확인하지 못했다({guard.error}) — 아무것도 쓰지 않았다. "
+                    f"잠시 뒤 다시 실행한다")
         holder = read_job(path)
         if holder is None or holder.get("job_id") != job_id:
             return "접수 슬롯이 이 명령의 것이 아니다 — 이 세계에 다른 명령이 접수됐다"
