@@ -219,7 +219,7 @@ required_run_days  = warmup_days + max(label_window_days, clv_horizon_days) + ta
 <div class="notice"><b>생성 값은 내부 문서로 옮겼다 (2026-11-23, #163 리드 결정 2026-11-14).</b> Persona 구성비 · Hidden Trait 분포와 Persona별 모수 · 일별 행동 확률식 · 감쇠 시점 분포 · 처치 효과 생성식(§4.3)은 시뮬레이터 팀 문서 <code>docs/simulator_generation.md</code>(시스템 팀 must_not_read)에 있다. 생성 값의 정본은 <code>config/simulator_config.yaml</code>이다. 옮기기 전까지 이 절은 시스템 팀이 이미 읽어 온 부분이다.</div>
 
 <h3>3.2 Persona</h3>
-<p>Persona는 P1 VIP 충성 · P2 일반 충성 · P3 가격민감 · P4 탐색형 · P5 이탈진행 · P6 신규가입의 6종이다(PRD §17). Persona는 생성용 라벨이라 관측 데이터에 없다. P6은 시뮬레이션 도중 가입하므로, T0 시점에 가입 60일 미만인 고객은 Eligible(§4.1)에서 빠진다 — 이력 길이가 다른 고객이 섞인 모집단이 된다.</p>
+<p>Persona는 6종이다(PRD §17). Persona는 생성용 라벨이라 관측 데이터에 없다. 일부 고객은 시뮬레이션 도중 가입하므로, T0 시점에 가입 60일 미만인 고객은 Eligible(§4.1)에서 빠진다 — 이력 길이가 다른 고객이 섞인 모집단이 된다.</p>
 
 <h3>3.3 Hidden Trait</h3>
 <p>각 Persona 안에서도 고객마다 행동 성향(Hidden Trait)이 다르게 뽑힌다(PRD §18). 같은 seed면 같은 고객이 재현된다. Trait 값은 관측 데이터에 없다.</p>
@@ -289,7 +289,7 @@ W = 0 → Control   : T0 No Treatment (쿠폰·푸시·무료배송 모두 없�
 <p>결과는 <code>results/assignment_balance.json</code>에 저장하고 대시보드 A/B View에 노출한다.</p>
 
 <h3>4.3 처치 효과 생성 규칙 <span class="tag new">교수자 피드백 반영</span></h3>
-<p>처치는 <b>모든 고객에게 같은 크기로 작동하지 않는다.</b> 고객별 효과 <code>τ<sub>i</sub></code>를 Hidden Trait에서 정한 뒤, 관찰기간 초반 구매 확률에 적용한다. 생성식은 내부 문서(<code>docs/simulator_generation.md</code>)에 있다.</p>
+<p>처치는 <b>모든 고객에게 같은 크기로 작동하지 않는다.</b> 처치 효과 <code>τ<sub>i</sub></code>는 고객마다 크기와 방향이 다르다(역효과 고객 포함). 생성 방식은 내부 문서(<code>docs/simulator_generation.md</code>)에 있다.</p>
 <pre class="code"># 쿠폰 사용 조건: order_amount ≥ 50,000원 인 주문에 한해 7,000원 차감
 # 최소주문금액 미달 시 쿠폰 미사용 → 할인 비용 미발생, 메시지 비용만 발생</pre>
 
@@ -301,20 +301,22 @@ W = 0 → Control   : T0 No Treatment (쿠폰·푸시·무료배송 모두 없�
 <li><b>Sleeping Dogs</b> — 처치가 역효과(<code>τ &lt; 0</code>)</li>
 </ul></article>
 <article class="card rose"><h3>강도 가드레일 <span class="tag req">필수</span></h3>
-<p>PRD Risk 4 “Treatment Too Strong”에 대응해 생성 결과가 아래 범위를 벗어나면 <b>GATE 1 이전에</b> 처치 효과 생성 계수를 조정한다. GATE 1 이후에는 조정하지 않는다.</p>
+<p>PRD Risk 4 “Treatment Too Strong”에 대응해 생성 결과가 아래 항목의 가드레일을 통과하지 못하면 <b>GATE 1 이전에</b> 처치 효과 생성 계수를 조정한다. GATE 1 이후에는 조정하지 않는다.</p>
 <ul>
-<li>전체 ATE(유지율 차이): <b>3.0 ~ 6.0 %p</b></li>
-<li>쿠폰 사용률: <b>25 ~ 40%</b></li>
-<li>Sleeping Dog 비율: <b>8 ~ 15%</b></li>
-</ul></article>
+<li>전체 ATE(유지율 차이)</li>
+<li>쿠폰 사용률</li>
+<li>Sleeping Dog 비율</li>
+</ul>
+<p>허용 폭은 이 문서에 적지 않는다. 기준은 시뮬레이터 팀 내부 판정 기준이다.</p></article>
 </div>
 
-<h4>4분면 목표 분포</h4>
+<h4>4분면 분포</h4>
+<p>4분면 비율도 시뮬레이터 팀이 내부 기준으로 확인한다. 허용 폭은 이 문서에 적지 않는다.</p>
 <div class="quad">
-<div style="background:var(--mint)"><b>Persuadables · 20 ~ 30%</b><code>Y(1)=1, Y(0)=0</code> — 처치가 유지를 만들어낸 고객. Qini가 잡아내야 할 대상.</div>
-<div style="background:var(--sky)"><b>Sure Things · 30 ~ 40%</b><code>Y(1)=Y(0)=1</code> — 처치 없이도 유지. 쿠폰은 순수 손실.</div>
-<div style="background:var(--panel)"><b>Lost Causes · 20 ~ 30%</b><code>Y(1)=Y(0)=0</code> — 처치해도 이탈. 비용만 발생.</div>
-<div style="background:var(--rose)"><b>Sleeping Dogs · 8 ~ 15%</b><code>Y(1)=0, Y(0)=1</code> — 처치가 이탈을 유발. 반드시 제외해야 할 대상.</div>
+<div style="background:var(--mint)"><b>Persuadables</b><code>Y(1)=1, Y(0)=0</code> — 처치가 유지를 만들어낸 고객. Qini가 잡아내야 할 대상.</div>
+<div style="background:var(--sky)"><b>Sure Things</b><code>Y(1)=Y(0)=1</code> — 처치 없이도 유지. 쿠폰은 순수 손실.</div>
+<div style="background:var(--panel)"><b>Lost Causes</b><code>Y(1)=Y(0)=0</code> — 처치해도 이탈. 비용만 발생.</div>
+<div style="background:var(--rose)"><b>Sleeping Dogs</b><code>Y(1)=0, Y(0)=1</code> — 처치가 이탈을 유발. 반드시 제외해야 할 대상.</div>
 </div>
 
 <h3>4.4 Potential Outcome 이중 실행 <span class="tag new">추가 제안</span></h3>
@@ -360,7 +362,7 @@ retained_i = 1 − churn_label_i</pre>
 <pre class="code">1. Warm-up 구간(Day 0–272)의 고객별 구매 간격 분포를 산출한다.
 2. 전체 구매 간격의 P75 / P90 분위수를 구한다.
 3. at_risk_days ≈ P75,  churn_days ≈ P90  근방인지 확인한다.
-4. 확정값으로 재생성했을 때 Generated Churn Rate 가 15 ~ 25% (SIM-005) 안에 드는지 확인한다.
+4. 확정값으로 재생성했을 때 Generated Churn Rate 가 생성 이탈률 가드레일(SIM-005)을 통과하는지 확인한다.
 5. 두 조건을 만족하면 config/simulator_config.yaml 에 기록하고 GATE 1 에서 Lock 한다.</pre>
 <pre class="code">churn:
   at_risk_days:    28      # 확정 대기 — 위 절차 4단계 통과 후 Lock
@@ -572,10 +574,10 @@ revenue_treatment</pre></article>
 <dt>퍼널 정합성</dt><dd><code>purchase</code>는 반드시 선행 <code>checkout_start</code>를 가진다. <code>coupon_use</code>는 선행 <code>coupon_exposed</code>를 가진다. 위반 0건.</dd>
 <dt>금액 정합성</dt><dd><code>order_amount = Σ(unit_price × quantity) − discount</code>. 오차 0원. 음수 금액 0건.</dd>
 <dt>완전성</dt><dd>Key·라벨 결측 0%. Feature 결측률은 항목별 5% 미만(단, <code>is_short_history=1</code> 고객 제외).</dd>
-<dt>생성 이탈률</dt><dd>Generated Churn Rate가 <b>15% ≤ rate ≤ 25%</b> (SRS SIM-005). 벗어나면 GATE 1 이전에 감쇠 파라미터 <code>λ</code>를 조정한다.</dd>
+<dt>생성 이탈률</dt><dd>Generated Churn Rate가 생성 이탈률 가드레일(SRS SIM-005)을 통과한다. 통과하지 못하면 GATE 1 이전에 생성 파라미터를 조정한다. 허용 폭은 이 문서에 적지 않는다(기준은 SRS SIM-005).</dd>
 <dt>실험 균형</dt><dd>§4.2 Balance Check 전 항목 통과. <code>|SMD| &lt; 0.1</code>.</dd>
-<dt>처치 강도</dt><dd>ATE 3.0~6.0%p · 쿠폰 사용률 5~20%(분모: 쿠폰 처치군 전체 중 유효기간 내 사용 · 2026-10-22 25~40% 에서 교정, docs/research/data_grounding.md §3-1) · Sleeping Dog 8~15% (§4.3 가드레일).</dd>
-<dt>4분면 분포</dt><dd>Persuadables 11~21%(2026-10-22 교정 — 항등식 P − D = ATE, docs/research/data_grounding.md §3-2) · Sure Things 30~40% · Lost Causes 20~30% · Sleeping Dogs 8~15%.</dd>
+<dt>처치 강도</dt><dd>ATE · 쿠폰 사용률(분모: 쿠폰 처치군 전체 중 유효기간 내 사용) · Sleeping Dog 비율이 §4.3 강도 가드레일을 통과한다. 허용 폭은 이 문서에 적지 않는다.</dd>
+<dt>4분면 분포</dt><dd>4분면 비율은 시뮬레이터 팀이 내부 기준으로 확인한다(§4.3). 허용 폭은 이 문서에 적지 않는다.</dd>
 <dt>재현성</dt><dd>동일 seed·동일 config로 재실행 시 <code>events.parquet</code>의 SHA-256이 일치한다(NFR-001).</dd>
 </dl>
 <p>모든 검사는 <code>src/measurement/validate.py</code>에서 실행하고 <code>results/data_quality_report.json</code>에 결과를 남긴다. 하나라도 실패하면 파이프라인은 <b>중단</b>한다(경고로 넘어가지 않는다).</p>
@@ -637,7 +639,7 @@ revenue_treatment</pre></article>
 <div class="card"><h3>명절 인접</h3><p>Label Window에 명절 주간이 포함된 고객</p></div>
 <div class="card"><h3>고가치 상위 10%</h3><p><code>monetary_lifetime</code> 상위 10%</p></div>
 <div class="card"><h3>쿠폰 과다 노출</h3><p><code>coupon_exposure_count_180d</code> 상위 20%</p></div>
-<div class="card"><h3>신규 가입 코호트</h3><p>P6 중 Eligible 통과 고객</p></div>
+<div class="card"><h3>신규 가입 코호트</h3><p>관측 시작(Day 0) 뒤 가입한 고객 중 Eligible 통과 고객</p></div>
 </div>
 
 <h3>10.4 다중 T0 런에서의 시점 분할</h3>
@@ -657,13 +659,13 @@ cooldown_days = 28                              # 직전 캠페인 대상 고객
 <div class="two">
 <article class="card green"><h3>이 설계로 답할 수 있는 질문</h3><ul>
 <li>T0¹에서 학습한 Uplift 모델이 T0³에서도 통하는가 — <b>시점 일반화</b></li>
-<li>같은 고객에게 캠페인을 반복하면 효과가 감쇠하는가 — <code>marketing_fatigue</code> 누적 효과</li>
+<li>같은 고객에게 캠페인을 반복하면 효과가 감쇠하는가 — 반복 노출 피로의 누적 효과</li>
 <li>계절(명절·연말) 구간의 T0에서 Uplift 순위가 뒤집히는가</li>
 <li>모델을 언제 재학습해야 하는가 — <b>Retrain Trigger 근거</b></li>
 </ul></article>
 <article class="card amber"><h3>주의</h3><ul>
 <li>캠페인 간격이 <code>label_window_days</code>보다 좁으면 라벨 구간이 겹쳐 효과가 섞인다. 간격 ≥ 70일(42+28)을 지킨다.</li>
-<li>반복 노출은 <code>marketing_fatigue</code>를 실제로 누적시키므로, 후반 T0의 ATE가 낮아지는 것은 <b>버그가 아니라 설계된 현상</b>이다.</li>
+<li>반복 노출은 고객의 노출 피로를 실제로 누적시키므로, 후반 T0의 ATE가 낮아지는 것은 <b>버그가 아니라 설계된 현상</b>이다.</li>
 <li>각 T0의 결과를 평균내지 않는다. <b>시점별로 따로 보고</b>해야 감쇠 추세가 보인다.</li>
 </ul></article>
 </div>
@@ -746,9 +748,9 @@ cooldown_days = 28                              # 직전 캠페인 대상 고객
 <tr><td>조건 충족 고객 수</td><td class="num">≈ 4,100명</td><td>Eligible 20,400의 약 20%</td></tr>
 <tr><td>고객당 계획 비용</td><td class="num">7,030원</td><td>T3 7,000원 + 메시지 30원 — 쿠폰 전량 사용 가정의 상한</td></tr>
 <tr style="font-weight:800"><td><b>C<sub>rule</sub> (S1 계획 비용 합)</b></td><td class="num">≈ 28,823,000원</td><td>4,100 × 7,030원 → 모든 AI 전략의 예산 상한 B</td></tr>
-<tr><td>참고: 기대 실집행 비용</td><td class="num">≈ 1,658,000 ~ 5,963,000원</td><td>메시지 123,000 + 쿠폰 4,100 × 사용률 5~20%(§9 처치 강도 띠) × 7,000 = 1,435,000 ~ 5,740,000 + 캠페인 고정비 100,000 — 예산이 아니다</td></tr>
+<tr><td>참고: 기대 실집행 비용</td><td class="num">쿠폰 사용률에 따라 다름<br>(상한 ≈ 28,923,000원)</td><td>메시지 123,000 + 쿠폰 4,100 × 쿠폰 사용률 × 7,000 + 캠페인 고정비 100,000. 상한은 쿠폰 전량 사용일 때 — 예산이 아니다</td></tr>
 </tbody></table></div>
-<p><code>C_rule</code>은 S1을 상한 없이 1회 실행한 배정의 <b>계획 비용 합</b>(처치 단가 + 메시지, 쿠폰 전량 사용 가정의 상한)이고 캠페인 고정비는 넣지 않는다. AI 전략도 같은 계획 비용으로 예산을 차감하므로 예산과 배정이 같은 단위다 — 기대 실집행 비용을 예산으로 쓰고 상한 단가로 차감하면 같은 예산에서 AI가 S1의 약 6~21%만 배정한다. 정식 비교에서는 S1이 없으면 S2~S5를 실행하지 않는다(추정 예산으로 메우지 않는다 — 예산을 직접 지정한 탐색 실행은 정식 비교가 아니다). GATE 2에서 이 값을 Lock한다. 위 수치는 설계 시점 추정치다 (2026-11-01 개정, #170 · <code>docs/decisions/DR-170-c-rule-budget.md</code>).</p>
+<p><code>C_rule</code>은 S1을 상한 없이 1회 실행한 배정의 <b>계획 비용 합</b>(처치 단가 + 메시지, 쿠폰 전량 사용 가정의 상한)이고 캠페인 고정비는 넣지 않는다. AI 전략도 같은 계획 비용으로 예산을 차감하므로 예산과 배정이 같은 단위다 — 기대 실집행 비용을 예산으로 쓰고 상한 단가로 차감하면 같은 예산에서 AI가 S1 배정 인원 중 대략 쿠폰 사용률만큼만 배정한다. 정식 비교에서는 S1이 없으면 S2~S5를 실행하지 않는다(추정 예산으로 메우지 않는다 — 예산을 직접 지정한 탐색 실행은 정식 비교가 아니다). GATE 2에서 이 값을 Lock한다. 위 수치는 설계 시점 추정치다 (2026-11-01 개정, #170 · <code>docs/decisions/DR-170-c-rule-budget.md</code>).</p>
 </section>
 
 <section class="section" id="s13"><h2>13. 전략 비교 프로토콜</h2>
@@ -970,7 +972,7 @@ for k, T0 in enumerate(campaign_index_dates):             # 1M / 6M / 12M … �
 <tr><td>20,000명 생성으로는 Eligible 기준 T/C 각 10,000명을 못 채운다</td><td>생성 고객 수를 <b>26,000명</b>으로 상향</td><td>§3.1</td></tr>
 <tr><td>Uplift에 Temporal Split을 어떻게 적용하나</td><td>단일 T0 런은 고객 분할 + Churn 한정 시점 분할. <b>다중 T0(rolling) 런에서는 Uplift에도 진짜 시점 분할</b>이 성립 — 시뮬레이터가 시간을 임의 진행할 수 있기에 가능</td><td>§10.1 · §10.4</td></tr>
 <tr><td>시뮬레이터인데 반사실을 버리고 있다</td><td>Common Random Numbers로 <code>Y(0)</code>·<code>Y(1)</code> 이중 실행 → <b>Ground-truth CATE</b> 확보. Qini<sub>oracle</sub> 대비 달성률과 PEHE를 사후 진단 지표로 추가. <b>모델 입력은 코드 레벨로 차단</b></td><td>§4.4</td></tr>
-<tr><td>처치 효과가 너무 강하면 Uplift 문제가 자명해진다 (PRD Risk 4)</td><td>ATE 3~6%p · 쿠폰 사용률 5~20% · Sleeping Dog 8~15% <b>가드레일</b>을 두고 GATE 1 이전에만 조정</td><td>§4.3 · §9</td></tr>
+<tr><td>처치 효과가 너무 강하면 Uplift 문제가 자명해진다 (PRD Risk 4)</td><td>ATE · 쿠폰 사용률 · Sleeping Dog 비율 <b>가드레일</b>을 두고 GATE 1 이전에만 조정(허용 폭은 §4.3 안내)</td><td>§4.3 · §9</td></tr>
 <tr><td>운영 이탈 정의를 그대로 라벨로 쓰면 Feature가 라벨을 결정한다 (Risk 7)</td><td>라벨을 <b>전향적 42일 window</b>로 재정의해 구조적으로 차단</td><td>§5</td></tr>
 <tr><td>전체 평균 성능은 경계 구간의 실패를 가린다</td><td><b>Stress Slice 6종</b>을 Test 안에서 별도 보고</td><td>§10.3</td></tr>
 <tr><td>전략 간 시뮬레이션 잡음이 비교를 흐린다</td><td>전략 실행에도 Common Random Numbers 공유 + <code>snapshot/restore</code>로 동일 시점 분기. 차이가 타게팅에서만 오도록 고정</td><td>§13.2 · §13.4</td></tr>
@@ -1032,7 +1034,7 @@ for k, T0 in enumerate(campaign_index_dates):             # 1M / 6M / 12M … �
 <thead><tr><th>경로</th><th>내용</th><th>접근 가능</th></tr></thead>
 <tbody>
 <tr><td><code>data/raw/</code> · <code>data/processed/</code></td><td>고객 행동 기록 · Feature</td><td>전체</td></tr>
-<tr><td><code>data/hidden/</code></td><td>Hidden Trait 15종</td><td><code>simulator</code> · <code>diagnostics</code></td></tr>
+<tr><td><code>data/hidden/</code></td><td>Hidden Trait</td><td><code>simulator</code> · <code>diagnostics</code></td></tr>
 <tr><td><code>data/ground_truth/</code></td><td>Potential Outcome · 참 CATE</td><td><span class="tag req"><code>diagnostics</code> 전용</span></td></tr>
 <tr><td><code>results/</code></td><td>모델 성능 · 전략 결과</td><td><code>decision</code> · <code>orchestration</code> — <b><code>simulator</code>는 읽지 않는다</b></td></tr>
 </tbody></table></div>
