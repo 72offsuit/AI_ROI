@@ -1513,6 +1513,28 @@ ok("hold: an unknown application keeps the decision locked even when no hold fil
     assert.ok(!n.lines.join("\n").includes("다시 실행할 수 있습니다") && n.lines.join("\n").includes("버튼이 잠겨 있습니다"), `${other.command}: ${n.lines.join(" / ")}`);
     assert.ok(n.lines.every((line) => line.length > 0));
   }
+  // #383 승인 리뷰 P3 — 보류가 서 있는데 「지금 이어서 할 수 있다」고 안내하던 세 자리: 도중에 멈춘 일정 · 적용 저장 뒤 다음 실험을
+  // 시작하지 못함 · 적용 저장 뒤 다음 실험이 실패함. 버튼은 잠겨 있으므로 「보류가 풀린 뒤에」로 말하고, 저장된 적용을 되풀이할
+  // 필요가 없다는 말은 그대로 둔다. 보류가 없을 때의 안내는 바뀌지 않는다
+  const savedApply = { step: 4, strategy: "S3", at: "2026-01-01T00:00:00+09:00", end: "2026-01-08T00:00:00+09:00", days: 7 };
+  const cutShort = { status: "failed", command: "schedule", error: "x", progress: { kind: "schedule", total: 3, completed: 1, completed_until: "2025-12-09T00:00:00+09:00", current: { number: 2, days: 60, strategy: "S1" } } };
+  const notStarted = { status: "failed", error: "OSError: 진행 기록을 쓰지 못했다", job_id: "job-1", command: "cycle", progress: { kind: "auto", command: "cycle", applied: savedApply, apply_state: { state: "applied", step: 4 }, phases: [{ key: "apply", status: "running" }, { key: "predict", status: "pending" }] } };
+  const experimentFailed = { status: "failed", error: "모델 묶음을 읽지 못했다", job_id: "job-1", command: "cycle", progress: { kind: "auto", command: "cycle", applied: savedApply, next_experiment: "started" } };
+  const invites = /(다시 일정을 넣을 수 있습니다|지금 시점에서 자동 실험)/;
+  for (const [record, open, onHold, keeps] of [
+    [cutShort, "멈춘 구간부터 다시 일정을 넣을 수 있습니다.", "일정은 보류가 풀린 뒤에 멈춘 구간부터 다시 넣을 수 있습니다.", "1구간까지는 끝나 단계로 남았습니다"],
+    [notStarted, "지금 시점에서 자동 실험을 돌리면 됩니다.", "자동 실험은 보류가 풀린 뒤에 이 시점에서 돌리면 됩니다.", "적용을 다시 할 필요는 없습니다"],
+    [experimentFailed, "지금 시점에서 자동 실험만 다시 돌릴 수 있습니다.", "자동 실험은 보류가 풀린 뒤에 이 시점에서 다시 돌릴 수 있습니다.", "적용을 다시 할 필요는 없습니다"],
+  ]) {
+    const free = jobNotice(record).lines.join("\n");
+    assert.ok(free.includes(open) && !free.includes("보류가 풀린 뒤"), `보류가 없을 때의 안내가 바뀌었다: ${free}`);
+    const n = jobNotice(record, null, true);
+    const text = n.lines.join("\n");
+    assert.ok(!invites.test(text), `보류 중인데 지금 이어서 하라고 안내한다: ${text}`);
+    assert.ok(text.includes(onHold) && text.includes(keeps) && text.includes("버튼이 잠겨 있습니다"), text);
+    assert.equal(n.title, jobNotice(record).title, "보류 상태가 실패의 이름까지 바꾼다");
+    assert.equal(n.lines.length, jobNotice(record).lines.length + 1, "보류 안내 한 줄 말고도 줄이 늘거나 줄었다");
+  }
   assert.equal(jobNotice({ status: "running", command: "cycle" }, null, true).tone, "running", "돌고 있는 명령의 안내를 보류 문구로 바꾼다");
   // 이미 잠금을 말한 안내에는 같은 말을 두 번 붙이지 않는다
   const once = jobNotice(record, null, true).lines.filter((line) => /잠(겨|급니다|깁니다)/.test(line));
