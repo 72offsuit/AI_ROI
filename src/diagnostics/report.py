@@ -109,15 +109,17 @@ def _load_yaml(path: Path) -> tuple[dict[str, Any] | None, str | None]:
     return record, None
 
 
-def gate1_status(lock_path: Path = GATE1_LOCK) -> dict[str, Any]:
+def gate1_status(lock_path: Path = GATE1_LOCK, results_commit: str | None = None) -> dict[str, Any]:
     """S8 이 GATE 1 에 거는 조건 — 시뮬레이터를 더 고칠 수 없는가.
 
     ``simulator_commit`` 이 기록돼 있고, 시뮬레이터 소유 항목이 하나 이상 있으며 전부 ``LOCKED`` 여야 한다.
     전체 선언(``declaration``)은 그대로 싣는다 — 시뮬레이터 밖의 항목 때문에 부분 봉인이어도 이 조건은 성립할 수 있다.
+    ``simulator_unchanged`` 는 실행 허가에 쓰지 않고 리포트에 싣는 대조다(`simulator_unchanged`).
     """
     record, problem = _load_yaml(lock_path)
     if record is None:
-        return {"sealed": False, "reasons": [f"GATE 1: {problem}"]}
+        return {"sealed": False, "reasons": [f"GATE 1: {problem}"],
+                "simulator_unchanged": simulator_unchanged(None, results_commit)}
     reasons: list[str] = []
     if not record.get("simulator_commit"):
         reasons.append("GATE 1: simulator_commit 미기록")
@@ -131,7 +133,8 @@ def gate1_status(lock_path: Path = GATE1_LOCK) -> dict[str, Any]:
     return {"sealed": not reasons, "reasons": reasons,
             "declaration": record.get("declaration"),
             "simulator_commit": record.get("simulator_commit"),
-            "simulator_items_locked": sorted(str(item.get("item")) for item in owned if item.get("status") == "LOCKED")}
+            "simulator_items_locked": sorted(str(item.get("item")) for item in owned if item.get("status") == "LOCKED"),
+            "simulator_unchanged": simulator_unchanged(record.get("simulator_commit"), results_commit)}
 
 
 def gate2_status(lock_path: Path = GATE2_LOCK) -> dict[str, Any]:
@@ -152,6 +155,31 @@ def gate2_status(lock_path: Path = GATE2_LOCK) -> dict[str, Any]:
 
 def _git(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, timeout=60)
+
+
+#: 봉인 뒤 바뀌면 안 되는 시뮬레이터 쪽 경로 — 봉인 기록의 정본이 가리키는 둘(`config/gate1_lock.yaml` 의 설명).
+SIMULATOR_PATHS = ("src/simulator", "config/simulator_config.yaml")
+_COMMIT = re.compile(r"[0-9a-fA-F]{7,40}")
+
+
+def simulator_unchanged(simulator_commit: Any, results_commit: Any) -> dict[str, Any]:
+    """봉인 때의 시뮬레이터 커밋과 Final Holdout 결과 커밋 사이에 시뮬레이터 코드 · 설정이 그대로인가(#385 리뷰 제안).
+
+    봉인 기록의 ``verify()`` 는 설정 해시만 대조한다. 이 대조는 「결과가 봉인한 그 시뮬레이터에서 나왔는가」에 직접 답한다.
+    실행 허가에는 쓰지 않는다 — 리포트의 ``gate1`` 칸에 싣고, 바뀐 파일이 있으면 경고로 올린다. 대조하지 못하면 그렇게 적는다.
+    """
+    paths = list(SIMULATOR_PATHS)
+    pair = [str(simulator_commit or ""), str(results_commit or "")]
+    if not all(_COMMIT.fullmatch(c) for c in pair):
+        return {"status": "not_checked", "paths": paths, "reason": "simulator_commit 또는 --results-commit 이 없거나 커밋 해시 모양이 아니다"}
+    try:
+        diff = _git("diff", "--name-only", pair[0], pair[1], "--", *paths)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"status": "not_checked", "paths": paths, "reason": f"git 으로 확인하지 못했다 — {exc}"}
+    if diff.returncode != 0:
+        return {"status": "not_checked", "paths": paths, "reason": "두 커밋을 견주지 못했다 — 이 저장소에 없는 커밋일 수 있다"}
+    changed = sorted(line.strip() for line in diff.stdout.splitlines() if line.strip())
+    return {"status": "changed" if changed else "unchanged", "from": pair[0], "to": pair[1], "paths": paths, "changed": changed}
 
 
 def gate4_status(results_commit: str | None) -> dict[str, Any]:
@@ -187,7 +215,7 @@ def _inside(path: Path, root: Path) -> bool:
 def guard(ground_truth: Path, results: Path, allow_unsealed: bool, results_commit: str | None = None,
           lock_path: Path = GATE1_LOCK, gate2_lock: Path = GATE2_LOCK) -> dict[str, Any]:
     """실행 허가 판정. ``allowed`` 가 False 면 실행하지 않는다."""
-    g1 = gate1_status(lock_path)
+    g1 = gate1_status(lock_path, results_commit)
     g2 = gate2_status(gate2_lock)
     g4 = gate4_status(results_commit)
     sealed = g1["sealed"] and g2["sealed"] and g4["sealed"]
@@ -514,12 +542,16 @@ def _sleeping_dog(scoring: Any, parsed: Sequence[Mapping[str, Any]]) -> dict[str
     assigned = [p["assigned"] for p in pop]
     quads = [{arm: scoring.quadrant_of(p["y"][arm], p["y"][CONTROL_ARM]) for arm in ARMS} for p in pop]
     result = scoring.sleeping_dog_targeting(assigned, quads, CONTROL_ARM)
+    use = "사후 진단 전용 — 판정에 쓰지 않는다(DR-S8 M6 · 리드 결정 4)"
+    if result.pop("not_applicable", False):
+        # 대상만 있고 팔이 하나 — 기준이 관측과 같은 값이라 견줄 것이 없다. 비율 · p 값을 싣지 않는다(#385 리뷰)
+        return {"status": "not_applicable", **result, "n_dropped": dropped, "use": use}
     note = None
     if all(a != CONTROL_ARM for a in assigned):
         note = ("이 파일에는 처치 대상만 있다(배정 파일이 대상만 담는다) — 기준은 「같은 대상 안에서 팔을 무작위로 "
                 "나눴을 때」의 기대 비율이고, 「전체 고객에서 무작위로 골랐을 때」가 아니다")
     return {"status": "ok" if result["rate"] is not None else "not_run", **result, "n_dropped": dropped,
-            "use": "사후 진단 전용 — 판정에 쓰지 않는다(DR-S8 M6 · 리드 결정 4)", "population_note": note}
+            "use": use, "population_note": note}
 
 
 def build_report(ground_truth: Path, results: Path, guard_result: Mapping[str, Any],
@@ -555,6 +587,10 @@ def build_report(ground_truth: Path, results: Path, guard_result: Mapping[str, A
             warnings.append(f"{matches[0].name}: 창 안 재배정으로 뺀 행 {block['superseded_rows']}건 — 0 이어야 한다(X1). "
                             "채점 결과를 쓰기 전에 리드에게 올린다")
         blocks.append({"branch": head, **block})
+    same_simulator = guard_result["gate1"].get("simulator_unchanged") or {}
+    if same_simulator.get("status") == "changed":
+        warnings.append("봉인한 시뮬레이터 커밋과 Final Holdout 결과 커밋 사이에 시뮬레이터 코드 · 설정이 바뀌었다 — "
+                        f"{', '.join(same_simulator.get('changed') or [])}. 채점 결과를 쓰기 전에 리드에게 올린다")
     return {
         "report": "s8-diagnostics/v1",
         "decision_record": DECISION_RECORD,

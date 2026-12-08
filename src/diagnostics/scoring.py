@@ -174,6 +174,10 @@ def pehe_summary(tau_hat: Any, tau_true: Any) -> dict[str, Any]:
     return out
 
 
+#: 대조군 없이 팔 하나 — 견줄 기준이 없다(`sleeping_dog_targeting`).
+NO_BASELINE = "대상만 있고 팔이 하나라 비교할 기준이 없다"
+
+
 def sleeping_dog_targeting(assigned: Sequence[str], true_quadrant_by_arm: Sequence[dict[str, str]],
                            control_arm: str = "T0", alpha: float = 0.05) -> dict[str, Any]:
     """전략 분기의 Sleeping Dog 타게팅 비율(DR-S8 M6 — 사후 진단 전용, 판정에 쓰지 않는다).
@@ -187,6 +191,10 @@ def sleeping_dog_targeting(assigned: Sequence[str], true_quadrant_by_arm: Sequen
       - 검정 = 단측 정확 이항검정(관측이 기준보다 낮은가): p = P(X ≤ 관측 건수 | n, 기준).
 
     처치받은 고객이 없으면 계산 불가다(``None`` + 사유).
+
+    파일에 대조군이 없고(전원이 처치 대상) 받은 팔이 하나뿐이면 **비교하지 않는다**(``not_applicable``). 그때 기준(전원 가운데
+    그 팔의 Sleeping Dog 비율)은 관측과 같은 값이 되어 단측 p 가 늘 0.5 를 넘는다 — 「무작위보다 낮지 않다」처럼 읽히지만
+    아무것도 견주지 않은 것이다(#385 리뷰). 팔이 둘 이상이면 「같은 대상 안에서 팔을 나눴을 때」가 기준이 된다.
     """
     if len(assigned) != len(true_quadrant_by_arm):
         raise ValueError(f"길이가 다르다: assigned={len(assigned)} quadrants={len(true_quadrant_by_arm)}")
@@ -203,6 +211,10 @@ def sleeping_dog_targeting(assigned: Sequence[str], true_quadrant_by_arm: Sequen
         counts[arm] = counts.get(arm, 0) + 1
         hits += 1 if quads[arm] == SLEEPING_DOG else 0
     total = len(assigned)
+    if n == total and len(counts) == 1:
+        return {"not_applicable": True, "n_treated": n, "n_population": total, "arm_mix": dict(counts),
+                "rate": None, "baseline": None, "p_value": None, "significantly_lower": None, "alpha": alpha,
+                "reason": NO_BASELINE}
     share: dict[str, float] = {}
     for arm in counts:
         known = [quads[arm] for quads in true_quadrant_by_arm if arm in quads]

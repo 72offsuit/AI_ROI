@@ -171,6 +171,25 @@ class TestScoringMetrics(unittest.TestCase):
         with self.assertRaises(ValueError):
             s.sleeping_dog_targeting(["T3"], [{"T1": ok}])            # 받은 팔의 참 4분면이 없다 — 0 으로 채우지 않는다
 
+    def test_sleeping_dog_targeting_is_not_compared_when_there_is_no_baseline(self) -> None:
+        """M6 — 대상만 있고 팔이 하나면 기준이 관측과 같은 값이 된다. 견주지 않고 값을 내지 않는다(#385 리뷰)."""
+        s = self.s
+        sd, ok = s.SLEEPING_DOG, s.PERSUADABLE
+        quads = [{"T1": sd if i < 3 else ok} for i in range(10)]
+        got = s.sleeping_dog_targeting(["T1"] * 10, quads)
+        self.assertIs(got["not_applicable"], True)
+        self.assertEqual((got["rate"], got["baseline"], got["p_value"], got["significantly_lower"]), (None, None, None, None))
+        self.assertEqual((got["n_treated"], got["n_population"], got["arm_mix"]), (10, 10, {"T1": 10}))
+        self.assertIn("비교할 기준이 없다", got["reason"])
+        # 대조군이 함께 있으면 팔이 하나여도 견준다 — 기준이 「전원 가운데 그 팔의 비율」로 관측과 다른 값이다
+        with_control = s.sleeping_dog_targeting(["T0"] * 5 + ["T1"] * 5, quads)
+        self.assertNotIn("not_applicable", with_control)
+        self.assertEqual((with_control["rate"], with_control["baseline"]), (0.0, 0.3))
+        # 대상만 있어도 팔이 둘 이상이면 견준다 — 「같은 대상 안에서 팔을 나눴을 때」가 기준이다
+        two = s.sleeping_dog_targeting(["T1"] * 5 + ["T2"] * 5, [{"T1": q["T1"], "T2": ok} for q in quads])
+        self.assertNotIn("not_applicable", two)
+        self.assertAlmostEqual(two["baseline"], 0.5 * 0.3, places=12)
+
 
 T1_AT = "2025-11-09T00:00:00+09:00"
 T2_AT = "2025-12-21T00:00:00+09:00"
@@ -184,7 +203,8 @@ class SyntheticRun:
     참 효과 파일 이름은 실제 규칙 그대로다 — 연결 키(`src.measurement.branch_key.assignment_key`)로 이어진다.
     """
 
-    def __init__(self, root: Path, *, with_cate: bool = True, tau_hat: str = "perfect") -> None:
+    def __init__(self, root: Path, *, with_cate: bool = True, tau_hat: str = "perfect",
+                 s1_arms: tuple[str, ...] = ("T1", "T3")) -> None:
         from src.measurement import branch_key, timeparse
 
         self.root = root
@@ -195,7 +215,7 @@ class SyntheticRun:
         self.ids = [f"C{i + 1:08d}" for i in range(600)]
         self.y = {cid: {arm: int(rng.integers(0, 2)) for arm in ARMS5} for cid in self.ids}
         self.rct = {cid: ARMS5[i % 5] for i, cid in enumerate(self.ids)}
-        self.s1 = {cid: ("T3" if i % 2 else "T1") for i, cid in enumerate(self.ids[:200])}   # 대상만(T0 없음)
+        self.s1 = {cid: s1_arms[i % len(s1_arms)] for i, cid in enumerate(self.ids[:200])}   # 대상만(T0 없음)
         self.keys: dict[str, str | None] = {}
         self.files: dict[str, Path] = {}
         plan = (("rct", "T0-20251109.json", T1_AT, "exploration_rct", None, self.rct),
@@ -290,6 +310,46 @@ class TestReportGuard(unittest.TestCase):
                 self.assertTrue(any(needle in reason for reason in got["reasons"]), got["reasons"])
             missing = report.gate1_status(Path(tmp) / "none.yaml")
             self.assertFalse(missing["sealed"])
+
+    def test_gate1_reports_whether_the_simulator_changed_after_the_seal(self) -> None:
+        """#385 리뷰 제안 — 봉인한 시뮬레이터 커밋과 결과 커밋 사이에 시뮬레이터 코드 · 설정이 그대로인지 싣는다. 허가에는 쓰지 않는다."""
+        from unittest import mock
+        from src.diagnostics import report
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            (repo / "src" / "simulator").mkdir(parents=True)
+            (repo / "config").mkdir()
+
+            def git(*args: str) -> str:
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+                                       "-c", "core.hooksPath=/dev/null", *args],
+                                      cwd=repo, capture_output=True, text=True, timeout=60, check=True).stdout.strip()
+
+            git("init", "-q")
+            (repo / "src" / "simulator" / "a.py").write_text("x = 1\n", encoding="utf-8")
+            (repo / "config" / "simulator_config.yaml").write_text("k: 1\n", encoding="utf-8")
+            (repo / "other.txt").write_text("1\n", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-q", "-m", "seal")
+            sealed = git("rev-parse", "HEAD")
+            (repo / "other.txt").write_text("2\n", encoding="utf-8")
+            git("commit", "-q", "-am", "elsewhere")
+            elsewhere = git("rev-parse", "HEAD")
+            (repo / "src" / "simulator" / "a.py").write_text("x = 2\n", encoding="utf-8")
+            git("commit", "-q", "-am", "simulator")
+            touched = git("rev-parse", "HEAD")
+            lock = self._lock(tmp, [("A", "LOCKED", "simulator")], commit=sealed)
+            with mock.patch.object(report, "REPO_ROOT", repo):
+                same = report.simulator_unchanged(sealed, elsewhere)
+                self.assertEqual((same["status"], same["changed"]), ("unchanged", []))
+                moved = report.simulator_unchanged(sealed, touched)
+                self.assertEqual((moved["status"], moved["changed"]), ("changed", ["src/simulator/a.py"]))
+                self.assertEqual(report.simulator_unchanged(sealed, "0" * 40)["status"], "not_checked")   # 저장소에 없는 커밋
+                g1 = report.gate1_status(lock, touched)
+            self.assertTrue(g1["sealed"], g1)                              # 허가 조건은 그대로다 — 대조는 리포트에 싣는 사실이다
+            self.assertEqual(g1["simulator_unchanged"]["status"], "changed")
+            for a, b in ((None, sealed), (sealed, None), ("--output=x", sealed)):
+                self.assertEqual(report.simulator_unchanged(a, b)["status"], "not_checked")
 
     def test_gate2_needs_the_lock_record(self) -> None:
         from src.diagnostics import report
@@ -422,6 +482,28 @@ class TestFinalHoldoutReport(unittest.TestCase):
         self.assertEqual(got["arm_mix"], {"T1": 100, "T3": 100})
         self.assertIn("판정에 쓰지 않는다", got["use"])
         self.assertIn("처치 대상만", got["population_note"])                  # 파일에 대상만 있을 때 기준이 무엇인지 적는다
+
+    def test_sleeping_dog_targeting_is_not_applicable_for_a_single_arm_strategy(self) -> None:
+        """M6 — 대상만 있고 팔이 하나인 전략 분기는 견줄 기준이 없다. 비율 · p 값을 싣지 않고 사유를 적는다(#385 리뷰)."""
+        run = SyntheticRun(self.root, s1_arms=("T1",))
+        got = _branch(run.report(), "strategy", "S1")["sleeping_dog_targeting"]
+        self.assertEqual((got["status"], got["n_treated"], got["arm_mix"]), ("not_applicable", 200, {"T1": 200}))
+        self.assertEqual((got["rate"], got["baseline"], got["p_value"], got["significantly_lower"]), (None, None, None, None))
+        self.assertIn("비교할 기준이 없다", got["reason"])
+        self.assertNotIn("not_applicable", got)                               # 내부 표시는 리포트에 남지 않는다 — status 가 말한다
+        self.assertIn("판정에 쓰지 않는다", got["use"])
+
+    def test_a_simulator_change_after_the_seal_is_raised_as_a_warning(self) -> None:
+        """봉인한 시뮬레이터 커밋과 결과 커밋 사이의 대조는 리포트의 gate1 칸에 실리고, 바뀐 파일이 있으면 경고로 올라온다."""
+        from src.diagnostics import report
+        run = SyntheticRun(self.root)
+        decision = report.guard(run.gt, run.res, allow_unsealed=True)
+        self.assertEqual(decision["gate1"]["simulator_unchanged"]["status"], "not_checked")   # 합성 실행에는 결과 커밋이 없다
+        self.assertEqual(report.build_report(run.gt, run.res, decision)["warnings"], [])
+        decision["gate1"]["simulator_unchanged"] = {"status": "changed", "changed": ["src/simulator/a.py"]}
+        data = report.build_report(run.gt, run.res, decision)
+        self.assertTrue(any("시뮬레이터 코드 · 설정이 바뀌었다" in w and "src/simulator/a.py" in w for w in data["warnings"]), data["warnings"])
+        self.assertEqual(data["guard"]["gate1"]["simulator_unchanged"]["status"], "changed")
 
     def test_rows_cut_off_by_a_later_assignment_are_left_out_and_warned(self) -> None:
         """X1 — 창 안 재배정으로 관측이 끊긴 행은 빼고 세며, 0 이 아니면 경고한다."""
