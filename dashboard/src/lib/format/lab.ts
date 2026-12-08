@@ -287,6 +287,8 @@ export function jobNotice(job: LabJob | null | undefined, world?: LabWorld | nul
   // 있습니다」라고 안내하면 안내와 동작이 어긋난다(#381 승인 리뷰 P3: 보류 기록은 썼는데 확인용 읽기만 실패한 경우).
   const lines = notice.lines
     .map((line) => line.replace(/\s*(값을 고쳐 |같은 조건으로 |조건을 바꿔 )?다시 실행할 수 있습니다\.?$/, "").trim())
+    // 「지금 이어서 할 수 있다」는 안내는 「보류가 풀린 뒤에」로 바꿔 말한다 — 적용을 되풀이할 필요가 없다는 말은 그대로 남는다(#383 승인 리뷰 P3)
+    .map((line) => Object.values(NEXT_STEP).reduce((text, [open, onHold]) => text.replace(open, onHold), line))
     .filter((line) => line.length > 0);
   // 이미 「버튼이 잠긴다」고 말한 문장이 있으면 덧붙이지 않는다 — 오류 문장에 「보류」라는 말이 들어 있는 것만으로는 그 안내가 아니다
   if (!lines.some((line) => /잠(겨|급니다|깁니다)/.test(line))) lines.push(HELD_LINE);
@@ -294,6 +296,16 @@ export function jobNotice(job: LabJob | null | undefined, world?: LabWorld | nul
 }
 
 const HELD_LINE = "이 세계의 진행이 보류돼 있어 결정 · 진행 버튼이 잠겨 있습니다 — 본선 상태가 확인되면 풀립니다.";
+
+/**
+ * 실패 안내 끝의 「이어서 할 수 있는 일」 — [보류가 없을 때, 보류가 서 있을 때]. 보류가 서 있으면 버튼이 잠겨 있으므로 「지금 할 수
+ * 있다」가 아니라 「보류가 풀린 뒤에 할 수 있다」고 말해야 안내와 동작이 맞는다. 두 문장을 한자리에 두어 한쪽만 고치는 일이 없게 한다.
+ */
+const NEXT_STEP = {
+  schedule: ["멈춘 구간부터 다시 일정을 넣을 수 있습니다.", "일정은 보류가 풀린 뒤에 멈춘 구간부터 다시 넣을 수 있습니다."],
+  experiment: ["지금 시점에서 자동 실험을 돌리면 됩니다.", "자동 실험은 보류가 풀린 뒤에 이 시점에서 돌리면 됩니다."],
+  experimentAgain: ["지금 시점에서 자동 실험만 다시 돌릴 수 있습니다.", "자동 실험은 보류가 풀린 뒤에 이 시점에서 다시 돌릴 수 있습니다."],
+} as const;
 
 /** The words for the last command from its own record alone — `jobNotice` adjusts them when a hold stands on the world. */
 function commandNotice(job: LabJob | null | undefined, world?: LabWorld | null): JobNotice | null {
@@ -332,7 +344,7 @@ function commandNotice(job: LabJob | null | undefined, world?: LabWorld | null):
       const what = typeof current.strategy === "string" && current.strategy.length > 0 ? strategyTitle(current.strategy) : "처치 없이";
       lines.push(`${current.number}번째 구간(${count(current.days) ?? "기간 미표기"}일 · ${what})에서 멈췄습니다. 그 뒤 구간은 실행되지 않았습니다.`);
     }
-    lines.push("멈춘 구간부터 다시 일정을 넣을 수 있습니다.");
+    lines.push(NEXT_STEP.schedule[0]);
     return { tone: "failed", title: "일정이 도중에 실패했습니다", lines };
   }
   if (progress?.kind === "compare") {
@@ -359,7 +371,7 @@ function commandNotice(job: LabJob | null | undefined, world?: LabWorld | null):
         return {
           tone: "failed",
           title: "적용은 끝났고, 다음 자동 실험은 시작하지 못했습니다",
-          lines: [kept, `다음 자동 실험에 들어가기 전에 멈췄습니다 — 실패한 것: ${error}`, "적용을 다시 할 필요는 없습니다. 지금 시점에서 자동 실험을 돌리면 됩니다."],
+          lines: [kept, `다음 자동 실험에 들어가기 전에 멈췄습니다 — 실패한 것: ${error}`, `적용을 다시 할 필요는 없습니다. ${NEXT_STEP.experiment[0]}`],
         };
       }
       const out = [
@@ -367,7 +379,7 @@ function commandNotice(job: LabJob | null | undefined, world?: LabWorld | null):
         `그 뒤의 자동 실험이 실패했습니다: ${error}`,
       ];
       if (removed !== null && removed > 0) out.push(`실패한 실험이 만든 분기 ${removed}개는 지웠습니다.`);
-      out.push("적용을 다시 할 필요는 없습니다. 지금 시점에서 자동 실험만 다시 돌릴 수 있습니다.");
+      out.push(`적용을 다시 할 필요는 없습니다. ${NEXT_STEP.experimentAgain[0]}`);
       return { tone: "failed", title: "적용은 끝났고, 다음 자동 실험이 실패했습니다", lines: out };
     }
     const state = typeof progress.apply_state === "object" && progress.apply_state !== null ? progress.apply_state : null;
