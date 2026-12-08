@@ -171,6 +171,14 @@
 - **결과 전 예상(맞지 않아도 그대로 적는다).** 무작위 배정 분기에서 τ̂ 의 PEHE 가 기준선 PEHE₀ 보다 작고(비 < 1), Qini 달성률이 0 보다 크며, 처치를 고르는 AI 전략의 Sleeping Dog 타게팅 비율이 기준보다 낮다.
 - V3 의 나머지(「미리 돌려 보는 실행 · 일부만 돌려 보는 실행은 없다」)와 V4 · V6 은 그대로다.
 
+**실행 기록 (2026-12-09 08:21 KST · 리드 실행 · 1회).** 결정 7 을 커밋(`1657c46`, 08:20)하고 #163 에 알린 뒤 돌렸다.
+
+- 명령: `python -m src.diagnostics.report --ground-truth <Final Holdout 실행의 data/ground_truth> --results <SP-20261203-160853-f81e0e1d 결과 폴더> --out docs/research/s8_diagnostics.json --results-commit 3e25d10`. 종료 코드 0 · 경고 0 · 분기 목록 밖 파일 0.
+- 가드: GATE 1(시뮬레이터 소유 항목 전부 LOCKED) · GATE 2 · GATE 4 성립, `simulator_unchanged` = `unchanged`(봉인 커밋과 결과 커밋 사이 시뮬레이터 코드 · 설정 변경 0).
+- 리포트: [`docs/research/s8_diagnostics.json`](../research/s8_diagnostics.json)(sha256 `e393ba11…ecbf6203`) — 도구가 쓴 그대로다. 분기 8개 가운데 7개 채점(S0 는 배정이 비어 참 효과 파일이 없다), 창 안 재배정 0행(X1), τ 불일치 0(X2), τ̂ 누락 0(X3).
+- **결과 전 예상과의 대조:** ① 무작위 배정 분기의 PEHE 비 < 1 — **맞음**(0.955 ~ 0.966, 평균으로 찍는 것보다 4% 남짓 낫다). ② Qini 달성률 > 0 — **맞음**(0.37 ~ 0.44). ③ AI 전략의 Sleeping Dog 타게팅 비율이 기준보다 낮다 — **맞지 않음**(S3 · S4 · S5 는 3.45 ~ 3.47% 대 기준 3.48%, p = 0.41 ~ 0.50 · S6 는 7.94% 대 7.96% · S1 · S2 는 팔이 하나라 해당 없음).
+- 읽는 법과 수치는 `docs/limitations.md` §7 에 옮겼다. 이 숫자로 모델 · 전략 · 예산 정책을 고치지 않는다(이 문서의 근거 절).
+
 **커밋 순서(V2)에서 주의할 것.** 실험실 타임라인 PR(#383)은 `src/decision/lab_series.py`(날짜별 · 고객별 구매 집계 — 모델이 아니다)를 더한다.
 S8 리포트 커밋 **뒤에** 그 PR 이 병합되면 V2 의 대조(`git log "$S8_REPORT_COMMIT"..HEAD -- src/decision …`)가 비지 않는다. 리포트는 #383 병합 뒤에
 커밋하거나, 그 한 파일을 「진단 뒤 변경 — 모델 · 전략 · 예산 코드가 아님」으로 리포트에 적는다.
