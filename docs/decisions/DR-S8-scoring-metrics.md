@@ -173,7 +173,7 @@
 
 **실행 기록 (2026-12-09 08:21 KST · 리드 실행 · 1회).** 결정 7 을 커밋(`1657c46`, 08:20)하고 #163 에 알린 뒤 돌렸다.
 
-- 명령: `python -m src.diagnostics.report --ground-truth <Final Holdout 실행의 data/ground_truth> --results <SP-20261203-160853-f81e0e1d 결과 폴더> --out docs/research/s8_diagnostics.json --results-commit 3e25d10`. 종료 코드 0 · 경고 0 · 분기 목록 밖 파일 0.
+- 명령: `python -m src.diagnostics.report --ground-truth … --results … --out docs/research/s8_diagnostics.json --results-commit 3e25d10` — `--ground-truth` 는 Final Holdout 실행의 `data/ground_truth`, `--results` 는 실행 `SP-20261203-160853-f81e0e1d` 의 결과 폴더다. 종료 코드 0 · 경고 0 · 분기 목록 밖 파일 0.
 - 가드: GATE 1(시뮬레이터 소유 항목 전부 LOCKED) · GATE 2 · GATE 4 성립, `simulator_unchanged` = `unchanged`(봉인 커밋과 결과 커밋 사이 시뮬레이터 코드 · 설정 변경 0).
 - 리포트: [`docs/research/s8_diagnostics.json`](../research/s8_diagnostics.json)(sha256 `e393ba11…ecbf6203`) — 도구가 쓴 그대로다. 분기 8개 가운데 7개 채점(S0 는 배정이 비어 참 효과 파일이 없다), 창 안 재배정 0행(X1), τ 불일치 0(X2), τ̂ 누락 0(X3).
 - **결과 전 예상과의 대조:** ① 무작위 배정 분기의 PEHE 비 < 1 — **맞음**(0.955 ~ 0.966, 평균으로 찍는 것보다 4% 남짓 낫다). ② Qini 달성률 > 0 — **맞음**(0.37 ~ 0.44). ③ AI 전략의 Sleeping Dog 타게팅 비율이 기준보다 낮다 — **맞지 않음**(S3 · S4 · S5 는 3.45 ~ 3.47% 대 기준 3.48%, p = 0.41 ~ 0.50 · S6 는 7.94% 대 7.96% · S1 · S2 는 팔이 하나라 해당 없음).
