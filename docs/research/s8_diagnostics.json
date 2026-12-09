@@ -1,0 +1,2304 @@
+{
+  "report": "s8-diagnostics/v1",
+  "decision_record": "docs/decisions/DR-S8-scoring-metrics.md",
+  "sealed": true,
+  "allow_unsealed": false,
+  "guard": {
+    "gate1": {
+      "sealed": true,
+      "reasons": [],
+      "declaration": "PARTIAL_FREEZE",
+      "simulator_commit": "ab420d1df4cf8e600d9cac2cb11adfdc8fc35ae4",
+      "simulator_items_locked": [
+        "BEHAVIOR_RULE_v1",
+        "CUSTOMER_PERSONA_v1",
+        "HIDDEN_TRAIT_RULE_v1",
+        "TREATMENT_RESPONSE_v1"
+      ],
+      "simulator_unchanged": {
+        "status": "unchanged",
+        "from": "ab420d1df4cf8e600d9cac2cb11adfdc8fc35ae4",
+        "to": "3e25d10",
+        "paths": [
+          "src/simulator",
+          "config/simulator_config.yaml"
+        ],
+        "changed": []
+      }
+    },
+    "gate2": {
+      "sealed": true,
+      "reasons": [],
+      "locked_at": "2026-12-03T13:14:19.891+09:00",
+      "locked_by": "kwung0206",
+      "note": "지문 대조는 python -m src.orchestration.gate2_lock verify 로 따로 한다"
+    },
+    "gate4": {
+      "sealed": true,
+      "results_commit": "3e25d1075ede1d39c4b6dda91eb7e292326d799d",
+      "reasons": [],
+      "record": "docs/decisions/DR-226-gate3-freeze.md"
+    }
+  },
+  "guard_reasons": [],
+  "results_commit": "3e25d1075ede1d39c4b6dda91eb7e292326d799d",
+  "use_restriction": "사후 진단 전용 — 모델·Feature·Threshold·전략·예산 개선에 쓰지 않는다",
+  "disclosure": "집계값만 싣는다 — 고객별 τ · 고객별 참 4분면 · 숨은 반응 유형은 없다(V4)",
+  "inputs": {
+    "ground_truth": "/Users/otter/72offsuit/runs/gate4-holdout/data/ground_truth",
+    "results": "/Users/otter/72offsuit/runs/gate4-holdout/results/sprint-v0/SP-20261203-160853-f81e0e1d",
+    "run_id": "SP-20261203-160853-f81e0e1d",
+    "tau_hat": "present",
+    "n_truth_files": 7,
+    "n_branches": 8
+  },
+  "outcome": "retention — 효과 창 42일 안 구매 여부 Y, τ = Y(t) − Y(T0)",
+  "quadrant_eps": 0.0,
+  "tau_hat_missing_limit": 0.01,
+  "branches": [
+    {
+      "branch": {
+        "kind": "rct",
+        "strategy_id": null,
+        "assigned_at": "2025-11-09T00:00:00+09:00",
+        "key": "1762614000000-0d1de37869274668",
+        "n_assigned": 25905,
+        "assignment_file": "T0-20251109.json"
+      },
+      "file": "po-W-bc60f7f93da8196c-1762614000000-d33ab2b1cc88b896-0d1de37869274668.jsonl",
+      "n_rows": 25905,
+      "tau_source": [
+        "outcomes"
+      ],
+      "tau_file_mismatch": 0,
+      "superseded_rows": 0,
+      "n_scored": 25905,
+      "arms": {
+        "T1": {
+          "n": 25905,
+          "tau_hat_missing": 0,
+          "n_scored": 25905,
+          "pehe": {
+            "value": 0.4447295526443514,
+            "baseline": 0.4604903709619732,
+            "true_ate": 0.06238177957923181,
+            "bias": 0.0034179427201229615,
+            "n": 25905,
+            "ratio": 0.9657738373883972,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.265673933065108,
+            "spearman": 0.2625712520879952,
+            "n": 25905,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 2943,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 662,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 3193,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 5943,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 9318,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 1857,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 581,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 1408,
+                "neutral": 0
+              }
+            },
+            "n": 25905,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.18363384188626908,
+            "sleeping_dog_as_persuadable": 0.2921065862242333,
+            "true_share": {
+              "persuadable": 0.13916232387569968,
+              "sure_thing": 0.35267322910635013,
+              "lost_cause": 0.43138390272148236,
+              "sleeping_dog": 0.07678054429646787
+            }
+          },
+          "qini": {
+            "n": 16191,
+            "n_treated": 3239,
+            "status": "ok",
+            "reason": null,
+            "model": 0.007293397929646674,
+            "oracle": 0.01983167766597447,
+            "attainment": {
+              "value": 0.3677650500623089,
+              "reason": null
+            }
+          },
+          "status": "ok",
+          "reason": null
+        },
+        "T2": {
+          "n": 25905,
+          "tau_hat_missing": 0,
+          "n_scored": 25905,
+          "pehe": {
+            "value": 0.43594145607863616,
+            "baseline": 0.45559045553013505,
+            "true_ate": 0.05311715884964292,
+            "bias": 0.006828127633944053,
+            "n": 25905,
+            "ratio": 0.9568713540571545,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.2942623390358327,
+            "spearman": 0.29079760038992813,
+            "n": 25905,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 2786,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 627,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 2712,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 6376,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 9151,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 2216,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 477,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 1560,
+                "neutral": 0
+              }
+            },
+            "n": 25905,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.18370934661588045,
+            "sleeping_dog_as_persuadable": 0.2341678939617084,
+            "true_share": {
+              "persuadable": 0.13175062729202858,
+              "sure_thing": 0.35082030496043237,
+              "lost_cause": 0.43879559930515344,
+              "sleeping_dog": 0.07863346844238564
+            }
+          },
+          "qini": {
+            "n": 16190,
+            "n_treated": 3238,
+            "status": "ok",
+            "reason": null,
+            "model": 0.007877534245218122,
+            "oracle": 0.017930378312641396,
+            "attainment": {
+              "value": 0.4393401024709139,
+              "reason": null
+            }
+          },
+          "status": "ok",
+          "reason": null
+        },
+        "T3": {
+          "n": 25905,
+          "tau_hat_missing": 0,
+          "n_scored": 25905,
+          "pehe": {
+            "value": 0.44211714903460086,
+            "baseline": 0.4631333230275486,
+            "true_ate": 0.06323103647944413,
+            "bias": 0.01062189959727429,
+            "n": 25905,
+            "ratio": 0.9546217623565436,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.3029270719404617,
+            "spearman": 0.300429864422869,
+            "n": 25905,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 3100,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 549,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 3114,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 6000,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 9142,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 1989,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 556,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 1455,
+                "neutral": 0
+              }
+            },
+            "n": 25905,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.15045217867909016,
+            "sleeping_dog_as_persuadable": 0.2764793635007459,
+            "true_share": {
+              "persuadable": 0.1408608376761243,
+              "sure_thing": 0.3518239722061378,
+              "lost_cause": 0.42968538892105773,
+              "sleeping_dog": 0.07762980119668018
+            }
+          },
+          "qini": {
+            "n": 16190,
+            "n_treated": 3238,
+            "status": "ok",
+            "reason": null,
+            "model": 0.00779862304344178,
+            "oracle": 0.018814476683260493,
+            "attainment": {
+              "value": 0.41450119366755095,
+              "reason": null
+            }
+          },
+          "status": "ok",
+          "reason": null
+        },
+        "T4": {
+          "n": 25905,
+          "tau_hat_missing": 0,
+          "n_scored": 25905,
+          "pehe": {
+            "value": 0.43096324164266514,
+            "baseline": 0.45102818204679057,
+            "true_ate": 0.049797336421540245,
+            "bias": -0.005310644848540297,
+            "n": 25905,
+            "ratio": 0.9555128898751523,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.2985804586778396,
+            "spearman": 0.2990476158954117,
+            "n": 25905,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 2757,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 555,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 2806,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 6297,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 9039,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 2429,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 502,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 1520,
+                "neutral": 0
+              }
+            },
+            "n": 25905,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.16757246376811594,
+            "sleeping_dog_as_persuadable": 0.24826904055390703,
+            "true_share": {
+              "persuadable": 0.12785176606832657,
+              "sure_thing": 0.35139934375603166,
+              "lost_cause": 0.4426944605288554,
+              "sleeping_dog": 0.07805442964678634
+            }
+          },
+          "qini": {
+            "n": 16190,
+            "n_treated": 3238,
+            "status": "ok",
+            "reason": null,
+            "model": 0.007690768940747657,
+            "oracle": 0.01849148898271899,
+            "attainment": {
+              "value": 0.4159085808576571,
+              "reason": null
+            }
+          },
+          "status": "ok",
+          "reason": null
+        }
+      },
+      "status": "ok",
+      "reason": null
+    },
+    {
+      "branch": {
+        "kind": "strategy",
+        "strategy_id": "S0",
+        "assigned_at": "2025-12-21T00:00:00+09:00",
+        "key": null,
+        "n_assigned": 0,
+        "assignment_file": "S0.json"
+      },
+      "status": "no_truth",
+      "reason": "배정이 빈 분기 — 참 효과 파일이 없다"
+    },
+    {
+      "branch": {
+        "kind": "strategy",
+        "strategy_id": "S1",
+        "assigned_at": "2025-12-21T00:00:00+09:00",
+        "key": "1766242800000-cb6f237c02461fd7",
+        "n_assigned": 7905,
+        "assignment_file": "S1.json"
+      },
+      "file": "po-W-bc60f7f93da8196c-1766242800000-0c922fd89f2a3668-cb6f237c02461fd7.jsonl",
+      "n_rows": 7905,
+      "tau_source": [
+        "outcomes"
+      ],
+      "tau_file_mismatch": 0,
+      "superseded_rows": 0,
+      "n_scored": 7905,
+      "arms": {
+        "T1": {
+          "n": 7905,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 7905,
+          "pehe": {
+            "value": 0.43736997731447347,
+            "baseline": 0.4353664065017293,
+            "true_ate": 0.03111954459203036,
+            "bias": 0.02095790084212531,
+            "n": 7905,
+            "ratio": 1.004602033557994,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.16504800611223872,
+            "spearman": 0.1646712245014138,
+            "n": 7905,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 608,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 268,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 1137,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 1830,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 2686,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 746,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 227,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 403,
+                "neutral": 0
+              }
+            },
+            "n": 7905,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.3059360730593607,
+            "sleeping_dog_as_persuadable": 0.3603174603174603,
+            "true_share": {
+              "persuadable": 0.11081593927893738,
+              "sure_thing": 0.3753320683111954,
+              "lost_cause": 0.43415559772296014,
+              "sleeping_dog": 0.07969639468690702
+            }
+          },
+          "status": "ok",
+          "reason": null
+        },
+        "T2": {
+          "n": 7905,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 7905,
+          "pehe": {
+            "value": 0.426848137986642,
+            "baseline": 0.4273835683774817,
+            "true_ate": 0.022770398481973434,
+            "bias": 0.044317413516980264,
+            "n": 7905,
+            "ratio": 0.9987471900408516,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.191904956775503,
+            "spearman": 0.191107084211829,
+            "n": 7905,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 606,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 208,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 1196,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 1767,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 2721,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 773,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 226,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 408,
+                "neutral": 0
+              }
+            },
+            "n": 7905,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.25552825552825553,
+            "sleeping_dog_as_persuadable": 0.35646687697160884,
+            "true_share": {
+              "persuadable": 0.10297280202403541,
+              "sure_thing": 0.3748260594560405,
+              "lost_cause": 0.44199873497786213,
+              "sleeping_dog": 0.08020240354206198
+            }
+          },
+          "status": "ok",
+          "reason": null
+        },
+        "T3": {
+          "n": 7905,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 7905,
+          "pehe": {
+            "value": 0.4332539938852475,
+            "baseline": 0.4371684801295392,
+            "true_ate": 0.03225806451612903,
+            "bias": -0.01237496012297153,
+            "n": 7905,
+            "ratio": 0.9910458177517012,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.20397274391536427,
+            "spearman": 0.20170491475875724,
+            "n": 7905,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 602,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 285,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 914,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 2051,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 2429,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 992,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 167,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 465,
+                "neutral": 0
+              }
+            },
+            "n": 7905,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.32130777903043967,
+            "sleeping_dog_as_persuadable": 0.26424050632911394,
+            "true_share": {
+              "persuadable": 0.11220746363061354,
+              "sure_thing": 0.37507906388361795,
+              "lost_cause": 0.432764073371284,
+              "sleeping_dog": 0.07994939911448451
+            }
+          },
+          "status": "ok",
+          "reason": null
+        },
+        "T4": {
+          "n": 7905,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 7905,
+          "pehe": {
+            "value": 0.4172471832560058,
+            "baseline": 0.4212631225680659,
+            "true_ate": 0.019987349778621127,
+            "bias": -0.007553488566037499,
+            "n": 7905,
+            "ratio": 0.9904669098790834,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.20903954285438345,
+            "spearman": 0.20769182475303036,
+            "n": 7905,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 539,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 243,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 940,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 2033,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 2411,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 1115,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 156,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 468,
+                "neutral": 0
+              }
+            },
+            "n": 7905,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.31074168797953966,
+            "sleeping_dog_as_persuadable": 0.25,
+            "true_share": {
+              "persuadable": 0.0989247311827957,
+              "sure_thing": 0.3760910815939279,
+              "lost_cause": 0.44604680581910183,
+              "sleeping_dog": 0.07893738140417457
+            }
+          },
+          "status": "ok",
+          "reason": null
+        }
+      },
+      "sleeping_dog_targeting": {
+        "status": "not_applicable",
+        "n_treated": 7905,
+        "n_population": 7905,
+        "arm_mix": {
+          "T3": 7905
+        },
+        "rate": null,
+        "baseline": null,
+        "p_value": null,
+        "significantly_lower": null,
+        "alpha": 0.05,
+        "reason": "대상만 있고 팔이 하나라 비교할 기준이 없다",
+        "n_dropped": 0,
+        "use": "사후 진단 전용 — 판정에 쓰지 않는다(DR-S8 M6 · 리드 결정 4)"
+      },
+      "status": "ok",
+      "reason": null
+    },
+    {
+      "branch": {
+        "kind": "strategy",
+        "strategy_id": "S2",
+        "assigned_at": "2025-12-21T00:00:00+09:00",
+        "key": "1766242800000-5fea2709f1150502",
+        "n_assigned": 7905,
+        "assignment_file": "S2.json"
+      },
+      "file": "po-W-bc60f7f93da8196c-1766242800000-0c922fd89f2a3668-5fea2709f1150502.jsonl",
+      "n_rows": 7905,
+      "tau_source": [
+        "outcomes"
+      ],
+      "tau_file_mismatch": 0,
+      "superseded_rows": 0,
+      "n_scored": 7905,
+      "arms": {
+        "T1": {
+          "n": 7905,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 7905,
+          "pehe": {
+            "value": 0.4086451214554494,
+            "baseline": 0.40763351504568723,
+            "true_ate": 0.14598355471220748,
+            "bias": 0.048689726860681126,
+            "n": 7905,
+            "ratio": 1.0024816566166028,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.10222683691189609,
+            "spearman": 0.11034487024856705,
+            "n": 7905,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 1316,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 2,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 711,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 0,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 5709,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 3,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 163,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 1,
+                "neutral": 0
+              }
+            },
+            "n": 7905,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.0015174506828528073,
+            "sleeping_dog_as_persuadable": 0.9939024390243902,
+            "true_share": {
+              "persuadable": 0.16672991777356103,
+              "sure_thing": 0.08994307400379507,
+              "lost_cause": 0.7225806451612903,
+              "sleeping_dog": 0.020746363061353575
+            }
+          },
+          "status": "ok",
+          "reason": null
+        },
+        "T2": {
+          "n": 7905,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 7905,
+          "pehe": {
+            "value": 0.4148043939665152,
+            "baseline": 0.41005032570032546,
+            "true_ate": 0.149146110056926,
+            "bias": 0.07809576705466664,
+            "n": 7905,
+            "ratio": 1.0115938653580394,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.11718784492185479,
+            "spearman": 0.1181665332304649,
+            "n": 7905,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 1341,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 1,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 711,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 1,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 5684,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 4,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 161,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 2,
+                "neutral": 0
+              }
+            },
+            "n": 7905,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.0007451564828614009,
+            "sleeping_dog_as_persuadable": 0.9877300613496932,
+            "true_share": {
+              "persuadable": 0.16976597090449083,
+              "sure_thing": 0.09006957621758381,
+              "lost_cause": 0.7195445920303606,
+              "sleeping_dog": 0.02061986084756483
+            }
+          },
+          "status": "ok",
+          "reason": null
+        },
+        "T3": {
+          "n": 7905,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 7905,
+          "pehe": {
+            "value": 0.4144083442470521,
+            "baseline": 0.41898453698939375,
+            "true_ate": 0.15838077166350412,
+            "bias": 0.027985778753448376,
+            "n": 7905,
+            "ratio": 0.9890778958688456,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.17070277572154893,
+            "spearman": 0.16735594266565978,
+            "n": 7905,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 1418,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 1,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 706,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 2,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 5594,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 17,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 166,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 1,
+                "neutral": 0
+              }
+            },
+            "n": 7905,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.0007047216349541931,
+            "sleeping_dog_as_persuadable": 0.9940119760479041,
+            "true_share": {
+              "persuadable": 0.1795066413662239,
+              "sure_thing": 0.08956356736242885,
+              "lost_cause": 0.7098039215686275,
+              "sleeping_dog": 0.021125869702719798
+            }
+          },
+          "status": "ok",
+          "reason": null
+        },
+        "T4": {
+          "n": 7905,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 7905,
+          "pehe": {
+            "value": 0.3931617733824525,
+            "baseline": 0.39722714386017316,
+            "true_ate": 0.13434535104364326,
+            "bias": 0.030880748803221836,
+            "n": 7905,
+            "ratio": 0.9897656277005287,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.16259117457225858,
+            "spearman": 0.16307676932169365,
+            "n": 7905,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 1225,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 1,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 707,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 4,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 5772,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 32,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 163,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 1,
+                "neutral": 0
+              }
+            },
+            "n": 7905,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.0008156606851549756,
+            "sleeping_dog_as_persuadable": 0.9939024390243902,
+            "true_share": {
+              "persuadable": 0.15509171410499684,
+              "sure_thing": 0.08994307400379507,
+              "lost_cause": 0.7342188488298546,
+              "sleeping_dog": 0.020746363061353575
+            }
+          },
+          "status": "ok",
+          "reason": null
+        }
+      },
+      "sleeping_dog_targeting": {
+        "status": "not_applicable",
+        "n_treated": 7905,
+        "n_population": 7905,
+        "arm_mix": {
+          "T3": 7905
+        },
+        "rate": null,
+        "baseline": null,
+        "p_value": null,
+        "significantly_lower": null,
+        "alpha": 0.05,
+        "reason": "대상만 있고 팔이 하나라 비교할 기준이 없다",
+        "n_dropped": 0,
+        "use": "사후 진단 전용 — 판정에 쓰지 않는다(DR-S8 M6 · 리드 결정 4)"
+      },
+      "status": "ok",
+      "reason": null
+    },
+    {
+      "branch": {
+        "kind": "strategy",
+        "strategy_id": "S3",
+        "assigned_at": "2025-12-21T00:00:00+09:00",
+        "key": "1766242800000-31b153549cc34a6e",
+        "n_assigned": 16264,
+        "assignment_file": "S3.json"
+      },
+      "file": "po-W-bc60f7f93da8196c-1766242800000-0c922fd89f2a3668-31b153549cc34a6e.jsonl",
+      "n_rows": 16264,
+      "tau_source": [
+        "outcomes"
+      ],
+      "tau_file_mismatch": 0,
+      "superseded_rows": 0,
+      "n_scored": 16264,
+      "arms": {
+        "T1": {
+          "n": 16264,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 16264,
+          "pehe": {
+            "value": 0.4184858415782528,
+            "baseline": 0.4169548919855033,
+            "true_ate": 0.1177447122479095,
+            "bias": 0.04548582744798707,
+            "n": 16264,
+            "ratio": 1.0036717391309629,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.11790856505941984,
+            "spearman": 0.12280371273572911,
+            "n": 16264,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 2356,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 128,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 2660,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 423,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 9764,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 364,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 495,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 74,
+                "neutral": 0
+              }
+            },
+            "n": 16264,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.05152979066022544,
+            "sleeping_dog_as_persuadable": 0.8699472759226714,
+            "true_share": {
+              "persuadable": 0.15272995573044762,
+              "sure_thing": 0.1895597638957206,
+              "lost_cause": 0.6227250368912937,
+              "sleeping_dog": 0.03498524348253812
+            }
+          },
+          "status": "ok",
+          "reason": null
+        },
+        "T2": {
+          "n": 16264,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 16264,
+          "pehe": {
+            "value": 0.4173002761397984,
+            "baseline": 0.4131770677434039,
+            "true_ate": 0.11430152484013772,
+            "bias": 0.07408588068181193,
+            "n": 16264,
+            "ratio": 1.009979276969348,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.1444123636395152,
+            "spearman": 0.14362945418092418,
+            "n": 16264,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 2344,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 80,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 2705,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 382,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 9913,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 275,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 504,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 61,
+                "neutral": 0
+              }
+            },
+            "n": 16264,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.033003300330033,
+            "sleeping_dog_as_persuadable": 0.8920353982300885,
+            "true_share": {
+              "persuadable": 0.14904082636497787,
+              "sure_thing": 0.1898057058534186,
+              "lost_cause": 0.6264141662567634,
+              "sleeping_dog": 0.03473930152484014
+            }
+          },
+          "status": "ok",
+          "reason": null
+        },
+        "T3": {
+          "n": 16264,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 16264,
+          "pehe": {
+            "value": 0.4200037987108591,
+            "baseline": 0.4248861400796461,
+            "true_ate": 0.12592228234136743,
+            "bias": 0.015519393189125208,
+            "n": 16264,
+            "ratio": 0.9885090594673862,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.17859376961921553,
+            "spearman": 0.1772857468872339,
+            "n": 16264,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 2436,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 185,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 2315,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 764,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 9236,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 755,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 413,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 160,
+                "neutral": 0
+              }
+            },
+            "n": 16264,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.07058374666157954,
+            "sleeping_dog_as_persuadable": 0.7207678883071553,
+            "true_share": {
+              "persuadable": 0.16115346778160355,
+              "sure_thing": 0.18931382193802263,
+              "lost_cause": 0.6143015248401378,
+              "sleeping_dog": 0.0352311854402361
+            }
+          },
+          "status": "ok",
+          "reason": null
+        },
+        "T4": {
+          "n": 16264,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 16264,
+          "pehe": {
+            "value": 0.4047953680923322,
+            "baseline": 0.40921847979313763,
+            "true_ate": 0.11073536645351698,
+            "bias": 0.023861769196556692,
+            "n": 16264,
+            "ratio": 0.9891913197491927,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.17321321942077272,
+            "spearman": 0.17666766968274486,
+            "n": 16264,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 2220,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 142,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 2385,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 706,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 9499,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 751,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 406,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 155,
+                "neutral": 0
+              }
+            },
+            "n": 16264,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.060118543607112614,
+            "sleeping_dog_as_persuadable": 0.7237076648841355,
+            "true_share": {
+              "persuadable": 0.14522872602065912,
+              "sure_thing": 0.19005164781111658,
+              "lost_cause": 0.6302262666010822,
+              "sleeping_dog": 0.034493359567142154
+            }
+          },
+          "status": "ok",
+          "reason": null
+        }
+      },
+      "sleeping_dog_targeting": {
+        "status": "ok",
+        "n_treated": 16264,
+        "n_population": 16264,
+        "n_sleeping_dog_treated": 561,
+        "rate": 0.034493359567142154,
+        "arm_mix": {
+          "T1": 3448,
+          "T2": 9199,
+          "T3": 2444,
+          "T4": 1173
+        },
+        "population_sleeping_dog_share": {
+          "T1": 0.03498524348253812,
+          "T2": 0.03473930152484014,
+          "T3": 0.0352311854402361,
+          "T4": 0.034493359567142154
+        },
+        "baseline": 0.03484761941976086,
+        "p_value": 0.4134551812855373,
+        "alpha": 0.05,
+        "significantly_lower": false,
+        "reason": null,
+        "n_dropped": 0,
+        "use": "사후 진단 전용 — 판정에 쓰지 않는다(DR-S8 M6 · 리드 결정 4)",
+        "population_note": "이 파일에는 처치 대상만 있다(배정 파일이 대상만 담는다) — 기준은 「같은 대상 안에서 팔을 무작위로 나눴을 때」의 기대 비율이고, 「전체 고객에서 무작위로 골랐을 때」가 아니다"
+      },
+      "status": "ok",
+      "reason": null
+    },
+    {
+      "branch": {
+        "kind": "strategy",
+        "strategy_id": "S4",
+        "assigned_at": "2025-12-21T00:00:00+09:00",
+        "key": "1766242800000-66d8f920f6861a5b",
+        "n_assigned": 15266,
+        "assignment_file": "S4.json"
+      },
+      "file": "po-W-bc60f7f93da8196c-1766242800000-0c922fd89f2a3668-66d8f920f6861a5b.jsonl",
+      "n_rows": 15266,
+      "tau_source": [
+        "outcomes"
+      ],
+      "tau_file_mismatch": 0,
+      "superseded_rows": 0,
+      "n_scored": 15266,
+      "arms": {
+        "T1": {
+          "n": 15266,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 15266,
+          "pehe": {
+            "value": 0.41804031739471087,
+            "baseline": 0.4164941379074456,
+            "true_ate": 0.11640246298965021,
+            "bias": 0.04568984807140611,
+            "n": 15266,
+            "ratio": 1.0037123679460018,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.11913667185763624,
+            "spearman": 0.12486884402866336,
+            "n": 15266,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 2192,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 124,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 2481,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 521,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 9110,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 299,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 463,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 76,
+                "neutral": 0
+              }
+            },
+            "n": 15266,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.0535405872193437,
+            "sleeping_dog_as_persuadable": 0.8589981447124304,
+            "true_share": {
+              "persuadable": 0.1517096816454867,
+              "sure_thing": 0.19664614175291498,
+              "lost_cause": 0.6163369579457618,
+              "sleeping_dog": 0.0353072186558365
+            }
+          },
+          "status": "ok",
+          "reason": null
+        },
+        "T2": {
+          "n": 15266,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 15266,
+          "pehe": {
+            "value": 0.4160943947856775,
+            "baseline": 0.4119739697710735,
+            "true_ate": 0.11273418053190096,
+            "bias": 0.07408000709767723,
+            "n": 15266,
+            "ratio": 1.0100016634956177,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.145027994185488,
+            "spearman": 0.14500364901896032,
+            "n": 15266,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 2176,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 77,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 2539,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 470,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 9257,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 215,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 471,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 61,
+                "neutral": 0
+              }
+            },
+            "n": 15266,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.03417665335108744,
+            "sleeping_dog_as_persuadable": 0.8853383458646616,
+            "true_share": {
+              "persuadable": 0.1475828638805188,
+              "sure_thing": 0.19710467706013363,
+              "lost_cause": 0.6204637757107297,
+              "sleeping_dog": 0.03484868334861784
+            }
+          },
+          "status": "ok",
+          "reason": null
+        },
+        "T3": {
+          "n": 15266,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 15266,
+          "pehe": {
+            "value": 0.4199581113077044,
+            "baseline": 0.42431427010990275,
+            "true_ate": 0.12524564391458143,
+            "bias": 0.015974966893420012,
+            "n": 15266,
+            "ratio": 0.9897336500111814,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.17420889279855586,
+            "spearman": 0.17317975551454914,
+            "n": 15266,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 2271,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 179,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 2173,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 830,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 8721,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 554,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 398,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 140,
+                "neutral": 0
+              }
+            },
+            "n": 15266,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.07306122448979592,
+            "sleeping_dog_as_persuadable": 0.7397769516728625,
+            "true_share": {
+              "persuadable": 0.16048735752652954,
+              "sure_thing": 0.19671164679680336,
+              "lost_cause": 0.607559282064719,
+              "sleeping_dog": 0.03524171361194812
+            }
+          },
+          "status": "ok",
+          "reason": null
+        },
+        "T4": {
+          "n": 15266,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 15266,
+          "pehe": {
+            "value": 0.4013921221541283,
+            "baseline": 0.4054521407072447,
+            "true_ate": 0.10657670640639329,
+            "bias": 0.028651134169167355,
+            "n": 15266,
+            "ratio": 0.9899864419360707,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.16929697724028345,
+            "spearman": 0.17109067911891257,
+            "n": 15266,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 2063,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 92,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 2431,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 582,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 9137,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 433,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 428,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 100,
+                "neutral": 0
+              }
+            },
+            "n": 15266,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.04269141531322506,
+            "sleeping_dog_as_persuadable": 0.8106060606060606,
+            "true_share": {
+              "persuadable": 0.14116336957945763,
+              "sure_thing": 0.19736669723568714,
+              "lost_cause": 0.6268832700117909,
+              "sleeping_dog": 0.03458666317306432
+            }
+          },
+          "status": "ok",
+          "reason": null
+        }
+      },
+      "sleeping_dog_targeting": {
+        "status": "ok",
+        "n_treated": 15266,
+        "n_population": 15266,
+        "n_sleeping_dog_treated": 530,
+        "rate": 0.03471767326084108,
+        "arm_mix": {
+          "T1": 2076,
+          "T2": 3116,
+          "T3": 421,
+          "T4": 9653
+        },
+        "population_sleeping_dog_share": {
+          "T1": 0.0353072186558365,
+          "T2": 0.03484868334861784,
+          "T3": 0.03524171361194812,
+          "T4": 0.03458666317306432
+        },
+        "baseline": 0.034756197057777403,
+        "p_value": 0.5011813633373485,
+        "alpha": 0.05,
+        "significantly_lower": false,
+        "reason": null,
+        "n_dropped": 0,
+        "use": "사후 진단 전용 — 판정에 쓰지 않는다(DR-S8 M6 · 리드 결정 4)",
+        "population_note": "이 파일에는 처치 대상만 있다(배정 파일이 대상만 담는다) — 기준은 「같은 대상 안에서 팔을 무작위로 나눴을 때」의 기대 비율이고, 「전체 고객에서 무작위로 골랐을 때」가 아니다"
+      },
+      "status": "ok",
+      "reason": null
+    },
+    {
+      "branch": {
+        "kind": "strategy",
+        "strategy_id": "S5",
+        "assigned_at": "2025-12-21T00:00:00+09:00",
+        "key": "1766242800000-7471fdda0212e0a1",
+        "n_assigned": 15266,
+        "assignment_file": "S5.json"
+      },
+      "file": "po-W-bc60f7f93da8196c-1766242800000-0c922fd89f2a3668-7471fdda0212e0a1.jsonl",
+      "n_rows": 15266,
+      "tau_source": [
+        "outcomes"
+      ],
+      "tau_file_mismatch": 0,
+      "superseded_rows": 0,
+      "n_scored": 15266,
+      "arms": {
+        "T1": {
+          "n": 15266,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 15266,
+          "pehe": {
+            "value": 0.41804031739471087,
+            "baseline": 0.4164941379074456,
+            "true_ate": 0.11640246298965021,
+            "bias": 0.04568984807140611,
+            "n": 15266,
+            "ratio": 1.0037123679460018,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.11913667185763624,
+            "spearman": 0.12486884402866336,
+            "n": 15266,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 2192,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 124,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 2481,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 521,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 9110,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 299,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 463,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 76,
+                "neutral": 0
+              }
+            },
+            "n": 15266,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.0535405872193437,
+            "sleeping_dog_as_persuadable": 0.8589981447124304,
+            "true_share": {
+              "persuadable": 0.1517096816454867,
+              "sure_thing": 0.19664614175291498,
+              "lost_cause": 0.6163369579457618,
+              "sleeping_dog": 0.0353072186558365
+            }
+          },
+          "status": "ok",
+          "reason": null
+        },
+        "T2": {
+          "n": 15266,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 15266,
+          "pehe": {
+            "value": 0.4160943947856775,
+            "baseline": 0.4119739697710735,
+            "true_ate": 0.11273418053190096,
+            "bias": 0.07408000709767723,
+            "n": 15266,
+            "ratio": 1.0100016634956177,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.145027994185488,
+            "spearman": 0.14500364901896032,
+            "n": 15266,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 2176,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 77,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 2539,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 470,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 9257,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 215,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 471,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 61,
+                "neutral": 0
+              }
+            },
+            "n": 15266,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.03417665335108744,
+            "sleeping_dog_as_persuadable": 0.8853383458646616,
+            "true_share": {
+              "persuadable": 0.1475828638805188,
+              "sure_thing": 0.19710467706013363,
+              "lost_cause": 0.6204637757107297,
+              "sleeping_dog": 0.03484868334861784
+            }
+          },
+          "status": "ok",
+          "reason": null
+        },
+        "T3": {
+          "n": 15266,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 15266,
+          "pehe": {
+            "value": 0.4199581113077044,
+            "baseline": 0.42431427010990275,
+            "true_ate": 0.12524564391458143,
+            "bias": 0.015974966893420012,
+            "n": 15266,
+            "ratio": 0.9897336500111814,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.17420889279855586,
+            "spearman": 0.17317975551454914,
+            "n": 15266,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 2271,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 179,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 2173,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 830,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 8721,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 554,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 398,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 140,
+                "neutral": 0
+              }
+            },
+            "n": 15266,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.07306122448979592,
+            "sleeping_dog_as_persuadable": 0.7397769516728625,
+            "true_share": {
+              "persuadable": 0.16048735752652954,
+              "sure_thing": 0.19671164679680336,
+              "lost_cause": 0.607559282064719,
+              "sleeping_dog": 0.03524171361194812
+            }
+          },
+          "status": "ok",
+          "reason": null
+        },
+        "T4": {
+          "n": 15266,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 15266,
+          "pehe": {
+            "value": 0.4013921221541283,
+            "baseline": 0.4054521407072447,
+            "true_ate": 0.10657670640639329,
+            "bias": 0.028651134169167355,
+            "n": 15266,
+            "ratio": 0.9899864419360707,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.16929697724028345,
+            "spearman": 0.17109067911891257,
+            "n": 15266,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 2063,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 92,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 2431,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 582,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 9137,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 433,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 428,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 100,
+                "neutral": 0
+              }
+            },
+            "n": 15266,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.04269141531322506,
+            "sleeping_dog_as_persuadable": 0.8106060606060606,
+            "true_share": {
+              "persuadable": 0.14116336957945763,
+              "sure_thing": 0.19736669723568714,
+              "lost_cause": 0.6268832700117909,
+              "sleeping_dog": 0.03458666317306432
+            }
+          },
+          "status": "ok",
+          "reason": null
+        }
+      },
+      "sleeping_dog_targeting": {
+        "status": "ok",
+        "n_treated": 15266,
+        "n_population": 15266,
+        "n_sleeping_dog_treated": 530,
+        "rate": 0.03471767326084108,
+        "arm_mix": {
+          "T1": 2145,
+          "T2": 3190,
+          "T3": 278,
+          "T4": 9653
+        },
+        "population_sleeping_dog_share": {
+          "T1": 0.0353072186558365,
+          "T2": 0.03484868334861784,
+          "T3": 0.03524171361194812,
+          "T4": 0.03458666317306432
+        },
+        "baseline": 0.034754587966236844,
+        "p_value": 0.5016144341410406,
+        "alpha": 0.05,
+        "significantly_lower": false,
+        "reason": null,
+        "n_dropped": 0,
+        "use": "사후 진단 전용 — 판정에 쓰지 않는다(DR-S8 M6 · 리드 결정 4)",
+        "population_note": "이 파일에는 처치 대상만 있다(배정 파일이 대상만 담는다) — 기준은 「같은 대상 안에서 팔을 무작위로 나눴을 때」의 기대 비율이고, 「전체 고객에서 무작위로 골랐을 때」가 아니다"
+      },
+      "status": "ok",
+      "reason": null
+    },
+    {
+      "branch": {
+        "kind": "strategy",
+        "strategy_id": "S6",
+        "assigned_at": "2025-12-21T00:00:00+09:00",
+        "key": "1766242800000-fe80516fc8556197",
+        "n_assigned": 7905,
+        "assignment_file": "S6.json"
+      },
+      "file": "po-W-bc60f7f93da8196c-1766242800000-0c922fd89f2a3668-fe80516fc8556197.jsonl",
+      "n_rows": 7905,
+      "tau_source": [
+        "outcomes"
+      ],
+      "tau_file_mismatch": 0,
+      "superseded_rows": 0,
+      "n_scored": 7905,
+      "arms": {
+        "T1": {
+          "n": 7905,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 7905,
+          "pehe": {
+            "value": 0.43736997731447347,
+            "baseline": 0.4353664065017293,
+            "true_ate": 0.03111954459203036,
+            "bias": 0.02095790084212531,
+            "n": 7905,
+            "ratio": 1.004602033557994,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.16504800611223872,
+            "spearman": 0.1646712245014138,
+            "n": 7905,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 608,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 268,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 1137,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 1830,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 2686,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 746,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 227,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 403,
+                "neutral": 0
+              }
+            },
+            "n": 7905,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.3059360730593607,
+            "sleeping_dog_as_persuadable": 0.3603174603174603,
+            "true_share": {
+              "persuadable": 0.11081593927893738,
+              "sure_thing": 0.3753320683111954,
+              "lost_cause": 0.43415559772296014,
+              "sleeping_dog": 0.07969639468690702
+            }
+          },
+          "status": "ok",
+          "reason": null
+        },
+        "T2": {
+          "n": 7905,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 7905,
+          "pehe": {
+            "value": 0.426848137986642,
+            "baseline": 0.4273835683774817,
+            "true_ate": 0.022770398481973434,
+            "bias": 0.044317413516980264,
+            "n": 7905,
+            "ratio": 0.9987471900408516,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.191904956775503,
+            "spearman": 0.191107084211829,
+            "n": 7905,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 606,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 208,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 1196,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 1767,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 2721,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 773,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 226,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 408,
+                "neutral": 0
+              }
+            },
+            "n": 7905,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.25552825552825553,
+            "sleeping_dog_as_persuadable": 0.35646687697160884,
+            "true_share": {
+              "persuadable": 0.10297280202403541,
+              "sure_thing": 0.3748260594560405,
+              "lost_cause": 0.44199873497786213,
+              "sleeping_dog": 0.08020240354206198
+            }
+          },
+          "status": "ok",
+          "reason": null
+        },
+        "T3": {
+          "n": 7905,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 7905,
+          "pehe": {
+            "value": 0.4332539938852475,
+            "baseline": 0.4371684801295392,
+            "true_ate": 0.03225806451612903,
+            "bias": -0.01237496012297153,
+            "n": 7905,
+            "ratio": 0.9910458177517012,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.20397274391536427,
+            "spearman": 0.20170491475875724,
+            "n": 7905,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 602,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 285,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 914,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 2051,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 2429,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 992,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 167,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 465,
+                "neutral": 0
+              }
+            },
+            "n": 7905,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.32130777903043967,
+            "sleeping_dog_as_persuadable": 0.26424050632911394,
+            "true_share": {
+              "persuadable": 0.11220746363061354,
+              "sure_thing": 0.37507906388361795,
+              "lost_cause": 0.432764073371284,
+              "sleeping_dog": 0.07994939911448451
+            }
+          },
+          "status": "ok",
+          "reason": null
+        },
+        "T4": {
+          "n": 7905,
+          "qini": {
+            "status": "not_applicable",
+            "reason": "전략 분기 — 배정이 무작위가 아니라 Qini 를 내지 않는다(M3)"
+          },
+          "tau_hat_missing": 0,
+          "n_scored": 7905,
+          "pehe": {
+            "value": 0.4172471832560058,
+            "baseline": 0.4212631225680659,
+            "true_ate": 0.019987349778621127,
+            "bias": -0.007553488566037499,
+            "n": 7905,
+            "ratio": 0.9904669098790834,
+            "ratio_reason": null
+          },
+          "corr_tau": {
+            "pearson": 0.20903954285438345,
+            "spearman": 0.20769182475303036,
+            "n": 7905,
+            "reason": null
+          },
+          "quadrant_confusion": {
+            "matrix": {
+              "persuadable": {
+                "persuadable": 539,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 243,
+                "neutral": 0
+              },
+              "sure_thing": {
+                "persuadable": 940,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 2033,
+                "neutral": 0
+              },
+              "lost_cause": {
+                "persuadable": 2411,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 1115,
+                "neutral": 0
+              },
+              "sleeping_dog": {
+                "persuadable": 156,
+                "sure_thing": 0,
+                "lost_cause": 0,
+                "sleeping_dog": 468,
+                "neutral": 0
+              }
+            },
+            "n": 7905,
+            "eps": 0.0,
+            "persuadable_as_sleeping_dog": 0.31074168797953966,
+            "sleeping_dog_as_persuadable": 0.25,
+            "true_share": {
+              "persuadable": 0.0989247311827957,
+              "sure_thing": 0.3760910815939279,
+              "lost_cause": 0.44604680581910183,
+              "sleeping_dog": 0.07893738140417457
+            }
+          },
+          "status": "ok",
+          "reason": null
+        }
+      },
+      "sleeping_dog_targeting": {
+        "status": "ok",
+        "n_treated": 7905,
+        "n_population": 7905,
+        "n_sleeping_dog_treated": 628,
+        "rate": 0.07944339025932953,
+        "arm_mix": {
+          "T1": 2107,
+          "T2": 2949,
+          "T3": 280,
+          "T4": 2569
+        },
+        "population_sleeping_dog_share": {
+          "T1": 0.07969639468690702,
+          "T2": 0.08020240354206198,
+          "T3": 0.07994939911448451,
+          "T4": 0.07893738140417457
+        },
+        "baseline": 0.07964745809364124,
+        "p_value": 0.4838747305747111,
+        "alpha": 0.05,
+        "significantly_lower": false,
+        "reason": null,
+        "n_dropped": 0,
+        "use": "사후 진단 전용 — 판정에 쓰지 않는다(DR-S8 M6 · 리드 결정 4)",
+        "population_note": "이 파일에는 처치 대상만 있다(배정 파일이 대상만 담는다) — 기준은 「같은 대상 안에서 팔을 무작위로 나눴을 때」의 기대 비율이고, 「전체 고객에서 무작위로 골랐을 때」가 아니다"
+      },
+      "status": "ok",
+      "reason": null
+    }
+  ],
+  "unlisted_files": [],
+  "warnings": []
+}
