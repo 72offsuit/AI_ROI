@@ -63,7 +63,7 @@
 - **PSI 등급 기준(0.1 · 0.25)과 성능 하락 경보 기준(AUC −0.05 · Brier +0.02)은 업계 관행 값이며 근거 문헌이 없다** — 스프린트 가정이다. 비율 0 인 구간의 바닥값(1e-4)은 PSI 를 키우는 쪽이다.
 - t1 · t2 Feature 드리프트는 **탐색 RCT 처치가 t1~t2 사이에 들어간 모집단**을 비교한다. 드리프트의 일부는 처치 효과 자체다 — "데이터가 변했다"와 "처치가 행동을 바꿨다"를 이 판에서는 가르지 않는다.
 - 시간이 지나면 정의상 커지는 Feature(`tenure_days` = 첫 관측 이벤트 후 경과일)는 두 시점 사이에 **항상** 드리프트로 잡힌다. 이런 경보는 분포 변화가 아니라 시점 차이다 — 경보를 읽을 때 Feature 정의를 함께 본다.
-- 관측용 CLI(`analytics_report`)의 성능 추이(MON-002)는 `not_run` 이다 — 모델을 학습하지 않는다. 과제 산출물 `monitoring_report.json` 은 끝난 실행의 기록으로 따로 만든다(`python -m src.decision.monitoring_report`, #222 · [DR-222-monitoring-report](decisions/DR-222-monitoring-report.md)) — 이미 기록된 두 시점(t1 · t2)의 성능과 기준일 사이 Feature PSI 를 싣는다. 시점이 2개뿐이고, 실행 루프가 자동으로 쓰지는 않는다.
+- 관측용 CLI(`analytics_report`)의 성능 추이(MON-002)는 `not_run` 이다 — 모델을 학습하지 않는다. 과제 산출물 `monitoring_report.json` 은 끝난 실행의 기록으로 따로 만든다(`python -m src.decision.monitoring_report`, #222 · [DR-222-monitoring-report](decisions/DR-222-monitoring-report.md)) — 이미 기록된 두 시점(t1 · t2)의 성능과 기준일 사이 Feature PSI 를 싣는다. 시점이 2개뿐이고, 실행 루프가 자동으로 쓰지는 않는다. **2026-12-10:** 저장한 모델을 다시 학습하지 않고 탐색용 세계(가상 고객 5,000명 · 처치 없음)의 여섯 기준일에 그대로 적용한 추이를 따로 쟀다(`python -m src.orchestration.lab_monitoring`, 같은 결정 기록의 「덧붙임 2」) — 한 번 돌린 결과이고, 과제 산출물의 두 시점은 그대로다.
 
 ## 6. 검증 범위
 

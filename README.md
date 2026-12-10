@@ -366,6 +366,8 @@ python -m src.decision.monitoring_report \
 **개발 실행에 돌린 결과(가상 고객):** 성능 경보 0건, 특성 분포 경보 10건(경보 9 · 주의 1)입니다. 분포 경보는 시간이 지나면 당연히
 범위를 벗어나는 특성(가입 기간 · 마지막 구매 후 경과일)과, 실험에서 쿠폰 · 알림을 보내 생긴 노출 기록에서 났습니다. 성능은 기록된
 두 시점(ROC-AUC 0.861 → 0.844) 모두 기준 안입니다. 최종 평가 세계에서 기록된 ROC-AUC 0.857 은 관찰로만 덧붙였습니다.
+저장한 모델을 다시 학습하지 않고 여섯 시점에 그대로 적용한 추이는 탐색용 세계(가상 고객 5,000명 · 처치 없음 · 1회 실행)에서 따로
+쟀습니다 — ROC-AUC 0.859 → 0.841, Precision 0.79 ~ 0.81, Recall 0.87 ~ 0.89, 성능 경보 0건(`python -m src.orchestration.lab_monitoring`).
 기준을 정한 순서와 전체 결과: [`docs/decisions/DR-222-monitoring-report.md`](docs/decisions/DR-222-monitoring-report.md)
 
 </details>
@@ -431,7 +433,7 @@ pip install -r requirements.txt -r requirements-dev.txt && python3 -m unittest d
 | 리텐션 전략 제안서(6세그먼트) | 있음 | [`docs/retention_strategy.md`](docs/retention_strategy.md) |
 | CLV 예측 결과 | 있음 | `results/…/clv_predictions.csv` |
 | 6세그먼트 분류 결과 | 있음 | `results/…/segments_6plus.csv` |
-| 모니터링 리포트 | 있음 | `monitoring_report.json` — **별도 명령**: 끝난 실행의 기록에 [모니터링 보고서](#모니터링-보고서) 명령을 따로 돌려 만듭니다(실행이 자동으로 만들지 않음). 성능 추이는 기록된 두 시점뿐이고 새로 평가하지 않습니다 |
+| 모니터링 리포트 | 있음 | `monitoring_report.json` — **별도 명령**: 끝난 실행의 기록에 [모니터링 보고서](#모니터링-보고서) 명령을 따로 돌려 만듭니다(실행이 자동으로 만들지 않음). 성능 추이는 기록된 두 시점이고 새로 평가하지 않습니다. 고정한 모델의 여섯 시점 추이는 탐색용 세계에서 따로 쟀습니다 |
 | A/B 테스트 리포트 | 있음 | [`docs/ab_test_report.md`](docs/ab_test_report.md) |
 | 코호트 · 여정 분석(가입월 M1/M3/M6/M12 · 이탈 직전 30일 · 여정 단계) | 있음 | [별도 명령](#코호트--여정-보고서) `python -m src.decision.cohort_report` — `results/…/cohort_journey.json` · `cohort_retention.png`, 대시보드 `/sprint/cohort` |
 | Uplift 분석 문서 | 있음 | [`docs/uplift_analysis.md`](docs/uplift_analysis.md) |
