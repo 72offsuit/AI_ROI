@@ -254,7 +254,7 @@ npm run tokens:prebuild   # predev·prebuild 가 부른다 — Plan 이 있으�
 npm run tokens:test       # 생성기 자체 검증 — 15 scenarios
 ```
 
-- ★ **`src/styles/tokens.generated.css` 는 커밋한다** (#207). 정본 `Plan/DESIGN.md` 가 private 서브모듈이라, gitignore 였을 때 Plan 없는 클론·CI·컨테이너에서 `npm run build` 가 `ENOENT` 로 죽었다(재현). 생성기가 결정론적이라 diff 는 DESIGN.md 가 바뀔 때만 생긴다. Plan 포인터를 올리면 `tokens:generate` 를 돌려 생성물을 **같은 커밋에** 넣는다. 근거: `docs/decisions/DR-207-plan-free-tokens.md`
+- ★ **`src/styles/tokens.generated.css` 는 커밋한다** (#207). 정본 `Plan/DESIGN.md` 가 서브모듈에 있어(당시 private · 2026-12-10 부터 public), gitignore 였을 때 Plan 없는 클론·CI·컨테이너에서 `npm run build` 가 `ENOENT` 로 죽었다(재현). 생성기가 결정론적이라 diff 는 DESIGN.md 가 바뀔 때만 생긴다. Plan 포인터를 올리면 `tokens:generate` 를 돌려 생성물을 **같은 커밋에** 넣는다. 근거: `docs/decisions/DR-207-plan-free-tokens.md`
 - ★ **커밋본 ↔ 정본 대조는 CI 에 없다** — `tokens:test` 와 같은 이유(Plan 미체크아웃). Plan 이 있는 체크아웃의 `npm run dev`·`build` 가 그 대조다. `tokens:prebuild` 가 `미실행` 을 출력했다면 **대조하지 않은 것**이다
 
 - `scripts/` 4개 파일은 `Ecommerce_Service` 에서 **이식**했다. 각 파일 머리에 **출처 커밋 SHA + sha256** 이 있다

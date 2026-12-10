@@ -23,7 +23,7 @@
 ```bash
 git clone https://github.com/72offsuit/AI_ROI.git
 cd AI_ROI
-git submodule update --init          # Plan/ (private — 팀 권한이 있을 때만. 없으면 건너뛴다 — 코드는 Plan 없이 돈다)
+git submodule update --init          # Plan/ (기획 문서 — 2026-12-10 부터 public. 건너뛰어도 된다 — 코드는 Plan 없이 돈다)
 
 # ① 의존성 0 으로 실패 없이 끝나야 한다 — 이것이 이 저장소의 기본 상태다
 #    (의존성이 필요한 테스트는 실패가 아니라 skip 으로 따로 집계된다)
@@ -283,7 +283,7 @@ python3 -m unittest discover -s tests
 
 CI 4종이 PR 마다 돈다: 격리 경계 · 의존성 설치 후 전건(3.12) · **Python 3.10**(SRS 가 선언한 최소 버전 — 의존성 없이, 측정 계층까지) · 대시보드 경로 격리.
 
-`npm run tokens:test` 는 **CI 에 없다** — `Plan/` 이 private 이라 체크아웃되지 않는다. **사람이 돌려야 하는 검사다.**
+`npm run tokens:test` 는 **CI 에 없다** — CI 가 `Plan/` 을 체크아웃하지 않는다(`Plan` 은 2026-12-10 에 public 이 됐지만 워크플로는 그대로다). **사람이 돌려야 하는 검사다.**
 
 ---
 
@@ -337,7 +337,7 @@ scripts/             공식 분석 · 평가 진입점 · 그림 생성
 dashboard/           Next.js — results/ 를 읽기만 한다(실험실 /lab 만 엔진 실행)
 config/              경제 규칙 · 실험 · 모델 설정 · 봉인 기록
 docs/decisions/      결정 기록 · 모델 카드
-Plan/                PRD/SRS 서브모듈 (private · 읽기 전용)
+Plan/                PRD/SRS 서브모듈 (2026-12-10 부터 public · 읽기 전용)
 ```
 
 ---
@@ -345,4 +345,4 @@ Plan/                PRD/SRS 서브모듈 (private · 읽기 전용)
 ## 라이선스·공개
 
 **2026-11-14 public 으로 전환했다** — 2026-09-05 "전환 계획 없음" 결정의 번복(근거 · 지킬 것은 `AGENTS.md` 머리). 라이선스 파일이 없다 —
-열람은 자유지만 저작권은 팀에 있고 재사용 · 재배포를 허락하지 않는다. private `Plan` 서브모듈은 그대로 private 이다.
+열람은 자유지만 저작권은 팀에 있고 재사용 · 재배포를 허락하지 않는다. `Plan` 서브모듈과 `Ecommerce_Service` 도 2026-12-10 에 public 으로 전환했다.

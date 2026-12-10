@@ -15,7 +15,7 @@
 > Actions 무료 시간(월 2,000분)이 바닥나 CI 가 시작되지 않았고, 비공개로 지킬 상업적 이유가 없다.
 > 그래서 이슈 · PR · 코멘트 · 커밋(작성자 이메일 포함)이 **모두 공개**다 — 개인정보 · 멘토 정보 · 비밀값을 올리지 않는다.
 > **자체 호스팅 러너를 등록하지 않는다**(public 저장소에서는 누구나 PR 로 그 기기에서 코드를 돌릴 수 있다).
-> 라이선스 파일은 두지 않는다 — 열람은 자유지만 저작권은 팀에 있다. private `Plan` 서브모듈은 그대로 private 이고 CI 는 체크아웃하지 않는다.
+> 라이선스 파일은 두지 않는다 — 열람은 자유지만 저작권은 팀에 있다. `Plan` 서브모듈과 `Ecommerce_Service` 도 2026-12-10 에 public 으로 전환했다(리드 결정). CI 는 여전히 `Plan` 을 체크아웃하지 않는다(워크플로는 그대로다).
 
 ## 먼저 읽을 것
 
@@ -90,7 +90,7 @@ python3 -m unittest tests.test_isolation -v
 
 파트 격리 규칙(import 경계·데이터 경로·지침 파일 존재)을 검사한다. **표준 라이브러리만 사용하므로 의존성 설치 없이 실행된다.** `src/` 또는 `tests/`를 수정하면 반드시 실행하고 결과를 PR에 기록한다.
 
-**CI에서도 자동 실행된다** — `.github/workflows/isolation.yml`이 모든 PR과 `main` push에서 이 검사를 돌린다. `Plan` 서브모듈은 private이라 체크아웃하지 않으며, 검사 대상이 `src/`·`tests/`뿐이라 필요도 없다.
+**CI에서도 자동 실행된다** — `.github/workflows/isolation.yml`이 모든 PR과 `main` push에서 이 검사를 돌린다. `Plan` 서브모듈은 체크아웃하지 않는다 — 검사 대상이 `src/`·`tests/`뿐이라 필요가 없다(`Plan` 은 2026-12-10 에 public 이 됐지만 워크플로는 그대로다).
 
 ## 프로젝트 현황 (2026-09-22)
 
@@ -111,7 +111,7 @@ python3 -m unittest tests.test_isolation -v
 - `dashboard/`(Next.js, `:3001`)에 **라우트 8종**이 구현됨(d-01·d-02) — 게시물 연동 6(`V1`~`V6`) + 정적 1(`/triggers`, C1 작동 0종) + 개요 1(`/`). `results/`의 게시물을 **읽기만** 한다(`DB-012`·`DB-013`·`DB-014`).
 - GATE 1은 **부분 봉인(`PARTIAL_FREEZE`)** 상태다. 완전 봉인(`LOCKED`)은 **0종**.
 - CI는 **4종**이다 — `isolation.yml`(의존성 없이, 3.12) · `tests-with-deps.yml`(의존성 설치 후, 3.12) · `python-compat.yml`(**3.10**, 의존성 없이 — SRS 가 선언한 최소 버전을 실제로 도는 유일한 잡. **측정 계층과 의존성 없는 스위트만 보증한다**) · `dashboard.yml`(경로 격리 · 상태 매핑).
-  - ★ **`tokens:test`는 CI에 없다.** `scripts/tokens/verify.mjs`가 `Plan/DESIGN.md`를 읽는데 `Plan`은 private 서브모듈이라 CI가 체크아웃하지 않는다. **사람이 돌려야 하는 검사다** — 대시보드 검증 3종 중 2종만 자동이다.
+  - ★ **`tokens:test`는 CI에 없다.** `scripts/tokens/verify.mjs`가 `Plan/DESIGN.md`를 읽는데 CI가 `Plan` 서브모듈을 체크아웃하지 않는다(`Plan` 은 2026-12-10 에 public 이 됐지만 워크플로는 그대로다). **사람이 돌려야 하는 검사다** — 대시보드 검증 3종 중 2종만 자동이다.
   - 대시보드 **빌드**는 Plan 없이 된다 (`#207`). `dashboard/src/styles/tokens.generated.css` 를 **커밋**하고("생성물을 커밋하지 않는다"의 문서화된 예외), `predev`·`prebuild` 는 Plan 이 있을 때만 `tokens:check` 로 대조한다 — 없으면 `tokens:check 미실행` 을 출력한다. 커밋본 ↔ 정본 대조도 `tokens:test` 처럼 **CI 에 없다.** 근거: `docs/decisions/DR-207-plan-free-tokens.md`.
 - **결정 기록 제도가 있다** — `docs/DECISION_RECORDS.md`. 이슈는 태스크 목록이 아니라 *무엇을 정하고·무엇을 조사하고·무엇을 증거로 남길지*의 안내서이며, **체크박스를 다 채워도 결정 기록이 없으면 그 태스크는 끝난 것이 아니다.** 강제는 `tests/test_decision_records.py`.
 - 저장소 전체 검증은 `python3 -m unittest discover -s tests` 이며 lint·build·타입 검사는 여전히 미정의.
