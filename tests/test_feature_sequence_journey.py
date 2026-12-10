@@ -8,14 +8,20 @@ from __future__ import annotations
 import ast
 import json
 import unittest
+from importlib.util import find_spec
 from datetime import date
 from pathlib import Path
 
-import numpy as np
-import pandas as pd
+REASON = "BLOCKED: numpy/pandas/scikit-learn 미설치"
+DEPS = all(find_spec(m) is not None for m in ('numpy', 'pandas', 'sklearn'))
 
-from src.decision.features import journey_features as jf
-from src.decision.features import sequence_features as sf
+if DEPS:
+    import numpy as np
+    import pandas as pd
+    from src.decision.features import journey_features as jf
+    from src.decision.features import sequence_features as sf
+
+
 
 T0 = "2025-06-01T00:00:00+09:00"
 START = "2025-01-01T00:00:00+09:00"
@@ -37,6 +43,7 @@ def events(rows) -> pd.DataFrame:
                         columns=["customer_id", "timestamp", "event_type", "event_id"])
 
 
+@unittest.skipUnless(DEPS, REASON)
 class JourneyFeatureTest(unittest.TestCase):
     def setUp(self) -> None:
         self.signups = {"new0": date(2025, 3, 1), "new1": date(2025, 3, 1), "new2": date(2025, 3, 1), "new3": date(2025, 3, 1),
@@ -114,6 +121,7 @@ def buy_rows(cid: str, day: int, n: int = 12):
     return [(cid, f"2025-05-{day:02d} 20:{i:02d}", kinds[i % 3]) for i in range(n)]
 
 
+@unittest.skipUnless(DEPS, REASON)
 class SequenceFeatureTest(unittest.TestCase):
     def setUp(self) -> None:
         rows = []
@@ -201,6 +209,7 @@ class SequenceFeatureTest(unittest.TestCase):
             sf.sequence_features(self.events, self.customers, self.train, T0, k=20)
 
 
+@unittest.skipUnless(DEPS, REASON)
 class ReferenceComparisonTest(unittest.TestCase):
     """입력만 바꿔 같은 모델을 견주는 참고 비교 — 지어낸 표로 규칙만 본다."""
 

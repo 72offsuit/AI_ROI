@@ -16,9 +16,15 @@ import io
 import json
 import tempfile
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
 
-from src.decision import clv_distribution_report as report
+REASON = "BLOCKED: pandas 미설치"
+DEPS = all(find_spec(m) is not None for m in ('pandas',))
+
+if DEPS:
+    from src.decision import clv_distribution_report as report
+
 
 RUN_ID = "SP-TEST-0001"
 VERSION = "clv_12m-bgnbd_gamma_gamma-SP-TEST-0000"
@@ -68,6 +74,7 @@ def write_run(folder: Path, *, customers=CUSTOMERS, rows=None, blank=None, high=
         "segments_file": {"status": "ok", "file": "segments_6plus.csv", "rows": len(customers)}}), encoding="utf-8")
 
 
+@unittest.skipUnless(DEPS, REASON)
 class ReportCase(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -80,6 +87,7 @@ class ReportCase(unittest.TestCase):
         return json.loads(path.read_text(encoding="utf-8")), code
 
 
+@unittest.skipUnless(DEPS, REASON)
 class DistributionTest(ReportCase):
     def test_customers_without_a_value_are_counted_apart_and_never_as_zero(self) -> None:
         write_run(self.results)
@@ -144,6 +152,7 @@ class DistributionTest(ReportCase):
         self.assertEqual(body["top_customers"]["rows"][0]["customer_id"], "C040")
 
 
+@unittest.skipUnless(DEPS, REASON)
 class TrustTest(ReportCase):
     def test_a_file_that_does_not_match_the_runs_record_gives_no_numbers(self) -> None:
         cases = {"rows": {"rows": 11}, "rows_without_clv": {"blank": 0}, "high_value_rows": {"high": 3},
@@ -222,6 +231,7 @@ class TrustTest(ReportCase):
             self.assertEqual(report.main(["--results", str(self.results), "--out", str(self.out)]), report.EXIT_NOT_RUN)
 
 
+@unittest.skipUnless(DEPS, REASON)
 class SealedPathIsolationTest(unittest.TestCase):
     """끝난 실행에 따로 돌리는 명령이다 — 실행 루프 · 학습 · 전략 · 다른 계산이 부르지 않는다."""
 
