@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import unittest
 from datetime import date
 from pathlib import Path
@@ -200,12 +201,90 @@ class SequenceFeatureTest(unittest.TestCase):
             sf.sequence_features(self.events, self.customers, self.train, T0, k=20)
 
 
+class ReferenceComparisonTest(unittest.TestCase):
+    """입력만 바꿔 같은 모델을 견주는 참고 비교 — 지어낸 표로 규칙만 본다."""
+
+    def setUp(self) -> None:
+        from src.decision.features import sequence_journey_compare as sc
+        self.sc = sc
+        rng = np.random.default_rng(7)
+        n_train, n_valid = 600, 400
+        def table(n, prefix):
+            signal = rng.normal(size=n)
+            y = (signal + rng.normal(scale=1.0, size=n) > 0).astype(int)
+            ids = [f"{prefix}{i:04d}" for i in range(n)]
+            base = pd.DataFrame({"weak": signal + rng.normal(scale=3.0, size=n), "noise": rng.normal(size=n)}, index=ids)
+            helpful = pd.DataFrame({"seq_emb_0": signal + rng.normal(scale=0.3, size=n)}, index=ids)
+            useless = pd.DataFrame({"journey_stage_code": rng.integers(0, 4, size=n).astype(float)}, index=ids)
+            useless.iloc[: n // 2] = np.nan                                  # 절반은 값이 없다
+            return base, y, helpful, useless
+        self.xt, self.yt, self.seq_t, self.jour_t = table(n_train, "t")
+        self.xv, self.yv, self.seq_v, self.jour_v = table(n_valid, "v")
+        self.known = self.jour_v["journey_stage_code"].notna().to_numpy()
+
+    def run_comparison(self, **extra):
+        return self.sc.reference_comparison(
+            self.xt, self.yt, self.xv, self.yv,
+            {"sequence": extra.get("seq_t", self.seq_t), "journey": self.jour_t},
+            {"sequence": extra.get("seq_v", self.seq_v), "journey": self.jour_v},
+            name="hist_gb", params={"learning_rate": 0.1, "max_leaf_nodes": 7}, seed=3, journey_known=self.known)
+
+    def test_four_inputs_one_model_and_the_difference_carries_its_interval(self) -> None:
+        out = self.run_comparison()
+        self.assertEqual([row["set"] for row in out["rows"]], ["base", "base_sequence", "base_journey", "base_sequence_journey"])
+        self.assertEqual([row["n_features"] for row in out["rows"]], [2, 3, 3, 4])
+        self.assertEqual((out["n_train"], out["n_validation"], out["n_validation_journey_known"]), (600, 400, 200))
+        self.assertNotIn("vs_base", out["rows"][0]["all"])
+        helped = out["rows"][1]["all"]["vs_base"]
+        self.assertGreater(helped["ci95"][0], 0.0)
+        self.assertEqual(helped["verdict"], "더한 쪽이 높다")
+        self.assertAlmostEqual(helped["diff"], out["rows"][1]["all"]["roc_auc"] - out["rows"][0]["all"]["roc_auc"], places=9)
+        for row in out["rows"][1:]:
+            low, high = row["all"]["vs_base"]["ci95"]
+            expected = "더한 쪽이 높다" if low > 0 else "기존 Feature 쪽이 높다" if high < 0 else "구분되지 않는다"
+            self.assertEqual(row["all"]["vs_base"]["verdict"], expected)
+            self.assertEqual(row["journey_known"]["n"], 200, "값이 있는 고객만의 지표가 그 고객 수로 계산되지 않았다")
+
+    def test_the_same_input_gives_the_same_numbers(self) -> None:
+        a, b = self.run_comparison(), self.run_comparison()
+        self.assertEqual(json.dumps(a, sort_keys=True), json.dumps(b, sort_keys=True))
+
+    def test_a_feature_that_gives_the_answer_away_stops_the_comparison(self) -> None:
+        leak_t = pd.DataFrame({"seq_emb_0": self.yt.astype(float)}, index=self.xt.index)
+        leak_v = pd.DataFrame({"seq_emb_0": self.yv.astype(float)}, index=self.xv.index)
+        with self.assertRaises(self.sc.Stop):
+            self.run_comparison(seq_t=leak_t, seq_v=leak_v)
+
+    def test_an_all_missing_feature_is_refused(self) -> None:
+        with self.assertRaises(self.sc.Stop):
+            self.run_comparison(seq_t=self.seq_t * np.nan)
+
+    def test_model_input_columns_keep_missing_as_missing(self) -> None:
+        journey = jf.journey_features({"a": date(2025, 3, 1), "old": date(2025, 1, 1)},
+                                      purchases([("a", "2025-03-05 09:00", "o1"), ("a", "2025-04-04 09:00", "o2")]), START, T0)
+        columns = self.sc.journey_columns(journey)
+        self.assertEqual(columns.loc["a"].tolist(), [2.0, 57 + 15 / 24, 4.0, 1.0])
+        self.assertTrue(columns.loc["old"].isna().all(), "값이 없는 고객의 여정 열을 수로 채웠다")
+        recent = sf.recent_event_tokens(events([("x", "2025-05-01 00:00", "search"), ("x", "2025-05-01 00:05", "purchase"),
+                                                ("y", "2025-05-02 00:00", "page_view"), ("y", "2025-05-02 03:00", "search")]),
+                                        ["x", "y", "nobody"], T0)
+        profile = sf.sequence_profile(recent)
+        embedding = sf.SequenceEmbedding.fit(profile[:2], dim=2)
+        vectors = embedding.transform(profile)
+        clusters = sf.PatternClusters.fit(vectors[:2], k=2)
+        table = self.sc.sequence_columns(recent, vectors, clusters)
+        self.assertEqual(list(table.columns), ["seq_emb_0", "seq_emb_1", "seq_cluster_P0", "seq_cluster_P1"])
+        self.assertTrue(table.loc["nobody"].isna().all(), "이벤트 없는 고객의 순서 열을 수로 채웠다")
+        self.assertEqual(table.loc[["x", "y"], ["seq_cluster_P0", "seq_cluster_P1"]].sum(axis=1).tolist(), [1.0, 1.0])
+
+
 class NotWiredIntoTheSealedPathTest(unittest.TestCase):
     """봉인 뒤에 더한 계산이다 — 모델이 쓰는 Feature 표 · 학습 · 전략 · 실행 루프가 부르지 않는다."""
 
     def test_no_other_module_imports_the_two_new_modules(self) -> None:
         root = Path(__file__).resolve().parents[1] / "src"
-        own = {"journey_features.py", "sequence_features.py", "sequence_journey_report.py"}   # 마지막은 따로 돌리는 명령이다
+        # 뒤의 둘은 따로 돌리는 명령이다(끝난 실행의 기록으로 계산 · 참고 비교).
+        own = {"journey_features.py", "sequence_features.py", "sequence_journey_report.py", "sequence_journey_compare.py"}
         users = []
         for path in root.rglob("*.py"):
             if path.name in own:

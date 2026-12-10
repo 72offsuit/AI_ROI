@@ -33,7 +33,7 @@ from src.decision.features import journey_features as jf
 from src.decision.features import sequence_features as sf
 
 NOTE = ("봉인 뒤에 더한 계산이다 — 저장된 모델 · 학습 · 전략에는 들어가지 않았다. 표현 방식(종류 비중 · 이어진 종류 비중 · 간격 요약의 "
-        "주성분)과 군집 수는 리드 승인 전의 구현 선택이다. 가상 고객의 시뮬레이션 기록으로 계산했다.")
+        "주성분)과 군집 수는 이번에 고른 구현 선택이다(다른 표현과 견주지 않았다). 가상 고객의 시뮬레이션 기록으로 계산했다.")
 
 
 def _partition_day(name: str) -> str | None:
