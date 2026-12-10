@@ -106,6 +106,9 @@ const RUN_FILES: ReadonlySet<SprintFileName> = new Set([
   "segments",
   "strategy_comparison",
   "ab_test",
+  // Not written by the run loop either: `python -m src.decision.clv_distribution_report` (SRS DB-006). Same header,
+  // same run_id check. It has no mock — in mock mode the screen says 미생성, like the grounding screen.
+  "clv_distribution",
   // Not written by the run loop: `python -m src.decision.cohort_report` writes it into the run folder (#221).
   // It carries the same header and run_id, so it is checked against run_meta like the others.
   "cohort_journey",

@@ -24,6 +24,7 @@ import {
 } from "../src/lib/format/metric.ts";
 import { fmtId, fmtPp, fmtSigned, fmtStamp, outcomeName } from "../src/lib/format/sprint.ts";
 import { strategyGloss } from "../src/lib/format/sprint-strategy.ts";
+import { CLV_COMMAND, binLabel, binRows, clvFileState, clvSection } from "../src/lib/format/sprint-clv.ts";
 import { LOOP, UNVERIFIED_REASON, blockReason, circled, dayOf, eventOrder, eventWord, loopStage, monthTicks, worldTimeline } from "../src/lib/format/lab-timeline.ts";
 import { AUTO_SIZES, autoEstimate, churnModelTitle, isComparison, jobActive, jobNotice, pendingDecision, phaseWord, restoreConditions, ruleSentence, stepTitle, strategyPlain, strategyShort, strategyTitle, strategyWho, verdictMark, verdictWords } from "../src/lib/format/lab.ts";
 import { resolveFolder, resolvePython } from "../src/lib/lab/paths.ts";
@@ -981,6 +982,58 @@ ok("shell: the current screen is marked by aria-current, weight and tint togethe
   const sidebar = codeOnly("../src/components/Sidebar.tsx");
   assert.ok(sidebar.includes("OBSERVABILITY.map(") && sidebar.includes("SPRINT_ROUTES.map("), "사이드바가 두 화면군을 모두 그리지 않는다");
   assert.equal((sidebar.match(/<NavLink /g) ?? []).length, 3, "사이드바 줄이 NavLink 를 거치지 않는다");
+});
+
+/* ── Customer value screen (/sprint/clv · SRS DB-006 · 2026-12-10) ─────────
+ * The file is written by a separate command from the run's per-customer predictions. The screen must not
+ * compute, must not turn a customer without a value into a zero, and must always say these are predictions. */
+ok("clv screen: a section is drawn only for status ok — a missing one and any other status show their reason", () => {
+  assert.deepEqual(clvSection({ status: "ok" }), { kind: "ok" });
+  assert.deepEqual(clvSection({ status: "not_run", reason: "근거 없음" }), { kind: "not_run", reason: "근거 없음" });
+  assert.deepEqual(clvSection({ status: null }), { kind: "not_run", reason: "사유 미표기" });
+  assert.deepEqual(clvSection({}), { kind: "not_run", reason: "사유 미표기" });
+  for (const none of [null, undefined]) assert.deepEqual(clvSection(none), { kind: "absent" });
+  assert.deepEqual(clvFileState("ok"), { state: "ok", label: "모든 항목 계산" });
+  assert.deepEqual(clvFileState("partial"), { state: "gap", label: "일부 항목만 계산" });
+  for (const other of ["not_run", "failed", null, undefined]) assert.equal(clvFileState(other).state, "not_run", `status=${other} 를 통과로 그린다`);
+});
+ok("clv screen: bins keep the file's order and counts — a missing count is not a zero, a measured 0 is", () => {
+  const histogram = { status: "ok", bins: [
+    { lo_krw: 0, hi_krw: 500000, count: 25531, share: 0.549 },
+    { lo_krw: 500000, hi_krw: 1000000, count: 0, share: 0 },
+    { lo_krw: 1000000, hi_krw: 1500000, count: null, share: null },
+    { lo_krw: 5000000, hi_krw: null, count: 1455, share: 0.031 },
+  ] };
+  const rows = binRows(histogram);
+  assert.deepEqual(rows.map((r) => r.title), ["₩0 ~ ₩500,000", "₩500,000 ~ ₩1,000,000", "₩1,000,000 ~ ₩1,500,000", "₩5,000,000 이상"]);
+  assert.deepEqual(rows.map((r) => r.value), [25531, 0, null, 1455], "빈 값이 0 이 됐거나 0 이 사라졌다");
+  assert.deepEqual(rows.map((r) => r.display), ["25,531명", "0명", null, "1,455명"]);
+  assert.equal(rows[2].sub, null);
+  assert.equal(rows[0].sub, "값 있는 고객의 54.9%");
+  assert.equal(binLabel({ lo_krw: null, hi_krw: 5 }), null);
+  assert.equal(binLabel({ lo_krw: 0 }), null, "위 값이 없는 구간(키 없음)을 열린 구간으로 읽는다");
+  for (const not of [{ status: "not_run", bins: histogram.bins }, { bins: histogram.bins }, null, undefined]) assert.deepEqual(binRows(not), [], "ok 가 아닌 분포를 그린다");
+  assert.deepEqual(binRows({ status: "ok" }), []);
+});
+ok("clv screen: reads its own file through the loader, pins the run folder, says prediction, and computes nothing", () => {
+  const page = codeOnly("../src/app/(sprint)/sprint/clv/page.tsx");
+  const words = codeOnly("../src/lib/format/sprint-clv.ts");
+  assert.ok(page.includes("const dir = pinSprintDir();") && page.includes('loadSprint("clv_distribution", dir)'), "고객 가치 화면이 한 실행 폴더에서 로더로 읽지 않는다");
+  for (const [rel, code] of [["clv/page.tsx", page], ["sprint-clv.ts", words]]) {
+    assert.ok(!/\?\?\s*0\b|\|\|\s*0\b|\bNumber\(|parseFloat\(|toFixed\(|toLocaleString\(/.test(code), `${rel} 에 0 채우기 · 화면 계산 패턴이 있다`);
+    assert.ok(!/\.sort\(|\.reduce\(|Math\.(max|min|round)\(|\.filter\(/.test(code), `${rel} 가 순위 · 합계를 내거나 줄을 거른다`);
+    assert.ok(!/<details|<[a-z][^>]*\stitle=/.test(code), `${rel} 가 값이나 사유를 접거나 툴팁에 둔다`);
+  }
+  assert.ok(page.includes('role="note"') && page.includes("예측값 · 가상 고객") && words.includes("실제 12개월 매출이 아닙니다"), "예측값이라는 고지가 늘 보이지 않는다");
+  assert.ok(page.includes("a.customers?.n_without_clv") && page.includes("a.customers?.without_reason"), "값 없는 고객 수와 사유를 싣지 않는다");
+  assert.ok(page.includes("<LabeledBars rows={bins}") && !/<polyline|<path|CurveChart/.test(page), "분포를 막대가 아닌 것으로 그린다");
+  assert.ok(page.indexOf("상위 20% 고객이 예측 가치의 얼마를 차지하나") < page.indexOf("고객 가치 분포 (DB-006)"), "결론(상위 20% 의 몫)이 분포보다 뒤에 있다");
+  assert.ok(page.includes("{CLV_COMMAND}") && CLV_COMMAND.startsWith("python -m src.decision.clv_distribution_report "), "파일이 없을 때 만드는 명령을 적지 않는다");
+  const routes = readFileSync(new URL("../src/components/sprint/routes.ts", import.meta.url), "utf8");
+  assert.ok(routes.includes('{ href: "/sprint/clv", label: "고객 가치", files: ["clv_distribution"] }'), "사이드바 경로 목록에 고객 가치 화면이 없다");
+  const loader = readFileSync(new URL("../src/lib/artifacts/sprint.ts", import.meta.url), "utf8");
+  assert.ok(/const RUN_FILES[\s\S]*?"clv_distribution",[\s\S]*?\]\);/.test(loader), "clv_distribution 이 run_id 대조 대상(RUN_FILES)이 아니다");
+  assert.ok(!/clv_distribution\.json";?\s*$/m.test(loader.split("const MOCK")[0]), "고객 가치 분포에 목업을 묶었다 — 파일이 없으면 미생성이어야 한다");
 });
 
 /* ── Experiment lab (2026-12-06) ────────────────────────────────────────────
