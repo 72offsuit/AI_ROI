@@ -6,7 +6,9 @@
   1. `results/lab/<world_id>/world.json` **하나만** 읽어 단계별 요약 입력을 만든다(`build_digest`). 고를 값을 하나씩 집어
      옮기는 방식(화이트리스트)이라 파일 경로 · 상태 ID · 실행 ID · 출처 기록은 들어가지 않는다. 자유 문장(사유 · 메모)에 섞여
      있을 수 있는 절대 경로와 고객 ID 는 지운다.
-  2. Claude(Messages API)에 요약 입력을 보내고 **JSON 스키마로 고정한 출력**을 받는다 — 요약 · 관찰 · 주의 · 다음 실험 제안.
+  2. Claude(Messages API)에 요약 입력을 보내고 **JSON 스키마로 고정한 출력**을 받는다 — 한 줄 결론 · 요약 · 관찰 · 주의 ·
+     다음 실험 제안 · 이어서 물어볼 만한 질문. ``--question`` 이 있으면 **질문에 답하는 대화**다(리드 결정 2026-12-10) — 같은 단계
+     수에서 오간 앞선 문답을 최근 몇 개 함께 보내 이어 묻기가 되게 하고, 깊이를 낮춰 빨리 답한다. 출력 형식은 같다.
   3. 제안은 실험실 엔진(`lab.py`)이 받는 값인지 **이 코드에서 다시 검사**한다(`check_proposal`). 화면이 이 제안을 그대로
      실행 인자로 채울 수 있기 때문이다. 하나라도 벗어나면 제안을 버리고 사유를 남긴다 — 고쳐서 살리지 않는다.
   4. 결과를 `results/lab/<world_id>/agent/<NN>.json` 에 쓴다(임시 파일 → 바꿔치기).
@@ -49,6 +51,9 @@ API_VERSION = "2026-10-21"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 MAX_TOKENS = 16000
 EFFORT = "medium"            # 이 모델의 기본값과 같다. 명시해 둔다 — 기본값이 모델마다 달라서다.
+EFFORT_CHAT = "low"          # 질문에 답할 때 — 화면에서 기다리는 대화라 깊이를 낮춘다(기록은 같은 것을 읽는다).
+MAX_HISTORY = 3              # 이어 묻기에 함께 보내는 앞선 문답 수(같은 단계 수에서 오간 것만)
+MAX_FOLLOWUPS = 3            # 이어서 물어볼 만한 질문 — 화면이 버튼으로 그린다
 TIMEOUT_SECONDS = 300
 MAX_RETRIES = 2
 
@@ -94,10 +99,19 @@ SYSTEM_PROMPT = f"""당신은 쿠폰 실험을 돕는 분석가입니다. 가상
 - 당신의 제안은 **사람이 승인해야 실행**됩니다. 스스로 실행한다고 쓰지 않습니다.
 - 한국어로, 전문 용어를 풀어서 평이하게 씁니다. 전략은 번호와 뜻을 함께 적습니다(예: "S5(예산 안에서 고르는 AI)").
 
+리드의 질문이 있을 때
+- 그 질문에 **먼저 답합니다.** headline 은 답의 결론, summary 는 답(첫 문장에 결론, 2~4문장)입니다. 기록 전체를 다시 요약하지 않습니다.
+- findings 는 그 답의 근거가 되는 숫자만(많아야 3개), cautions 는 그 답을 읽을 때 조심할 점만(많아야 2개) 적습니다.
+- 기록으로 답할 수 없는 질문이면 답할 수 없다고 말하고, 기록에서 볼 수 있는 가장 가까운 것을 알려 줍니다.
+- 「이전 대화」가 함께 오면 그 흐름을 이어서 답합니다.
+- proposal 은 리드가 **다음에 무엇을 해 볼지** 물었을 때만 채웁니다. 그 밖의 질문(왜 그런지, 얼마였는지, 무엇이 달랐는지)에는 null 입니다.
+
 출력
+- headline: 한 줄 결론. 공백 포함 45자 안쪽의 한 문장. 숫자는 가장 중요한 하나만.
 - summary: 3~5문장. 지금까지 무엇을 했고 무엇이 보였는지. 가장 최근 단계가 자동 실험이면 그 결정을 앞에 둡니다 — 무엇을 고르라는 판정이고 근거가 무엇인지.
-- findings: 기록에서 읽히는 관찰. 한 항목에 한 가지, 숫자를 붙여서.
-- cautions: 읽을 때 조심할 점(표본 크기, 1회 실행, 값이 없는 칸, 정의 차이 등).
+- findings: 기록에서 읽히는 관찰. 한 항목에 한 가지, 숫자를 붙여서, 한두 문장으로. 중요한 것부터 많아야 5개.
+- cautions: 읽을 때 조심할 점(표본 크기, 1회 실행, 값이 없는 칸, 정의 차이 등). 한 항목에 한 문장, 많아야 4개.
+- followups: 리드가 이어서 물어볼 만한 질문 2~3개. 각각 30자 안쪽의 한 문장이고, 이 기록으로 답할 수 있는 것만 적습니다.
 - proposal: 다음에 해 볼 실험 하나. 마땅한 것이 없으면 null. 자동 실험이 이미 돌린 조합(일곱 전략 · 기준 예산)을 그대로 다시 제안하지 않습니다 —
   표준 묶음에 없는 것(처치를 줄이기, 다른 예산, 사용자 규칙, 다른 기간)만 제안합니다.
   - command: "compare"(같은 시점에서 전략들을 갈라 견준다, 시간은 그대로) 또는 "advance"(시간을 보낸다).
@@ -113,9 +127,11 @@ SYSTEM_PROMPT = f"""당신은 쿠폰 실험을 돕는 분석가입니다. 가상
 OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
+        "headline": {"type": "string"},
         "summary": {"type": "string"},
         "findings": {"type": "array", "items": {"type": "string"}},
         "cautions": {"type": "array", "items": {"type": "string"}},
+        "followups": {"type": "array", "items": {"type": "string"}},
         "proposal": {"anyOf": [{"type": "null"}, {
             "type": "object",
             "properties": {
@@ -141,7 +157,7 @@ OUTPUT_SCHEMA: dict[str, Any] = {
             "additionalProperties": False,
         }]},
     },
-    "required": ["summary", "findings", "cautions", "proposal"],
+    "required": ["headline", "summary", "findings", "cautions", "followups", "proposal"],
     "additionalProperties": False,
 }
 
@@ -474,18 +490,49 @@ def check_proposal(raw: Any) -> tuple[dict[str, Any] | None, str | None]:
 
 
 # ── 호출 ───────────────────────────────────────────────────────────────────
-def build_request(digest: Mapping[str, Any], question: str | None, model: str) -> dict[str, Any]:
-    """Messages API 요청 본문. `thinking` · `temperature` · `tool_choice` 는 보내지 않는다(모듈 머리말)."""
+def build_request(digest: Mapping[str, Any], question: str | None, model: str,
+                  history: list[dict[str, str]] | None = None) -> dict[str, Any]:
+    """Messages API 요청 본문. `thinking` · `temperature` · `tool_choice` 는 보내지 않는다(모듈 머리말).
+
+    질문이 있으면 대화다 — 앞선 문답(`history`)을 같은 사용자 글 안에 문장으로 싣고 깊이를 낮춘다. 문답을 메시지 차례로
+    나누지 않는 것은 출력 형식(JSON 스키마)을 한 차례의 답에만 걸어 두려는 것이다.
+    """
     user = "실험실 기록(JSON):\n" + json.dumps(digest, ensure_ascii=False, indent=1)
     if question:
+        if history:
+            user += "\n\n이전 대화(오래된 것부터):\n" + "\n".join(
+                f"- 리드: {turn['question']}\n  답: {turn['answer']}" for turn in history)
         user += "\n\n리드의 질문: " + question
     else:
         user += "\n\n이 기록을 요약하고, 다음에 해 볼 실험 하나를 제안해 주세요."
     return {
         "model": model, "max_tokens": MAX_TOKENS, "fallbacks": "default", "system": SYSTEM_PROMPT,
-        "output_config": {"effort": EFFORT, "format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}},
+        "output_config": {"effort": EFFORT_CHAT if question else EFFORT,
+                          "format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}},
         "messages": [{"role": "user", "content": user}],
     }
+
+
+def read_history(folder: Path, steps: int) -> list[dict[str, str]]:
+    """이어 묻기에 실을 앞선 문답 — 같은 단계 수에서, 답이 온(`ok`) 질문만, 최근 `MAX_HISTORY` 개.
+
+    단계 수가 다른 문답은 다른 기록을 읽고 한 말이라 싣지 않는다. 읽지 못하는 파일은 건너뛴다(대화가 끊길 뿐이다).
+    """
+    turns: list[tuple[int, dict[str, str]]] = []
+    for path in folder.glob("*.json") if folder.is_dir() else []:
+        if not path.stem.isdigit():
+            continue
+        try:
+            body = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if not isinstance(body, Mapping) or body.get("status") != "ok" or body.get("based_on_steps") != steps:
+            continue
+        asked, answer = clean_text(body.get("question")), clean_text(body.get("summary"))
+        if asked is None or answer is None:
+            continue
+        turns.append((int(path.stem), {"question": asked, "answer": answer}))
+    return [turn for _, turn in sorted(turns, key=lambda item: item[0])][-MAX_HISTORY:]
 
 
 def request_headers(api_key: str) -> dict[str, str]:
@@ -532,7 +579,7 @@ def http_send(payload: Mapping[str, Any], headers: Mapping[str, str]) -> dict[st
 
 
 def parse_response(response: Any) -> dict[str, Any]:
-    """응답 → `{summary, findings, cautions, proposal(원본)}`. 거절 · 잘림 · 형식 위반은 AgentCallError."""
+    """응답 → `{headline, summary, findings, cautions, followups, proposal(원본)}`. 거절 · 잘림 · 형식 위반은 AgentCallError."""
     if not isinstance(response, Mapping):
         raise AgentCallError("응답 형식 위반: 객체가 아니다")
     stop = response.get("stop_reason")
@@ -561,7 +608,12 @@ def parse_response(response: Any) -> dict[str, Any]:
         if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
             raise AgentCallError(f"응답 형식 위반: {key} 가 문장 배열이 아니다")
         lists[key] = [item for item in (clean_text(v) for v in value) if item is not None]
-    return {"summary": summary, "findings": lists["findings"], "cautions": lists["cautions"], "proposal": data["proposal"]}
+    # 한 줄 결론 · 이어 물을 질문은 화면을 돕는 것이다 — 없거나 형식이 아니면 비워 두고 분석은 쓴다.
+    followups = data.get("followups")
+    followups = [item for item in (clean_text(v) for v in followups) if item is not None][:MAX_FOLLOWUPS] \
+        if isinstance(followups, list) else []
+    return {"headline": clean_text(data.get("headline")), "summary": summary, "findings": lists["findings"],
+            "cautions": lists["cautions"], "followups": followups, "proposal": data["proposal"]}
 
 
 Sender = Callable[[Mapping[str, Any], Mapping[str, str]], Any]
@@ -582,8 +634,9 @@ def analyze(world_id: str, *, question: str | None = None, model: str | None = N
     record: dict[str, Any] = {
         "lab": LAB, "world_id": world_id, "index": index, "created_at": datetime.now(KST).isoformat(timespec="seconds"),
         "status": "not_run", "reason": None, "model": requested, "requested_model": requested, "fallback_used": False,
-        "based_on_steps": len(world["steps"]), "question": question,
-        "summary": None, "findings": [], "cautions": [], "proposal": None, "proposal_rejected_reason": None,
+        "based_on_steps": len(world["steps"]), "question": question, "history_turns": 0,
+        "headline": None, "summary": None, "findings": [], "cautions": [], "followups": [],
+        "proposal": None, "proposal_rejected_reason": None,
         "usage": {"input_tokens": None, "output_tokens": None},
         "note": "에이전트의 요약과 제안이다 — 실행 결과가 아니다. 제안은 사람이 승인해야 실행된다.",
     }
@@ -593,8 +646,11 @@ def analyze(world_id: str, *, question: str | None = None, model: str | None = N
         record["reason"] = "ANTHROPIC_API_KEY 가 없다"
         write_json(path, record)
         return record, path
+    history = read_history(folder, len(world["steps"])) if question else []
+    record["history_turns"] = len(history)
     try:
-        response = (send or http_send)(build_request(build_digest(world), question, requested), request_headers(api_key))
+        response = (send or http_send)(build_request(build_digest(world), question, requested, history),
+                                       request_headers(api_key))
         parsed = parse_response(response)
     except AgentCallError as error:
         record.update(status="failed", reason=str(error).replace(api_key, "(키)"))
@@ -607,7 +663,8 @@ def analyze(world_id: str, *, question: str | None = None, model: str | None = N
     record.update(
         status="ok", model=served,
         fallback_used=any(isinstance(it, Mapping) and it.get("type") == "fallback_message" for it in iterations),
-        summary=parsed["summary"], findings=parsed["findings"], cautions=parsed["cautions"],
+        headline=parsed["headline"], summary=parsed["summary"], findings=parsed["findings"],
+        cautions=parsed["cautions"], followups=parsed["followups"],
         proposal=proposal, proposal_rejected_reason=rejected,
         usage={"input_tokens": _num(usage.get("input_tokens")), "output_tokens": _num(usage.get("output_tokens"))},
     )
@@ -623,7 +680,7 @@ def build_parser() -> argparse.ArgumentParser:
                                      description="실험실 분석 에이전트 — 기록 요약과 다음 실험 제안(실행하지 않는다)")
     parser.add_argument("--world", required=True, help="세계 ID (results/lab/<world_id>/world.json)")
     parser.add_argument("--model", help=f"모델 ID. 기본: AIROI_LAB_AGENT_MODEL 또는 {DEFAULT_MODEL}")
-    parser.add_argument("--question", help="리드가 묻는 말(없으면 요약과 다음 실험 제안)")
+    parser.add_argument("--question", help="리드가 묻는 말(없으면 요약과 다음 실험 제안). 있으면 그 질문에 답하는 대화다")
     return parser
 
 

@@ -28,6 +28,7 @@ import { LOOP, UNVERIFIED_REASON, blockReason, circled, dayOf, eventOrder, event
 import { AUTO_SIZES, autoEstimate, churnModelTitle, isComparison, jobActive, jobNotice, pendingDecision, phaseWord, restoreConditions, ruleSentence, stepTitle, strategyPlain, strategyShort, strategyTitle, strategyWho, verdictMark, verdictWords } from "../src/lib/format/lab.ts";
 import { resolveFolder, resolvePython } from "../src/lib/lab/paths.ts";
 import { autoBriefFor, labEnabledFor } from "../src/lib/lab/enabled.ts";
+import { agentThread, emphasize, nextQuestions, proposalFacts, proposalQuery, starterQuestions } from "../src/lib/format/lab-agent.ts";
 import { holdNotice, jobUnsettled, standingHold } from "../src/lib/format/lab.ts";
 import { readFileSync } from "node:fs";
 import { NO_ACCEPTED_RECORD, exitAnswer } from "../src/lib/lab/accept.ts";
@@ -1765,6 +1766,73 @@ ok("timeline screens: bars not lines, missing days marked apart, sums and picks 
   assert.ok(page.indexOf("<DecisionHero") < page.indexOf("{timeline}"), "결론(결정 카드)보다 타임라인을 먼저 보인다");
   const auto = codeOnly("../src/components/lab/auto.tsx");
   assert.ok(auto.includes("<LiveHistory history={job.progress?.history} />") && auto.includes("<RecordedEvents created={created} history={job.progress?.history} />"), "진행 화면이 생성 과정을 보이지 않는다");
+});
+
+/* ── The agent as a briefing and a conversation (2026-12-10) ────────────────
+ * A question must not replace the briefing, the words must stay the agent's, and the panel must not hide
+ * the page or its notice. */
+ok("lab agent: a question is a turn of the conversation — it never replaces the briefing", () => {
+  const records = [
+    { index: 0, status: "ok", headline: "첫 브리핑", followups: ["가?", "나?"] },
+    { index: 1, status: "ok", question: "가?", followups: [] },
+    { index: 2, status: "ok", headline: "새 브리핑", followups: ["다?"] },
+    { index: 3, status: "failed", question: "라?" },
+  ];
+  const thread = agentThread(records);
+  assert.equal(thread.brief.headline, "새 브리핑");
+  assert.deepEqual(thread.turns.map((t) => t.index), [1, 3]);
+  assert.equal(thread.latestIndex, 3);
+  for (const none of [null, undefined, []]) assert.deepEqual(agentThread(none), { brief: null, turns: [], latestIndex: null });
+  // 빈 질문("" · 공백)은 질문이 아니다 — 브리핑이다
+  assert.equal(agentThread([{ index: 0, question: "  " }]).turns.length, 0);
+});
+ok("lab agent: next questions come from the newest answer, then the briefing, then fixed starters — never one already asked", () => {
+  const brief = { index: 0, status: "ok", followups: ["가?", "나?"] };
+  assert.deepEqual(nextQuestions(agentThread([brief]), true), ["가?", "나?"]);
+  assert.deepEqual(nextQuestions(agentThread([brief, { index: 1, status: "ok", question: "가?", followups: ["다?", "가?"] }]), true), ["다?"]);
+  assert.deepEqual(nextQuestions(agentThread([brief, { index: 1, status: "ok", question: "가?", followups: [] }]), true), ["나?"]);
+  assert.deepEqual(nextQuestions(agentThread([brief, { index: 1, status: "failed", question: "가?", followups: ["실패한 답의 질문"] }]), true), ["나?"]);
+  assert.deepEqual(nextQuestions(agentThread([]), true), starterQuestions(true));
+  assert.deepEqual(nextQuestions(agentThread([]), false), starterQuestions(false));
+  assert.equal(nextQuestions(agentThread([{ index: 0, status: "ok", followups: ["1", "2", "3", "4"] }]), true).length, 3);
+});
+ok("lab agent: figures are marked where they stand — the sentence is unchanged, bare numbers and ids are left alone", () => {
+  const marked = (text) => emphasize(text).filter((p) => p.strong).map((p) => p.text);
+  const sentence = "S3(AI)는 6번 단계에서 501,377원뿐이고 -164,524원, 31만 원, 6,207명에게 13.64%로, 42일, +1.5%p, ROC 0.859, 1원당 이익";
+  assert.deepEqual(marked(sentence), ["501,377원", "-164,524원", "31만 원", "6,207명", "13.64%", "42일", "+1.5%p"]);
+  for (const text of [sentence, "숫자가 없는 문장", "2026-03-26부터 42일"]) assert.equal(emphasize(text).map((p) => p.text).join(""), text);
+  for (const none of [null, undefined, ""]) assert.deepEqual(emphasize(none), []);
+});
+ok("lab agent: a proposal is shown as its own values — nothing it does not carry is filled in", () => {
+  const compare = { command: "compare", strategies: ["S1", "S3"], days: 84, budget_krw: null, arms: ["T1", "T4"], rule: null, rationale: "이유" };
+  assert.equal(proposalQuery(compare), "do=compare&strategies=S1,S3&days=84&arms=T1,T4");
+  const facts = proposalFacts(compare);
+  assert.deepEqual(facts.map((f) => f.label), ["할 일", "방법", "방법", "기간", "예산", "보낼 것"]);
+  assert.ok(facts.some((f) => f.value === "84일") && facts.some((f) => f.value === "기존 규칙이 쓰는 비용까지"));
+  assert.ok(facts.filter((f) => f.label === "방법").every((f) => /^S[13] · /.test(f.value)), "전략 ID 를 함께 적지 않는다");
+  const advance = proposalFacts({ command: "advance", strategy: null, budget_krw: 5000000, arms: [] });
+  assert.deepEqual(advance.map((f) => f.value), ["시간 보내기", "처치 없이", "₩5,000,000"].slice(0, advance.length));
+  assert.ok(!advance.some((f) => f.label === "기간"), "없는 기간을 지어 적는다");
+  for (const none of [null, undefined]) { assert.equal(proposalQuery(none), null); assert.deepEqual(proposalFacts(none), []); }
+});
+ok("lab agent screens: cautions are never folded, the panel is not a modal, and it keeps its notice", () => {
+  const answer = codeOnly("../src/components/lab/agent.tsx");
+  const chat = codeOnly("../src/components/lab/chat.tsx");
+  for (const [rel, code] of [["agent.tsx", answer], ["chat.tsx", chat], ["lab-agent.ts", codeOnly("../src/lib/format/lab-agent.ts")]]) {
+    assert.ok(!/\?\?\s*0\b|\|\|\s*0\b|\bNumber\(|parseFloat\(|toFixed\(|toLocaleString\(/.test(code), `${rel} 에 0 채우기 · 화면 계산 패턴이 있다`);
+    assert.ok(!/<details|title=/.test(code), `${rel} 가 에이전트의 말을 접거나 툴팁에 둔다`);
+    assert.ok(!/권장|추천|권고/.test(code), `${rel} 가 권장 · 추천이라고 말한다`);
+  }
+  assert.ok(answer.includes('record.status !== "ok"') && answer.indexOf('record.status !== "ok"') < answer.indexOf("record.summary"), "답의 status 를 보기 전에 내용을 그린다");
+  assert.ok(answer.includes("채우기만 합니다"), "제안이 채우기만 한다는 문장이 없다");
+  assert.ok(!/backdrop|aria-modal|role="dialog"/.test(chat), "대화 패널이 모달이다");
+  assert.ok(chat.includes("탐색 실행") && chat.includes("가상 고객") && chat.includes("사람이 승인해야 실행"), "대화 패널 머리에 고지가 없다");
+  assert.ok(chat.includes("if (!waiting) return;"), "답을 기다리지 않을 때에도 화면을 다시 읽는다");
+  assert.ok(chat.includes("isComposing"), "한글 조합 중의 Enter 로 질문이 나간다");
+  const page = codeOnly("../src/app/(lab)/lab/[world]/page.tsx");
+  assert.ok(page.includes("const thread = agentThread(agentRecords);") && page.includes("const agent = thread.brief;"), "질문의 답이 브리핑 자리를 차지한다");
+  assert.ok(page.includes("<ChatDock") && page.indexOf("<ChatDock") > page.indexOf("{running ? null : (") - 2000, "세계 화면에 대화 패널이 없다");
+  assert.ok(page.indexOf("<ChatDock") < page.indexOf('<details id="next"'), "대화 패널이 진행 중에는 사라지는 블록 안에 있다");
 });
 
 console.log(`\n${passed} assertions passed.`);
