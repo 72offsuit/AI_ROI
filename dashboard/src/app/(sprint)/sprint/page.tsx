@@ -1,6 +1,6 @@
 /**
  * Sprint result overview (issue 147): run identity, stage states, the note that the record
- * carries no seal verdict (`sealNotice`), and which of the eight files exist.
+ * carries no seal verdict (`sealNotice`), and which of the result files exist.
  *
  * Stage order is the file's order (DG-11 — no sorting that pushes failures down).
  */
@@ -41,6 +41,7 @@ export default async function SprintOverviewPage() {
     "strategy_comparison",
     "ab_test",
     "cohort_journey",
+    "clv_distribution",
     "realism_report",
   ];
   const fileStates = await Promise.all(files.map(async (f) => ({ file: f, result: await loadSprint(f) })));

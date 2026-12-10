@@ -135,6 +135,14 @@ GATE 기록에서 계산한 값이 아니고, 결과 파일에는 GATE 1 · 2 �
 
 근거: `docs/decisions/DR-147-customer-contrast.md`
 
+### 스프린트 결과 — 고객 가치 화면 (`/sprint/clv` · 2026-12-10 · SRS DB-006)
+
+분포 · 상위 20% · 상위 고객을 보인다. 실행 루프가 쓰지 않는 파일 `clv_distribution.json` 을 읽는다 — 끝난 실행의 고객별 예측에서
+`python -m src.decision.clv_distribution_report --results … --out …` 이 만들어 결과 폴더에 더한다(코호트 화면의 `cohort_journey.json` 과
+같은 방식 · run_id 대조 대상). 화면은 구간 · 몫 · 순위를 계산하지 않고, 값 없는 고객은 0 이 아니라 수와 사유로 적으며, 예측값이라는 고지를
+늘 보인다. 목업은 없다 — 파일이 없으면 「미생성」과 만드는 명령을 적는다(`lib/format/sprint-clv.ts` · `docs/decisions/DR-147-clv-view.md` ·
+`npm run check:state-map` 이 검사).
+
 ### 스프린트 결과 — 읽기 쉽게 고친 것 (2026-12-06)
 
 발표 영상을 본 리드의 지적("가독성 · 사용성이 떨어진다, 사이드바가 본문과 같이 움직인다")으로 화면의 **모양과 읽는 순서**만 고쳤다.

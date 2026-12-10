@@ -477,6 +477,73 @@ export interface CohortJourney extends SprintHeader {
   not_done?: { item: string; reason?: string | null }[] | null;
 }
 
+/**
+ * `clv_distribution.json` — written into the run folder by `python -m src.decision.clv_distribution_report`
+ * (SRS DB-006 · DR-147-clv-view). The run loop does not write it. Every section carries its own `status`;
+ * a customer without a predicted value is counted in `customers.n_without_clv`, never as 0.
+ */
+export interface ClvSectionBase {
+  status?: string | null;
+  reason?: string | null;
+}
+
+export interface ClvBin {
+  lo_krw?: number | null;
+  /** `null` for the open last bin ("이상"). */
+  hi_krw?: number | null;
+  count?: number | null;
+  share?: number | null;
+}
+
+export interface ClvTopCustomer {
+  rank?: number | null;
+  customer_id?: string | null;
+  predicted_clv_12m?: number | null;
+  clv_percentile?: number | null;
+  high_value?: boolean | null;
+  segment?: string | null;
+  quadrant?: string | null;
+  churn_probability?: number | null;
+}
+
+export interface ClvDistribution extends SprintHeader {
+  report?: string | null;
+  decision?: string | null;
+  status?: "ok" | "partial" | "not_run" | string | null;
+  status_reasons?: string[] | null;
+  what?: string | null;
+  basis?: string | null;
+  settings?: { horizon_months?: number | null; annual_discount_rate?: number | null; high_value_share?: number | null } | null;
+  source?: {
+    predictions?: { file?: string | null; rows?: number | null; clv_model_version?: string | null; checked_against?: string | null } | null;
+    segments?: (ClvSectionBase & { file?: string | null; rows?: number | null; checked_against?: string | null }) | null;
+  } | null;
+  customers?: { n?: number | null; n_with_clv?: number | null; n_without_clv?: number | null; without_reason?: string | null } | null;
+  summary?: (ClvSectionBase & {
+    n?: number | null;
+    total_krw?: number | null;
+    mean_krw?: number | null;
+    median_krw?: number | null;
+    p10_krw?: number | null;
+    p90_krw?: number | null;
+    max_krw?: number | null;
+  }) | null;
+  histogram?: (ClvSectionBase & { step_krw?: number | null; n?: number | null; bins?: ClvBin[] | null; rule?: string | null }) | null;
+  high_value?: (ClvSectionBase & {
+    n?: number | null;
+    share_of_valued_customers?: number | null;
+    threshold_krw?: number | null;
+    total_krw?: number | null;
+    share_of_total?: number | null;
+    mean_krw?: number | null;
+    rest?: { n?: number | null; mean_krw?: number | null } | null;
+    rule?: string | null;
+    configured_share?: number | null;
+    by_segment?: { segment?: string | null; n?: number | null; share?: number | null }[] | null;
+  }) | null;
+  top_customers?: (ClvSectionBase & { n?: number | null; rows?: ClvTopCustomer[] | null; rule?: string | null }) | null;
+}
+
 export interface SprintFiles {
   run_meta: RunMeta;
   churn_eval: ChurnEval;
@@ -487,6 +554,7 @@ export interface SprintFiles {
   ab_test: AbTest;
   realism_report: RealismReport;
   cohort_journey: CohortJourney;
+  clv_distribution: ClvDistribution;
 }
 
 export type SprintFileName = keyof SprintFiles;
