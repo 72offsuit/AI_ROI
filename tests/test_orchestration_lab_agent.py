@@ -221,7 +221,7 @@ class RequestTest(LabAgentCase):
         (payload, headers), = send.calls
         self.assertEqual(payload["model"], "claude-opus-5-5")
         self.assertEqual(payload["fallbacks"], "default")
-        self.assertEqual(payload["output_config"]["effort"], "medium")
+        self.assertEqual(payload["output_config"]["effort"], "low", "질문에 답할 때는 깊이를 낮춘다")
         self.assertEqual(payload["output_config"]["format"]["type"], "json_schema")
         self.assertEqual(payload["output_config"]["format"]["schema"], agent.OUTPUT_SCHEMA)
         for banned in ("thinking", "temperature", "top_p", "top_k", "tool_choice", "tools", "output_format"):
@@ -232,6 +232,45 @@ class RequestTest(LabAgentCase):
         self.assertEqual(headers["anthropic-beta"], "server-side-fallback-2026-07-01")
         self.assertEqual(headers["x-api-key"], SECRET)
         self.assertNotIn(SECRET, json.dumps(payload, ensure_ascii=False), "키가 요청 본문에 들어갔다")
+
+    def test_a_briefing_without_a_question_keeps_the_default_depth(self) -> None:
+        send = Recorder(api_response(good_body()))
+        self.run_agent(send)
+        (payload, _), = send.calls
+        self.assertEqual(payload["output_config"]["effort"], "medium")
+        self.assertNotIn("이전 대화", payload["messages"][0]["content"])
+
+    def test_a_follow_up_question_carries_the_earlier_turns_of_the_same_record(self) -> None:
+        send = Recorder(api_response(good_body(None)))
+        self.run_agent(send)                                        # 브리핑 — 질문이 없어 대화에 싣지 않는다
+        self.run_agent(send, question="예산을 줄이면?")
+        record, _ = self.run_agent(send, question="그럼 누구에게 보내나?")
+        self.assertEqual(record["history_turns"], 1)
+        content = send.calls[-1][0]["messages"][0]["content"]
+        self.assertIn("이전 대화", content)
+        self.assertIn("- 리드: 예산을 줄이면?", content)
+        self.assertIn(good_body()["summary"], content)
+        self.assertEqual([m["role"] for m in send.calls[-1][0]["messages"]], ["user"], "문답을 메시지 차례로 나눴다")
+        self.assertTrue(content.rstrip().endswith("리드의 질문: 그럼 누구에게 보내나?"))
+
+    def test_turns_from_another_step_count_or_without_an_answer_are_left_out(self) -> None:
+        folder = self.root / self.world_id / "agent"
+        folder.mkdir()
+        base = {"status": "ok", "based_on_steps": 3, "question": "첫 질문", "summary": "첫 답"}
+        for index, patch in enumerate(({}, {"based_on_steps": 2, "question": "옛 단계 질문"},
+                                       {"status": "failed", "question": "실패한 질문", "summary": None},
+                                       {"question": None}, {"question": "둘째 질문", "summary": "둘째 답"})):
+            (folder / f"{index:02d}.json").write_text(json.dumps({**base, **patch}, ensure_ascii=False), encoding="utf-8")
+        (folder / "05.json").write_text("{깨진 파일", encoding="utf-8")
+        self.assertEqual(agent.read_history(folder, 3), [{"question": "첫 질문", "answer": "첫 답"},
+                                                         {"question": "둘째 질문", "answer": "둘째 답"}])
+        for index in range(6, 6 + agent.MAX_HISTORY + 1):
+            (folder / f"{index:02d}.json").write_text(
+                json.dumps({**base, "question": f"질문 {index}"}, ensure_ascii=False), encoding="utf-8")
+        recent = agent.read_history(folder, 3)
+        self.assertEqual(len(recent), agent.MAX_HISTORY)
+        self.assertEqual(recent[-1]["question"], f"질문 {5 + agent.MAX_HISTORY + 1}", "가장 최근 문답이 빠졌다")
+        self.assertEqual(agent.read_history(folder / "none", 3), [])
 
     def test_system_prompt_states_the_limits_of_the_record(self) -> None:
         prompt = agent.SYSTEM_PROMPT
@@ -374,6 +413,20 @@ class ResponseTest(LabAgentCase):
         self.assertEqual(self.stored(path), record)
         self.assertNotIn(SECRET, path.read_text(encoding="utf-8"), "키가 기록 파일에 남았다")
         self.assertEqual([p.name for p in path.parent.iterdir()], ["00.json"], "임시 파일이 남았다")
+
+    def test_the_headline_and_follow_up_questions_are_stored_when_given(self) -> None:
+        body = {**good_body(None), "headline": "S5 가 기존 규칙보다 705,773원 더 남겼다",
+                "followups": ["예산을 줄이면?", " ", "누구에게 보내나?", "기간을 늘리면?", "넷째는 버린다"]}
+        record, path = self.run_agent(Recorder(api_response(body)))
+        self.assertEqual(record["headline"], "S5 가 기존 규칙보다 705,773원 더 남겼다")
+        self.assertEqual(record["followups"], ["예산을 줄이면?", "누구에게 보내나?", "기간을 늘리면?"])
+        self.assertEqual(self.stored(path), record)
+
+    def test_an_answer_without_the_optional_parts_is_still_used(self) -> None:
+        for extra in ({}, {"headline": 3, "followups": "질문 하나"}, {"headline": " ", "followups": [1, None]}):
+            record, _ = self.run_agent(Recorder(api_response({**good_body(None), **extra})))
+            self.assertEqual(record["status"], "ok", extra)
+            self.assertEqual((record["headline"], record["followups"]), (None, []), extra)
 
     def test_each_run_gets_the_next_file(self) -> None:
         send = Recorder(api_response(good_body(None)))

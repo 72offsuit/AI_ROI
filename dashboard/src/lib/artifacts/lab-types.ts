@@ -443,9 +443,15 @@ export interface LabAgentRecord {
   model?: string | null;
   based_on_steps?: number;
   question?: string | null;
+  /** How many earlier turns were sent along with this question (conversation). */
+  history_turns?: number;
+  /** One-line conclusion — absent in records written before 2026-12-10. */
+  headline?: string | null;
   summary?: string | null;
   findings?: string[];
   cautions?: string[];
+  /** Questions the agent suggests asking next — the screen draws them as buttons. */
+  followups?: string[];
   proposal?: LabProposal | null;
   proposal_rejected_reason?: string | null;
 }

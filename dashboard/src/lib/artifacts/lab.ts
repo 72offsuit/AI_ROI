@@ -61,6 +61,26 @@ export async function loadHold(worldId: string): Promise<LabLoad<LabHold>> {
   return readJson<LabHold>(`${LAB_DIR}/${worldId}/hold.json`);
 }
 
+/** How many of the newest agent records the world page reads — the briefing and the recent conversation. */
+const AGENT_THREAD_LIMIT = 30;
+
+/**
+ * The agent's records of a world, oldest first — the newest `AGENT_THREAD_LIMIT` files by number. A file that
+ * cannot be read is left out (the conversation shows what is readable); a missing folder is an empty list.
+ */
+export async function loadAgents(worldId: string): Promise<LabAgentRecord[]> {
+  if (!isWorldId(worldId)) return [];
+  let names: string[];
+  try {
+    names = await readdir(resolveArtifactPath(`${LAB_DIR}/${worldId}/agent`));
+  } catch {
+    return [];
+  }
+  const files = names.filter((n) => /^\d+\.json$/.test(n)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10)).slice(-AGENT_THREAD_LIMIT);
+  const loads = await Promise.all(files.map((file) => readJson<LabAgentRecord>(`${LAB_DIR}/${worldId}/agent/${file}`)));
+  return loads.flatMap((load) => (load.kind === "ok" ? [load.record] : []));
+}
+
 /** The newest agent record of a world, by file name order (`01.json`, `02.json`, …). */
 export async function loadLatestAgent(worldId: string): Promise<LabLoad<LabAgentRecord>> {
   if (!isWorldId(worldId)) return { kind: "missing" };

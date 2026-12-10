@@ -1,6 +1,7 @@
 /**
  * One world: its timeline, every step in order with the prediction and the result it produced,
- * and — fixed beside them — the controls for the next step and the analysis agent's note.
+ * and — fixed beside them — the controls for the next step and the analysis agent's note. The agent can also
+ * be asked at any moment: the 「AI에게 묻기」 panel is on this screen in every state (`components/lab/chat.tsx`).
  *
  * The page reads `world.json` and `job.json` on every request. While a step is running the small
  * client watcher re-requests the page, so the stage line moves and the new step appears without
@@ -10,17 +11,20 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
-import { isWorldId, loadHold, loadJob, loadLatestAgent, loadWorld } from "@/lib/artifacts/lab";
+import { isWorldId, loadAgents, loadHold, loadJob, loadWorld } from "@/lib/artifacts/lab";
 import type { LabStep } from "@/lib/artifacts/lab-types";
 import { LAB_ARMS, LAB_STRATEGIES, autoEstimate, jobActive, pendingDecision, restoreConditions, standingHold, type RestoredConditions } from "@/lib/format/lab";
+import { agentThread, nextQuestions } from "@/lib/format/lab-agent";
 import { loopStage } from "@/lib/format/lab-timeline";
 import { agentKeyPresent, autoBrief, labEnabled } from "@/lib/lab/run";
-import { fmtId, fmtInt, fmtStamp, isNum } from "@/lib/format/sprint";
+import { fmtId, fmtInt, fmtStamp } from "@/lib/format/sprint";
 import { StateChip } from "@/components/StateChip";
 import { AutoProgress, BudgetScenarios, DecisionHero, DecisionLogLine, LedgerStrip, TargetList } from "@/components/lab/auto";
-import { AgentButton, AutoBrief, ExploreButton, JobWatcher, StepForm, type StepDefaults } from "@/components/lab/controls";
+import { AgentNote } from "@/components/lab/agent";
+import { AskBox, AskChips, ChatDock, RebriefButton } from "@/components/lab/chat";
+import { AutoBrief, ExploreButton, JobWatcher, StepForm, type StepDefaults } from "@/components/lab/controls";
 import { CustomerWorlds, WorldTimeline } from "@/components/lab/timeline";
-import { AgentNote, JobBanner, LabHeader, LabNotice, StepCard, Timeline } from "@/components/lab/views";
+import { JobBanner, LabHeader, LabNotice, StepCard, Timeline } from "@/components/lab/views";
 import { Fact, Section } from "@/components/sprint/SprintFrame";
 import { Txt, Val } from "@/components/sprint/Value";
 import { HoldNotice } from "@/components/lab/hold";
@@ -67,7 +71,7 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
   const { world: worldId } = await params;
   const query = await searchParams;
   if (!isWorldId(worldId)) notFound();
-  const [loaded, jobLoad, agentLoad, holdLoad] = await Promise.all([loadWorld(worldId), loadJob(worldId), loadLatestAgent(worldId), loadHold(worldId)]);
+  const [loaded, jobLoad, agentRecords, holdLoad] = await Promise.all([loadWorld(worldId), loadJob(worldId), loadAgents(worldId), loadHold(worldId)]);
   if (loaded.kind === "missing") {
     // 세계 기록은 아직 없는데 접수 기록은 있다 — 만들기를 접수했고 엔진이 뜨는 중이거나, 뜨다가 실패 · 거절된 것이다.
     // 「없는 세계」로 돌려보내지 않고 그 기록을 보인다(PR #380 리뷰 P2).
@@ -99,7 +103,9 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
   }
   const world = loaded.record;
   const job = jobLoad.kind === "ok" ? jobLoad.record : null;
-  const agent = agentLoad.kind === "ok" ? agentLoad.record : null;
+  // 에이전트의 기록 — 질문 없이 쓴 최신 것이 브리핑이고, 질문에 답한 것들이 대화다. 질문이 브리핑을 밀어내지 않는다.
+  const thread = agentThread(agentRecords);
+  const agent = thread.brief;
   const running = jobActive(job) || world.status === "running";
   // 보류 — 지난 명령의 적용이 저장됐는지 확인되지 않아 엔진이 남긴 기록. 읽지 못하는 보류 기록도 보류다(풀렸다고 볼 근거가 없다).
   const holdFile = holdLoad.kind === "ok" ? holdLoad.record : holdLoad.kind === "unreadable" ? { status: "held", unreadable: holdLoad.message } : null;
@@ -136,6 +142,10 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
   const briefCurrent = agent !== null && agent.based_on_steps === steps.length;
   const briefAuto = pending !== null && !briefCurrent && ready && enabled && autoBrief();
   const keyless = enabled && !autoBrief() && !agentKeyPresent();
+  // 물을 수 있는가 — 키가 이 서버에 있고 실험이 한 번은 돌았을 때. 기록은 엔진이 통째로 바꿔 쓰므로 단계가 도는 중에도 읽을 수 있다.
+  const askable = enabled && agentKeyPresent();
+  const canAsk = askable && steps.length >= 2;
+  const questions = nextQuestions(thread, pending !== null);
   const briefing = (
     <Section
       title="AI 브리핑 — 이 결정을 풀어 읽기"
@@ -148,7 +158,14 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
         </p>
       ) : null}
       {agent === null && briefAuto ? null : <AgentNote record={agent} worldId={worldId} />}
-      {enabled ? <AgentButton worldId={worldId} latestIndex={isNum(agent?.index) ? agent.index : null} disabled={!ready || steps.length < 2} /> : null}
+      {askable ? (
+        <div className="flex flex-col gap-sm border-t border-border pt-md">
+          <p className="text-label-md text-text">이어서 물어보기</p>
+          <AskChips questions={questions} disabled={!canAsk} />
+          <AskBox disabled={!canAsk} />
+          <RebriefButton worldId={worldId} latestIndex={thread.latestIndex} disabled={!ready || steps.length < 2} />
+        </div>
+      ) : null}
     </Section>
   );
   // 키가 없고 브리핑 기록도 없으면 이 절을 그리지 않는다 — 누를 수 없는 상자와 환경 변수 이름을 결정 화면에 두지 않는다.
@@ -226,6 +243,18 @@ export default async function WorldPage({ params, searchParams }: { params: Prom
       )}
 
       {pending === null && !running && steps.length >= 2 && briefShown ? briefing : null}
+
+      {askable || thread.turns.length > 0 ? (
+        <ChatDock
+          worldId={worldId}
+          turns={thread.turns}
+          briefLine={agent !== null && agent.status === "ok" && typeof agent.headline === "string" && agent.headline.length > 0 ? agent.headline : null}
+          suggestions={questions}
+          canAsk={canAsk}
+          blocked={askable ? "실험을 한 번 이상 돌린 뒤에 물을 수 있습니다." : "이 배치에서는 에이전트를 부를 수 없습니다 — 지난 대화만 볼 수 있습니다."}
+          stepCount={steps.length}
+        />
+      ) : null}
 
       {running ? null : (
         <>

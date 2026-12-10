@@ -357,7 +357,7 @@ export function AutoBrief({ worldId, stepCount }: { worldId: string; stepCount: 
   if (state === "stopped") {
     return (
       <p className="text-body-sm text-text-secondary">
-        브리핑이 아직 오지 않았습니다{refusal === null ? "" : ` — ${refusal}`}. 아래 「분석 요청」으로 다시 요청할 수 있습니다.
+        브리핑이 아직 오지 않았습니다{refusal === null ? "" : ` — ${refusal}`}. 아래 「브리핑 다시 받기」로 다시 요청할 수 있습니다.
       </p>
     );
   }
@@ -663,48 +663,5 @@ export function StepForm({ worldId, disabled, defaults, restored = null }: { wor
       {disabled ? <p className={HELP}>지금 다른 단계가 돌고 있거나 세계가 준비되지 않았습니다.</p> : null}
       <Refusal message={refusal} />
     </form>
-  );
-}
-
-/** Asks the analysis agent. While it works the page is re-read until a newer record shows up. */
-export function AgentButton({ worldId, latestIndex, disabled }: { worldId: string; latestIndex: number | null; disabled: boolean }) {
-  const router = useRouter();
-  const [question, setQuestion] = useState("");
-  const [waitingFrom, setWaitingFrom] = useState<number | null | undefined>(undefined);
-  const [refusal, setRefusal] = useState<string | null>(null);
-  const waiting = waitingFrom !== undefined && waitingFrom === latestIndex;
-
-  useEffect(() => {
-    if (!waiting) return;
-    const timer = setInterval(() => router.refresh(), 2000);
-    const stop = setTimeout(() => setWaitingFrom(undefined), 120000);
-    return () => {
-      clearInterval(timer);
-      clearTimeout(stop);
-    };
-  }, [waiting, router]);
-
-  async function ask() {
-    setRefusal(null);
-    const result = await post(`/api/lab/worlds/${worldId}/agent`, { question });
-    if (!result.ok) return setRefusal(result.message);
-    setWaitingFrom(latestIndex);
-    router.refresh();
-  }
-
-  return (
-    <div className="flex flex-col gap-sm">
-      <input className={FIELD} value={question} onChange={(e) => setQuestion(e.target.value)} maxLength={300} placeholder="묻고 싶은 것 (선택) — 예: 예산을 줄이면?" aria-label="에이전트에게 물을 것" />
-      {/* 화면의 주 버튼은 「결정」 하나다 — 브리핑 요청은 테두리 버튼으로 둔다. */}
-      <button
-        type="button"
-        className="obs-transition inline-flex h-control-md items-center justify-center rounded-md border border-primary bg-surface px-lg text-label-md text-primary hover:bg-surface-selected disabled:cursor-not-allowed disabled:border-border disabled:text-disabled-text"
-        onClick={ask}
-        disabled={disabled || waiting}
-      >
-        {waiting ? "분석하는 중…" : "분석 요청"}
-      </button>
-      <Refusal message={refusal} />
-    </div>
   );
 }

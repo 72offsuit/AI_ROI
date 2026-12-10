@@ -1,6 +1,6 @@
 /**
  * Server-rendered pieces of the experiment-lab screens: the header, the timeline, one card per
- * step, and the agent's note. They draw what the engine recorded (`world.json`) and nothing else.
+ * step. They draw what the engine recorded (`world.json`) and nothing else. (The agent's note is `./agent.tsx`.)
  *
  * Reading rules are the dashboard's own (AGENTS.md): a value whose `status` is not "ok" is the
  * words 계산 불가 with its reason next to it, never a 0 and never hidden; row order is the record's
@@ -9,7 +9,7 @@
  */
 import Link from "next/link";
 
-import type { LabAgentRecord, LabJob, LabMetric, LabStep, LabStrategyRow, LabWorld } from "@/lib/artifacts/lab-types";
+import type { LabJob, LabMetric, LabStep, LabStrategyRow, LabWorld } from "@/lib/artifacts/lab-types";
 import { armTitle, churnModelTitle, jobNotice, ruleSentence, stepTitle, strategyTitle } from "@/lib/format/lab";
 import { fmtDec, fmtId, fmtInt, fmtKrw, fmtPct, fmtSeconds, fmtStamp, isNum } from "@/lib/format/sprint";
 import { strategyGloss } from "@/lib/format/sprint-strategy";
@@ -436,65 +436,5 @@ export function StepCard({ step, worldId, canAct }: { step: LabStep; worldId: st
     <StepShell step={step}>
       <StateChip state="violation" label={`알 수 없는 단계 · ${step.kind}`} />
     </StepShell>
-  );
-}
-
-export function AgentNote({ record, worldId }: { record: LabAgentRecord | null; worldId: string }) {
-  if (record === null) {
-    return <p className="text-body-sm text-text-secondary">아직 분석 기록이 없습니다. 단계를 한 번 이상 실행한 뒤 요청하면, 기록을 읽고 요약과 다음 실험을 제안합니다.</p>;
-  }
-  if (record.status !== "ok") {
-    return (
-      <div className="flex flex-col gap-xs">
-        <StateChip state="not_run" label={record.status === "failed" ? "분석 실패" : "분석 미실행"} />
-        <p className="text-body-sm text-text"><Txt text={record.reason} /></p>
-      </div>
-    );
-  }
-  const p = record.proposal;
-  const query =
-    p === null || p === undefined
-      ? null
-      : `do=${p.command === "advance" ? "advance" : "compare"}` +
-        (p.command === "advance" ? (typeof p.strategy === "string" ? `&strategy=${p.strategy}` : "") : `&strategies=${(p.strategies ?? []).join(",")}`) +
-        (isNum(p.days) ? `&days=${p.days}` : "") +
-        (isNum(p.budget_krw) ? `&budget=${p.budget_krw}` : "") +
-        (Array.isArray(p.arms) ? `&arms=${p.arms.join(",")}` : "") +
-        (p.rule ? `&rule=${[p.rule.min_days_since_last_purchase, p.rule.max_days_since_last_purchase, p.rule.min_lifetime_order_count, p.rule.action].join(",")}` : "");
-  return (
-    <div className="flex flex-col gap-md">
-      <p className="text-body-md text-text"><Txt text={record.summary} /></p>
-      {(record.findings ?? []).length === 0 ? null : (
-        <div>
-          <p className="text-label-md text-text-secondary">관찰</p>
-          <ul className="mt-xs list-disc pl-lg text-body-sm text-text">{(record.findings ?? []).map((f, i) => <li key={i}>{f}</li>)}</ul>
-        </div>
-      )}
-      {(record.cautions ?? []).length === 0 ? null : (
-        <div>
-          <p className="text-label-md text-text-secondary">주의</p>
-          <ul className="mt-xs list-disc pl-lg text-body-sm text-text">{(record.cautions ?? []).map((f, i) => <li key={i}>{f}</li>)}</ul>
-        </div>
-      )}
-      {p === null || p === undefined ? (
-        <p className="text-body-sm text-text"><StateChip state="not_run" label="제안 없음" /> <Txt text={record.proposal_rejected_reason ?? "제안을 내지 않았습니다"} /></p>
-      ) : (
-        <div className="rounded-md border border-primary bg-surface-selected p-md">
-          <p className="text-label-md text-primary">다음 실험 제안</p>
-          <p className="mt-xs text-body-sm text-text">
-            {p.command === "advance" ? `${typeof p.strategy === "string" ? strategyTitle(p.strategy) : "처치 없이"} · ` : `${(p.strategies ?? []).join(" · ")} 비교 · `}
-            <Val text={fmtInt(p.days)} />일
-          </p>
-          <p className="mt-xs text-body-sm text-text"><Txt text={p.rationale} /></p>
-          <Link href={`/lab/${worldId}?${query}#next`} className="mt-sm inline-block text-label-md text-primary underline" prefetch={false}>
-            이 제안으로 다음 단계 채우기
-          </Link>
-          <p className="mt-xs text-body-sm text-text-secondary">채우기만 합니다 — 실행은 사람이 버튼을 눌러야 됩니다.</p>
-        </div>
-      )}
-      <p className="text-caption text-text-secondary">
-        모델 <Txt text={record.model} /> · 단계 <Val text={fmtInt(record.based_on_steps)} />개 기준 · <Txt text={fmtStamp(record.created_at)} />
-      </p>
-    </div>
   );
 }

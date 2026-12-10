@@ -114,7 +114,8 @@ python -m src.orchestration.lab create   --customers 2000 --seed 7 --models "mod
 python -m src.orchestration.lab compare  --world <세계 ID> --strategies S0,S1,S5,RULE              # 같은 시점에서 갈라 비교
 python -m src.orchestration.lab advance  --world <세계 ID> --days 42 --strategy S5                 # 하나를 적용해 진행
 python -m src.orchestration.lab schedule --world <세계 ID> --steps "30:,60:S1,60:S5"               # 구간을 차례로
-python -m src.orchestration.lab_agent    --world <세계 ID>                                         # 기록 요약 · 다음 실험 제안
+python -m src.orchestration.lab_agent    --world <세계 ID>                                         # 브리핑: 기록 요약 · 다음 실험 제안
+python -m src.orchestration.lab_agent    --world <세계 ID> --question "예산을 절반으로 줄이면?"        # 대화: 질문에 답(같은 단계 수의 앞선 문답을 이어서)
 ```
 
 | 환경 변수 | 뜻 |
@@ -226,7 +227,7 @@ src/diagnostics/    시뮬 팀 — 정답 대비 사후 채점 (두 GATE 이후)
 - LSTM · 앙상블의 공식 비교(#218) — 세 모델 공식 비교는 미실시. 개발 세계 검증 구간의 참고 비교만 있고(딥러닝이 낮았다 · 설정 무조정) 운영 모델은 그대로다
 - 성능 추이의 여러 시점(기준일 반복 검증 #304) — 모니터링 보고서의 성능 추이는 기록된 두 시점뿐이다
 - SRS §72 결과 파일 묶음 전체 점검 · 실행 루프의 모니터링 보고서 자동 생성(#222 의 남은 범위)
-- 대시보드 분석 에이전트(#306) — 설계 단계. 실험실의 분석 에이전트(#378)는 세계 기록만 읽는 별도 구현이고, 실제 호출은 아직 확인하지 못했다
+- 대시보드 분석 에이전트(#306) — 설계 단계. 실험실의 분석 에이전트(#378)는 세계 기록만 읽는 별도 구현이다. 화면에는 자동으로 도착하는 「AI 브리핑」과 세계 화면 어디서든 여는 「AI에게 묻기」 대화 패널 둘로 나온다. 2026-12-10 에 시연 기기에서 실제 호출(브리핑 · 질문 답)을 확인했다(모델 claude-opus-5-5) — CI 는 키가 없어 호출하지 않으며, 테스트는 전송부 대역으로 요청 · 응답 형식만 본다
 - 실험실에서 실제 서비스 데이터를 중간부터 받는 경로 · 탐색 결과의 구간 추정(#378 범위 밖)
 - 커머스 서비스(`Ecommerce_Service`)와 시뮬레이터의 실시간 연결 — 지금은 같은 이벤트 · 교환 파일 계약을 공유한다
 
